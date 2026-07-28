@@ -4,7 +4,7 @@ from ..db import mongo_db
 from ..settings import CHAT_COMPLETIONS_LOG_MONGO
 
 logger = logging.getLogger(__name__)
-MONGO_DB = "dj"
+MONGO_DB = "default"
 MONGO_COL = "chat_completion_logs"
 
 

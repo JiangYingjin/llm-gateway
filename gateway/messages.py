@@ -1,10 +1,31 @@
-import json
+import base64
 import functools
-from typing import Any, Dict, List
+import json
+import logging
+from typing import Any, Dict, List, Optional
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias
 
+logger = logging.getLogger(__name__)
+
 _GEMINI_PARAMS_FORBIDDEN = frozenset({"$schema", "$defs", "additional_properties", "additionalProperties"})
+
+_THOUGHT_SIG_CACHE: dict = {}
+_THOUGHT_SIG_LOCK: Any = None
+_MAX_THOUGHT_SIG_CACHE = 2000
+
+
+def store_thought_sig_for_gemini(session_key: str, tool_call_id: str, sig: bytes) -> None:
+    global _THOUGHT_SIG_CACHE
+    cache_key = f"{session_key}:{tool_call_id}"
+    if len(_THOUGHT_SIG_CACHE) >= _MAX_THOUGHT_SIG_CACHE:
+        _THOUGHT_SIG_CACHE = {}
+    _THOUGHT_SIG_CACHE[cache_key] = sig
+
+
+def get_thought_sig_for_gemini(session_key: str, tool_call_id: str) -> Optional[bytes]:
+    cache_key = f"{session_key}:{tool_call_id}"
+    return _THOUGHT_SIG_CACHE.get(cache_key)
 
 
 def _strip_gemini_forbidden_params(obj: Any) -> Any:
@@ -37,79 +58,234 @@ def strip_openai_tools_for_gemini_compat(tools: list) -> list:
     return json.loads(_strip_tools_cached(json.dumps(tools, sort_keys=True)))
 
 
-def extract_prompt_from_messages(messages):
-    texts = []
-    for m in reversed(messages):
-        if m.get("role") in ("user", "system"):
-            content = m.get("content", "")
-            texts.append(content if isinstance(content, str) else json.dumps(content))
-            if texts:
-                break
-    return texts[0] if texts else ""
+def find_function_name_by_tool_call_id(messages: list, tool_call_id: str) -> str:
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant":
+            for tc in (msg.get("tool_calls") or []):
+                if isinstance(tc, dict) and tc.get("id") == tool_call_id:
+                    return (tc.get("function") or {}).get("name", "")
+    return ""
 
 
-def build_gemini_contents(messages):
-    from google.genai import types as t
+def _parse_image_url(url: str):
+    from google.genai import types
+    from google.genai.types import Part, Blob
+    if url.startswith("data:"):
+        try:
+            meta, b64 = url.split(",", 1)
+            mime = meta[len("data:"):].split(";", 1)[0]
+            if mime and b64:
+                return Part(inline_data=Blob(mime_type=mime, data=b64))
+        except ValueError:
+            logger.error("Error parsing data URI: %s", url)
+            return None
+    else:
+        url_lower = url.lower()
+        if ".jpg" in url_lower or ".jpeg" in url_lower:
+            mime = "image/jpeg"
+        elif ".png" in url_lower:
+            mime = "image/png"
+        elif ".gif" in url_lower:
+            mime = "image/gif"
+        elif ".webp" in url_lower:
+            mime = "image/webp"
+        else:
+            mime = "image/png"
+        try:
+            return Part(file_data=Blob(uri=url, mime_type=mime))
+        except Exception as e:
+            logger.error("Error parsing image URL: %s: %s", url, e)
+            return None
+
+
+def convert_openai_tools_to_gemini(tools: list):
+    from google.genai import types
+    if not tools:
+        return []
+    fds = []
+    for tool in tools:
+        if tool.get("type") == "function":
+            func = tool.get("function", {})
+            name = func.get("name", "")
+            desc = func.get("description", "")
+            params = _strip_gemini_forbidden_params(func.get("parameters", {}))
+            if name:
+                fds.append(types.FunctionDeclaration(name=name, description=desc, parameters=params))
+    return [types.Tool(function_declarations=fds)] if fds else []
+
+
+def build_gemini_contents(messages: list, session_key: str | None = None):
+    from google.genai import types
+    from google.genai.types import Content, Part
     contents = []
     for msg in messages:
-        role = msg.get("role", "")
+        role = msg.get("role", "user")
+        gemini_role = {"user": "user", "assistant": "model", "system": "user", "tool": "function"}.get(role, "user")
         content = msg.get("content", "")
-        if role == "system":
-            continue
         parts = []
-        if isinstance(content, str):
-            parts.append(t.Part(text=content))
-        elif isinstance(content, list):
-            for item in content:
-                if isinstance(item, dict):
-                    if item.get("type") == "text":
-                        parts.append(t.Part(text=item.get("text", "")))
-                    elif item.get("type") == "image_url":
-                        url = item.get("image_url", {}).get("url", "")
-                        if url.startswith("data:"):
-                            mime, b64 = url.split(",", 1)
-                            mime = mime.split(":")[1].split(";")[0]
-                            parts.append(t.Part(inline_data=t.Blob(mime_type=mime, data=base64.b64decode(b64))))
+
+        if role == "tool":
+            tc_id = msg.get("tool_call_id", "")
+            if tc_id and content is not None:
+                fn = msg.get("name", "") or find_function_name_by_tool_call_id(messages, tc_id) or "function"
+                try:
+                    rd = json.loads(content) if isinstance(content, str) else content
+                except json.JSONDecodeError:
+                    rd = {"result": content}
+                try:
+                    parts.append(Part(function_response=types.FunctionResponse(name=fn, response=rd)))
+                except Exception as e:
+                    logger.error("Error creating functionResponse: %s", e)
+                    parts.append(Part(text=str(content)))
+            else:
+                parts.append(Part(text=str(content) if content else ""))
+
+        elif role == "assistant":
+            if isinstance(content, str) and content:
+                parts.append(Part(text=content))
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        if item.get("type") == "text":
+                            t = item.get("text", "")
+                            if t:
+                                parts.append(Part(text=t))
+                        elif item.get("type") == "image_url":
+                            url = (item.get("image_url") or {}).get("url", "")
+                            if url:
+                                ip = _parse_image_url(url)
+                                if ip:
+                                    parts.append(ip)
+
+            for tc in (msg.get("tool_calls") or []):
+                if isinstance(tc, dict):
+                    fn = (tc.get("function") or {}).get("name", "")
+                    args_str = (tc.get("function") or {}).get("arguments", "{}")
+                    ts = (tc.get("extra_content") or {}).get("google", {}).get("thought_signature") or tc.get("thought_signature")
+                    if ts and isinstance(ts, str):
+                        if ts.startswith("base64:"):
+                            try:
+                                ts = base64.b64decode(ts[7:])
+                            except Exception:
+                                ts = ts.encode("utf-8")
                         else:
-                            parts.append(t.Part(inline_data=t.Blob(mime_type="image/png", data=requests.get(url).content)))
-                elif isinstance(item, str):
-                    parts.append(t.Part(text=item))
+                            ts = ts.encode("utf-8")
+                    if not ts and session_key:
+                        cached = get_thought_sig_for_gemini(session_key, tc.get("id", ""))
+                        if cached is not None:
+                            ts = cached
+                    try:
+                        args = json.loads(args_str) if isinstance(args_str, str) else args_str
+                        pk = {"function_call": types.FunctionCall(name=fn, args=args)}
+                        if ts is not None:
+                            pk["thought_signature"] = ts
+                        parts.append(Part(**pk))
+                    except (json.JSONDecodeError, Exception) as e:
+                        logger.error("Error parsing tool_call arguments: %s", e)
+                        continue
+
+        else:
+            if isinstance(content, str):
+                if content:
+                    parts.append(Part(text=content))
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        if item.get("type") == "text":
+                            t = item.get("text", "")
+                            if t:
+                                parts.append(Part(text=t))
+                        elif item.get("type") == "image_url":
+                            url = (item.get("image_url") or {}).get("url", "")
+                            if url:
+                                ip = _parse_image_url(url)
+                                if ip:
+                                    parts.append(ip)
+
         if parts:
-            role_map = {"user": "user", "assistant": "model"}
-            contents.append(t.Content(role=role_map.get(role, "user"), parts=parts))
+            contents.append(Content(role=gemini_role, parts=parts))
     return contents
 
 
-def build_openai_compatible_messages(messages):
+def _tool_call_to_openai(tc):
+    func = tc.get("function", {})
+    return {
+        "id": tc.get("id", ""),
+        "type": tc.get("type", "function"),
+        "function": {
+            "name": func.get("name", ""),
+            "arguments": func.get("arguments", "{}") if isinstance(func.get("arguments"), str) else json.dumps(func.get("arguments", {})),
+        },
+    }
+
+
+def build_openai_compatible_messages(messages: list):
     oai = []
-    for m in messages:
-        role = m.get("role", "")
-        content = m.get("content", "")
-        if isinstance(content, list):
-            texts = []
-            for item in content:
-                if isinstance(item, dict):
-                    if item.get("type") == "text":
-                        texts.append(item.get("text", ""))
-                    elif item.get("type") == "image_url":
-                        texts.append(json.dumps(item.get("image_url", {})))
-                else:
-                    texts.append(str(item))
-            content = "\n".join(texts)
-        oai.append({"role": role, "content": content})
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        om = {"role": role}
+        if isinstance(content, str):
+            om["content"] = content
+        elif isinstance(content, list):
+            om["content"] = content
+        else:
+            om["content"] = str(content) if content is not None else ""
+        if role == "assistant":
+            tcs = msg.get("tool_calls", [])
+            if tcs:
+                om["tool_calls"] = [_tool_call_to_openai(tc) for tc in tcs if isinstance(tc, dict)]
+            rc = msg.get("reasoning_content")
+            if rc:
+                om["reasoning_content"] = rc
+        if role == "tool":
+            tc_id = msg.get("tool_call_id", "")
+            name = msg.get("name", "")
+            if not name and tc_id:
+                name = find_function_name_by_tool_call_id(messages, tc_id) or "function"
+            if tc_id:
+                om["tool_call_id"] = tc_id
+            if name:
+                om["name"] = name
+        oai.append(om)
     return oai
 
 
-def build_ark_responses_input(messages):
+def build_ark_responses_input(messages: list):
     items = []
-    for m in messages:
-        role = m.get("role", "")
-        content = m.get("content", "")
-        if isinstance(content, list):
-            texts = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        parts = []
+        if isinstance(content, str):
+            if content.strip():
+                parts.append({"type": "input_text", "text": content})
+        elif isinstance(content, list):
             for item in content:
-                if isinstance(item, dict) and item.get("type") == "text":
-                    texts.append(item.get("text", ""))
-            content = "\n".join(texts)
-        items.append({"role": role, "content": content or ""})
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "text" and "text" in item:
+                    parts.append({"type": "input_text", "text": item["text"]})
+                elif item.get("type") == "image_url":
+                    url = item["image_url"]
+                    img_url = url.get("url", url) if isinstance(url, dict) else url
+                    if img_url:
+                        parts.append({"type": "input_image", "image_url": img_url})
+        else:
+            if content:
+                parts.append({"type": "input_text", "text": str(content)})
+        if parts:
+            items.append({"role": role, "content": parts})
     return items
+
+
+def extract_prompt_from_messages(messages: list) -> str:
+    if not messages:
+        return ""
+    last = messages[-1].get("content")
+    if isinstance(last, str):
+        return last
+    if isinstance(last, list):
+        texts = [i.get("text", "") for i in last if isinstance(i, dict) and i.get("type") == "text"]
+        return "".join(texts)
+    return ""

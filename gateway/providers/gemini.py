@@ -6,9 +6,9 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG, DEBUG
-from ..messages import build_gemini_contents
+from ..messages import build_gemini_contents, convert_openai_tools_to_gemini, store_thought_sig_for_gemini
 from ..logging.stream_log import write_async as write_raw_stream_log
-from .base import error_yield, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
+from .base import emit_error, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
 
 logger = logging.getLogger(__name__)
 _THOUGHT_SIG_PREFIX = "base64:"
@@ -69,10 +69,15 @@ class GeminiProvider:
         model_name = config.get("model_name", "")
         body = {"model": model_name}
 
-        contents = build_gemini_contents(self.messages)
+        session_key = config.get("_thought_sig_session_key")
+        contents = build_gemini_contents(self.messages, session_key=session_key)
         gen_config = types.GenerateContentConfig()
         if config.get("reasoning"):
             gen_config.thinking_config = types.ThinkingConfig(include_thoughts=True)
+
+        tools = convert_openai_tools_to_gemini(self.tools)
+        if tools:
+            gen_config.tools = tools
 
         _request_id = config.get("_request_id", "")
         _cancel = config.get("_stream_cancel_context", {}).get("cancel")
@@ -99,7 +104,11 @@ class GeminiProvider:
                     elif part.thought:
                         yield (part.thought, CHUNK_REASONING, usage)
                     elif part.function_call:
-                        tc = [{"id": part.function_call.name, "type": "function", "function": {"name": part.function_call.name, "arguments": json.dumps(part.function_call.args)}}]
+                        fc = part.function_call
+                        tc_id = f"{fc.name}_{abs(hash(json.dumps(fc.args, sort_keys=True)))}"
+                        if session_key:
+                            store_thought_sig_for_gemini(session_key, tc_id, part.thought_signature)
+                        tc = [{"id": tc_id, "type": "function", "function": {"name": fc.name, "arguments": json.dumps(fc.args)}, "thought_signature": _sig_to_cv(part.thought_signature)}]
                         yield (tc, CHUNK_TOOL_CALLS, usage)
                     elif part.inline_data:
                         img_b64 = base64.b64encode(part.inline_data.data).decode()
@@ -154,14 +163,14 @@ class GeminiProvider:
                         continue
                     except Exception as rot_err:
                         logger.exception("rotate_sg_random() 失败: %s", rot_err)
-                        yield from error_yield(f"API失败：地区不支持，且切换代理节点失败。\n\n{msg}")
+                        yield from emit_error(f"API失败：地区不支持，且切换代理节点失败。\n\n{msg}")
                         return
 
                 if self._is_ssl_error(msg) and attempt < max_retries:
                     time.sleep(retry_delay * (2 ** attempt))
                     continue
 
-                yield from error_yield(self._gemini_error_message(msg))
+                yield from emit_error(self._gemini_error_message(msg))
                 return
             except Exception as e:
                 msg = str(e)
@@ -170,5 +179,5 @@ class GeminiProvider:
                     continue
                 logger.error("[chat_completions] Gemini 上游异常: %s", e, exc_info=True)
                 self._stream_log(config, model_name, body, status_code=0, raw_events=[], error_message=msg)
-                yield from error_yield(f"服务器内部错误：{str(e)}")
+                yield from emit_error(f"服务器内部错误：{str(e)}")
                 return

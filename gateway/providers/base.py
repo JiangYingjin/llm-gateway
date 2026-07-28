@@ -1,5 +1,5 @@
 import json, logging
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Tuple
 import requests
 from ..logging.stream_log import write_async as write_raw_stream_log
 
@@ -25,10 +25,10 @@ def stream_log(provider_name: str, config: dict, model_name: str, upstream_url: 
                raw_events: list | None = None, error_message: str = "", **extra) -> None:
     try:
         rid = str(config.get("_request_id") or "").strip() or None
-        write_raw_stream_log(provider_name, request_id=rid, model=model_name,
-                             upstream_url=upstream_url, request_body=request_body,
-                             status_code=status_code, raw_events=raw_events or [],
-                             error_message=error_message or None, **extra)
+        write_raw_stream_log(provider=provider_name, model=model_name, upstream_url=upstream_url,
+                             request_body=request_body, status_code=status_code,
+                             raw_events=raw_events or [], error_message=error_message or None,
+                             request_id=rid, **extra)
     except Exception:
         pass
 
@@ -52,6 +52,10 @@ def error_yield(provider_name: str, resp: requests.Response,
     stream_log(provider_name, config, model_name, upstream_url, request_body,
                status_code=resp.status_code, raw_events=try_error_body(resp), error_message=error_msg)
     return error_msg
+
+
+def emit_error(msg: str) -> Iterator[Tuple[str, str, dict]]:
+    yield (f"\n\n{msg}", "content", {"completion_tokens": 0, "prompt_tokens": 0})
 
 
 def iter_sse_json(resp: requests.Response, *, cancel_check: Callable[[], bool] | None = None,

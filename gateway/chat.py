@@ -170,6 +170,16 @@ class ChatCompletions:
         start = time.time(); rid = gen_request_id()
         try: config["_request_id"] = rid
         except Exception: pass
+        if isinstance(provider, GeminiProvider):
+            sk = self.jchat_session_id or self.log_user_id
+            if not sk and self.messages:
+                first_user = next((m for m in self.messages if m.get("role") == "user"), None)
+                if first_user:
+                    _c = first_user.get("content") or ""
+                    _raw = _c if isinstance(_c, str) else json.dumps(_c, sort_keys=True)
+                    sk = f"msg_{hash(_raw) & 0x7FFFFFFF}"
+            if sk:
+                config["_thought_sig_session_key"] = str(sk)
         last_usage = None; ttft_s = None; _gid = ""
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]

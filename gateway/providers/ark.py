@@ -5,7 +5,7 @@ from ..settings import ARK_API_KEY, ARK_BASE_URL, USD_TO_CNY_EXCHANGE_RATE
 from ..messages import build_openai_compatible_messages, build_ark_responses_input
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..redis import rd
-from .base import error_yield, stream_log, try_error_body, CHUNK_CONTENT, CHUNK_REASONING
+from .base import emit_error, CHUNK_CONTENT, CHUNK_REASONING
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class ArkProvider:
         write_raw_stream_log(model=model, request_body=body, model_name=model, status_code=resp.status_code, request_id=_request_id)
 
         if resp.status_code != 200:
-            yield from error_yield(f"Ark API error: {resp.status_code} {try_error_body(resp)}")
+            yield from emit_error(f"Ark API error: {resp.status_code} {try_error_body(resp)}")
             return
 
         usage_info = None
@@ -92,5 +92,5 @@ class ArkProvider:
                     import time
                     time.sleep(1)
                     continue
-                yield from error_yield(f"Ark request failed: {e}")
+                yield from emit_error(f"Ark request failed: {e}")
                 return

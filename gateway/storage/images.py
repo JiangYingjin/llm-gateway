@@ -10,7 +10,7 @@ def _save(request_id, images):
     if not images:
         return
     try:
-        db = mongo_db("dj")
+        db = mongo_db("default")
         col = db["chat_images"]
         for img in images:
             if not isinstance(img, dict):
