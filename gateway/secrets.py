@@ -25,4 +25,4 @@ _mongo_url = urlparse(_pass("mongodb"))
 MONGO_USER = _mongo_url.username or DB_USER
 MONGO_PASSWD = _mongo_url.password or DB_PASSWD
 
-REDIS_PASSWORD = _pass("redis") or "frji270801"
+REDIS_PASSWORD = _pass("redis")
