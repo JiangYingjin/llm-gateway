@@ -1,0 +1,78 @@
+import json
+from starlette.responses import Response, StreamingResponse
+from .providers._provider_base import (
+    CHUNK_CONTENT, CHUNK_REASONING, CHUNK_IMAGES,
+    CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_GENERATION_ID,
+)
+
+
+def _normalize_usage(usage: dict | None) -> dict:
+    if not usage:
+        return {"total_tokens": 0, "prompt_tokens": 0, "input_tokens": 0, "completion_tokens": 0,
+                "cache_read_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}}
+    prompt = usage.get("prompt_tokens", 0) or 0
+    completion = usage.get("completion_tokens", 0) or 0
+    cache_read = usage.get("cache_read_tokens", 0) or 0
+    input_tokens = usage.get("input_tokens") or (prompt - cache_read)
+    result = {"total_tokens": prompt + completion, "prompt_tokens": prompt, "input_tokens": input_tokens,
+              "completion_tokens": completion, "cache_read_tokens": cache_read,
+              "prompt_tokens_details": {"cached_tokens": cache_read}}
+    ctd = usage.get("completion_tokens_details")
+    if ctd:
+        cleaned = {k: v for k, v in ctd.items() if v}
+        if cleaned:
+            result["completion_tokens_details"] = cleaned
+    if "cost_details" in usage:
+        result["cost_details"] = usage["cost_details"]
+    return result
+
+
+class ChatResponse:
+
+    def stream(self, _iter) -> StreamingResponse:
+        def generate():
+            has_tool_calls = False
+            _generation_id = None
+            try:
+                for chunk in _iter:
+                    if len(chunk) == 3:
+                        value, typ, usage = chunk
+                    elif len(chunk) == 2:
+                        value, typ = chunk; usage = None
+                    elif len(chunk) == 1:
+                        value = chunk[0]; typ = "content"; usage = None
+                    else:
+                        raise ValueError(f"Invalid chunk: {chunk}")
+                    if typ in (CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA):
+                        has_tool_calls = True
+                    if typ == CHUNK_GENERATION_ID:
+                        _generation_id = value; continue
+                    if typ == CHUNK_TOOL_CALLS:
+                        delta = {"choices": [{"delta": {"tool_calls": value if isinstance(value, list) else [value]}}]}
+                    elif typ == CHUNK_TOOL_CALL_DELTA:
+                        delta = {"choices": [{"delta": {"tool_calls": [value]}}]}
+                    elif typ == CHUNK_IMAGES:
+                        delta = {"choices": [{"delta": {"images": value}}]}
+                    else:
+                        delta = {"choices": [{"delta": {typ: value}}]}
+                    if usage:
+                        delta["usage"] = _normalize_usage(usage)
+                    yield f"data: {json.dumps(delta, ensure_ascii=False)}\n\n"
+                finish_reason = "tool_calls" if has_tool_calls else "stop"
+                yield f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': finish_reason}]}, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                getattr(_iter, "close", lambda: None)()
+        return StreamingResponse(generate(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    def json_response(self, content: str, usage: dict | None, tool_calls: list | None = None,
+                      request_id: str = "", images: list | None = None, generation_id: str | None = None) -> Response:
+        msg = {"role": "assistant", "content": content or None}
+        if tool_calls: msg["tool_calls"] = tool_calls
+        if images: msg["images"] = images
+        finish_reason = "tool_calls" if tool_calls else "stop"
+        body = {"id": f"chatcmpl-{request_id}" if request_id else "chatcmpl-unknown", "object": "chat.completion",
+                "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason}], "usage": _normalize_usage(usage)}
+        if generation_id: body["generation_id"] = generation_id
+        return Response(json.dumps(body, ensure_ascii=False), media_type="application/json; charset=utf-8")

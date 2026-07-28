@@ -1,0 +1,12 @@
+{
+    "name": "llm-gateway-green",
+    "cwd": "/opt/llm-gateway",
+    "script": "/opt/llm-gateway/.venv/bin/python",
+    "args": "-m uvicorn server:app --host 127.0.0.1 --port 8032 --workers 4",
+    "env": {"PYTHONPATH": "/opt/llm-gateway"},
+    "out_file": "/opt/llm-gateway/llm-gateway.log",
+    "error_file": "/opt/llm-gateway/llm-gateway.log",
+    "merge_logs": true,
+    "max_restarts": 10,
+    "restart_delay": 3000
+}
