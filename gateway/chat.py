@@ -67,8 +67,17 @@ def _extract_images_metadata(images: list) -> list:
 class ChatCompletions:
 
     def __init__(self, request):
-        self._parse_request(request)
-        self._validate_auth()
+        self.data = json.loads(request.body)
+        self.auth_key = request.headers.get("Authorization") or ""
+        self._openrouter_attribution_headers = {}
+        ref = request.headers.get("HTTP-Referer") or request.headers.get("Referer") or ""
+        if ref: self._openrouter_attribution_headers["HTTP-Referer"] = ref
+        for h in ("X-OpenRouter-Title", "X-OpenRouter-Categories"):
+            v = request.headers.get(h)
+            if v: self._openrouter_attribution_headers[h] = v
+        t = self._openrouter_attribution_headers.get("X-OpenRouter-Title", "").lower()
+        if t not in ("jchat",): self._openrouter_attribution_headers = {}
+        self._apply_data(); self._validate_auth()
         self.response = ChatResponse()
 
     def _parse_request(self, request):

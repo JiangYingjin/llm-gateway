@@ -3,7 +3,10 @@ from urllib.parse import urlparse
 
 
 def _pass(path: str) -> str:
-    return subprocess.check_output(["pass", "show", path], stderr=subprocess.DEVNULL).decode().strip()
+    try:
+        return subprocess.check_output(["pass", "show", path], stderr=subprocess.DEVNULL).decode().strip()
+    except Exception:
+        return ""
 
 
 OPENROUTER_API_KEY = _pass("openrouter")
@@ -22,5 +25,4 @@ _mongo_url = urlparse(_pass("mongodb"))
 MONGO_USER = _mongo_url.username or DB_USER
 MONGO_PASSWD = _mongo_url.password or DB_PASSWD
 
-_redis_pass = _pass("redis") if _pass("redis") else "frji270801"
-REDIS_PASSWORD = _redis_pass
+REDIS_PASSWORD = _pass("redis") or "frji270801"
