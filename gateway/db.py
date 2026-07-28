@@ -4,7 +4,6 @@ from pymongo import MongoClient
 
 from .secrets import DB_USER, DB_PASSWD
 
-
 def mysql_executer(database):
     def _conn():
         return pymysql.connect(unix_socket="/var/run/mysqld/mysqld.sock",

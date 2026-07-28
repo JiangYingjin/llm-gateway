@@ -1,4 +1,5 @@
 import subprocess
+from urllib.parse import urlparse
 
 
 def _pass(path: str) -> str:
@@ -12,5 +13,14 @@ USERNAME = _pass("jyj/username")
 JYJ_API_KEY = _pass("jyj/api-key")
 CLASH_PROXY_URL = "http://127.0.0.1:30001"
 GEMINI_API_KEY = _pass("gemini/primary")
-DB_USER = "root"
-DB_PASSWD = "frji270801"
+
+_mysql_url = urlparse(_pass("mysql"))
+DB_USER = _mysql_url.username or "root"
+DB_PASSWD = _mysql_url.password or ""
+
+_mongo_url = urlparse(_pass("mongodb"))
+MONGO_USER = _mongo_url.username or DB_USER
+MONGO_PASSWD = _mongo_url.password or DB_PASSWD
+
+_redis_pass = _pass("redis") if _pass("redis") else "frji270801"
+REDIS_PASSWORD = _redis_pass
