@@ -1,9 +1,17 @@
 """Save images to MongoDB."""
 import base64, io, logging, threading, time
-from ..db import mongo_db
 from PIL import Image
+from ..db import mongo_db
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_mime_type(url: str) -> str:
+    try:
+        meta = url.split(";", 1)[0] if ";" in url else ""
+        return meta[len("data:"):] if meta.startswith("data:") else "image/png"
+    except Exception:
+        return "image/png"
 
 
 def _save(request_id, images):
@@ -12,39 +20,33 @@ def _save(request_id, images):
     try:
         db = mongo_db("default")
         col = db["chat_images"]
-
-        class _idx:
-            def __init__(self): self.n = 0
-
-        c = _idx()
-        for img in images:
+        docs = []
+        for idx, img in enumerate(images):
             if not isinstance(img, dict):
                 continue
             url = img.get("image_url", {}).get("url", "")
             if not url.startswith("data:"):
                 continue
             try:
-                _, b64 = url.split(",", 1)
-                raw = base64.b64decode(b64)
+                _, b64_data = url.split(",", 1)
+                raw = base64.b64decode(b64_data)
                 pil = Image.open(io.BytesIO(raw))
-                fmt = pil.format or "PNG"
-                doc = {
+                docs.append({
                     "request_id": request_id,
-                    "image_index": c.n,
-                    "format": fmt,
-                    "mime_type": f"image/{fmt.lower()}",
+                    "image_index": idx,
+                    "base64": url,
+                    "mime_type": _extract_mime_type(url),
+                    "format": pil.format or "PNG",
                     "width": pil.width,
                     "height": pil.height,
-                    "size_chars": len(url),
-                    "data": raw,
                     "created_at": time.time(),
-                }
-                col.insert_one(doc)
-                c.n += 1
+                })
             except Exception as e:
                 logger.warning("save_image failed: %s", e)
+        if docs:
+            col.insert_many(docs, ordered=False)
     except Exception as e:
-        logger.warning("save_images failed: %s", e, exc_info=True)
+        logger.warning("chat_images save failed: %s", e, exc_info=True)
 
 
 def save_async(request_id, images):
@@ -54,6 +56,10 @@ def save_async(request_id, images):
 def get_images_by_request_id(request_id):
     try:
         db = mongo_db("default")
-        return list(db["chat_images"].find({"request_id": request_id}))
-    except Exception:
+        return list(db["chat_images"].find(
+            {"request_id": request_id},
+            {"_id": 0, "base64": 1, "mime_type": 1, "width": 1, "height": 1, "image_index": 1},
+        ).sort("image_index", 1))
+    except Exception as e:
+        logger.warning("chat_images query failed: %s", e)
         return []

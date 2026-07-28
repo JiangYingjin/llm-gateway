@@ -3,28 +3,40 @@ from __future__ import annotations
 import logging, random, threading, time
 from decimal import Decimal
 from ..db import mysql_exec
+from ..redis import rd
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 
 logger = logging.getLogger(__name__)
 TABLE = "llm_usage_logs"
 
 
+def _get_rate() -> float:
+    try:
+        return float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
+    except Exception:
+        return USD_TO_CNY_EXCHANGE_RATE
+
+
+def _to_decimal(value, precision=8) -> Decimal | None:
+    if value is None:
+        return None
+    return Decimal(str(round(value, precision)))
+
+
 def _write_row(model_name, prompt_tokens, completion_tokens, ttft, elapsed_time, tps,
-               cost_usd, cost_prompt_usd, cost_completion_usd, request_id, cache_read_tokens):
+               cost_usd, cost_prompt_usd, cost_completion_usd, request_id, cache_read_tokens, log_type):
     now = int(time.time())
+    rate = _get_rate()
+    cp = _to_decimal((cost_prompt_usd or 0) * rate)
+    cc = _to_decimal((cost_completion_usd or 0) * rate)
+    ct = _to_decimal((cost_usd or 0) * rate)
     sql = f"""INSERT INTO {TABLE}
     (model_name, prompt_tokens, completion_tokens, ttft, elapsed_time, tps,
-     cost_prompt, cost_completion, cost, request_id, cache_read_tokens, created_at)
-    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
-    cost_prompt = Decimal(str(round(cost_prompt_usd * USD_TO_CNY_EXCHANGE_RATE, 8))) if cost_prompt_usd else Decimal("0")
-    cost_comp = Decimal(str(round(cost_completion_usd * USD_TO_CNY_EXCHANGE_RATE, 8))) if cost_completion_usd else Decimal("0")
-    cost_total = Decimal(str(round(cost_usd * USD_TO_CNY_EXCHANGE_RATE, 8))) if cost_usd else Decimal("0")
+     cost_prompt, cost_completion, cost, request_id, cache_read_tokens, type, created_at)
+    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
     args = (model_name, prompt_tokens, completion_tokens,
-            Decimal(str(round(ttft, 3))) if ttft else None,
-            Decimal(str(round(elapsed_time, 3))) if elapsed_time else None,
-            Decimal(str(round(tps, 3))) if tps else None,
-            cost_prompt, cost_comp, cost_total,
-            request_id, cache_read_tokens, now)
+            _to_decimal(ttft, 3), _to_decimal(elapsed_time, 3), _to_decimal(tps, 3),
+            cp, cc, ct, request_id, cache_read_tokens, log_type or None, now)
     mysql_exec(sql, args)
 
 
@@ -33,7 +45,7 @@ def write_async(model_name="", prompt_tokens=0, completion_tokens=0, ttft=None, 
                 request_id="", cache_read_tokens=0, log_type=""):
     threading.Thread(target=_write_row, args=(model_name, prompt_tokens, completion_tokens, ttft,
                                                elapsed_time, tps, cost_usd, cost_prompt_usd,
-                                               cost_completion_usd, request_id, cache_read_tokens),
+                                               cost_completion_usd, request_id, cache_read_tokens, log_type),
                      daemon=True).start()
 
 
