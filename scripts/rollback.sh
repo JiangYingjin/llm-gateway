@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# rollback.sh — 回滚到上一个 active 实例
 set -euo pipefail
 
-ROLLBACK_PORT="${1:-8031}"
-STANDBY_PORT=$([ "$ROLLBACK_PORT" = "8031" ] && echo "8032" || echo "8031")
-ROLLBACK_NAME="llm-gateway-$([ "$ROLLBACK_PORT" = "8031" ] && echo "blue" || echo "green")"
-STANDBY_NAME="llm-gateway-$([ "$STANDBY_PORT" = "8031" ] && echo "blue" || echo "green")"
+ROLLBACK_SOCK="${1:-/run/llm-gateway-blue.sock}"
+CURRENT_SOCK=$([ "$ROLLBACK_SOCK" = "/run/llm-gateway-blue.sock" ] && echo "/run/llm-gateway-green.sock" || echo "/run/llm-gateway-blue.sock")
+ROLLBACK_NAME="llm-gateway-$([ "$ROLLBACK_SOCK" = "/run/llm-gateway-blue.sock" ] && echo "blue" || echo "green")"
+CURRENT_NAME="llm-gateway-$([ "$CURRENT_SOCK" = "/run/llm-gateway-blue.sock" ] && echo "blue" || echo "green")"
 
-echo "=== 回滚到 $ROLLBACK_NAME ($ROLLBACK_PORT) ==="
-pm2 start "/opt/llm-gateway/pm2/llm-gateway-$([ "$ROLLBACK_PORT" = "8031" ] && echo "blue" || echo "green").json" 2>/dev/null || true
+echo "=== 回滚到 $ROLLBACK_NAME ==="
+pm2 start "/opt/llm-gateway/pm2/$ROLLBACK_NAME.json" 2>/dev/null || true
 sleep 2
-sed -i "s/server 127.0.0.1:$STANDBY_PORT;/server 127.0.0.1:$ROLLBACK_PORT;/" /etc/openresty/conf/stream.d/llm.conf
+sed -i "s|$(echo "$CURRENT_SOCK" | sed 's|/|\\/|g')|$(echo "$ROLLBACK_SOCK" | sed 's|/|\\/|g')|" /etc/openresty/conf/stream.d/llm.conf
 openresty -s reload
-pm2 stop "$STANDBY_NAME"
-echo "✅ 已回滚到 $ROLLBACK_NAME ($ROLLBACK_PORT)"
+pm2 stop "$CURRENT_NAME"
+echo "✅ 已回滚到 $ROLLBACK_NAME"
