@@ -10,6 +10,7 @@ echo "=== 回滚到 $ROLLBACK_NAME ==="
 pm2 start "/opt/llm-gateway/pm2/$ROLLBACK_NAME.json" 2>/dev/null || true
 sleep 2
 sed -i "s|$(echo "$CURRENT_SOCK" | sed 's|/|\\/|g')|$(echo "$ROLLBACK_SOCK" | sed 's|/|\\/|g')|" /etc/openresty/conf/stream.d/llm.conf
+ln -sf "$ROLLBACK_SOCK" /run/llm-gateway.sock
 openresty -s reload
 pm2 stop "$CURRENT_NAME"
 echo "✅ 已回滚到 $ROLLBACK_NAME"
