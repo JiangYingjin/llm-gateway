@@ -164,7 +164,7 @@ class GeminiProvider:
                     if _sg_rotated:
                         raise
                     try:
-                        from app.mihomo import rotate_sg_random
+                        from ..mihomo import rotate_sg_random
                         new_node = rotate_sg_random()
                         _sg_rotated = True
                         logger.warning("Gemini 地区不支持，已 rotate_sg_random() 切换到 %s，重试", new_node)
