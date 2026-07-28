@@ -1,3 +1,5 @@
+"""Anthropic Messages API 代理 — 完整 SSE 协议"""
+
 import json, logging
 from starlette.responses import Response, StreamingResponse
 from ..chat import ChatCompletions
@@ -17,15 +19,33 @@ async def anthropic_messages(request):
     system_prompt = data.get("system", "")
     if system_prompt:
         texts = [b.get("text", "") for b in system_prompt] if isinstance(system_prompt, list) else [system_prompt]
-        system_prompt = "\n".join(t.strip() for t in texts if t)
-        if system_prompt.strip():
-            oai_messages.append({"role": "system", "content": system_prompt.strip()})
+        sp = "\n".join(t.strip() for t in texts if t)
+        if sp.strip():
+            oai_messages.append({"role": "system", "content": sp.strip()})
 
     for msg in data.get("messages", []):
         role, content = msg.get("role", ""), msg.get("content", "")
         if role == "assistant" and isinstance(content, list):
-            content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-        if role == "user" and isinstance(content, list):
+            texts = []
+            for block in content:
+                if isinstance(block, dict):
+                    if block.get("type") == "text":
+                        texts.append(block.get("text", ""))
+                    elif block.get("type") == "tool_use":
+                        tc_block = block
+                        tool_calls = [{
+                            "id": tc_block.get("id", ""),
+                            "type": "function",
+                            "function": {
+                                "name": tc_block.get("name", ""),
+                                "arguments": json.dumps(tc_block.get("input", {}))}}]
+                        oai_messages.append({"role": "assistant", "content": "", "tool_calls": tool_calls})
+                        continue
+                elif isinstance(block, str):
+                    texts.append(block)
+            if texts:
+                oai_messages.append({"role": "assistant", "content": "\n".join(texts)})
+        elif role == "user" and isinstance(content, list):
             texts = []
             for block in content:
                 if isinstance(block, dict):
@@ -35,14 +55,31 @@ async def anthropic_messages(request):
                         src = block.get("source", {})
                         if src.get("type") == "base64":
                             texts.append({"type": "image_url", "image_url": {"url": f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"}})
-            content = texts if texts else " ".join(texts)
-        if role == "user" and isinstance(content, str) and not content.strip():
+                    elif block.get("type") == "tool_result":
+                        tc_id = block.get("tool_use_id", "")
+                        result = block.get("content", "")
+                        if isinstance(result, list):
+                            result = "\n".join(b.get("text", "") for b in result if isinstance(b, dict) and b.get("type") == "text")
+                        oai_messages.append({"role": "tool", "content": str(result) if result else "", "tool_call_id": tc_id})
+            if texts:
+                oai_messages.append({"role": "user", "content": texts if texts else " ".join(texts)})
+        elif role == "user" and isinstance(content, str) and not content.strip():
             continue
-        oai_messages.append({"role": role, "content": content})
+        else:
+            oai_messages.append({"role": role, "content": content})
+
+    tc = data.get("tool_choice", {})
+    tool_choice = "auto"
+    if isinstance(tc, dict) and tc.get("type") == "tool":
+        tool_choice = {"type": "function", "function": {"name": tc.get("name", "")}}
+    elif tc == "any":
+        tool_choice = "required"
+    elif isinstance(tc, str) and tc in ("auto", "any", "none"):
+        tool_choice = "required" if tc == "any" else tc
 
     oai_body = {"model": data.get("model", "flash"), "messages": oai_messages, "stream": stream,
                 "max_tokens": data.get("max_tokens", 8192), "user_id": data.get("user_id"),
-                "use_memory": data.get("use_memory", False)}
+                "use_memory": data.get("use_memory", False), "tool_choice": tool_choice}
     if "temperature" in data:
         oai_body["temperature"] = data["temperature"]
     if "stop_sequences" in data:
@@ -63,30 +100,42 @@ async def anthropic_messages(request):
 
 
 def _nonstream(resp, orig_data):
-    import json as _json
-    oai = _json.loads(resp.body)
+    oai = json.loads(resp.body)
     choice = (oai.get("choices") or [{}])[0]
     msg = choice.get("message", {})
     content_text = msg.get("content") or ""
+    tc = msg.get("tool_calls")
     usage = oai.get("usage", {})
     ant = {"id": oai.get("id", "msg_unknown"), "type": "message", "role": "assistant",
            "content": [{"type": "text", "text": content_text}],
            "model": orig_data.get("model", "unknown"),
-           "stop_reason": "end_turn" if choice.get("finish_reason") == "stop" else "max_tokens",
+           "stop_reason": ("end_turn" if choice.get("finish_reason") == "stop"
+                          else "tool_use" if tc else "max_tokens"),
            "stop_sequence": None,
            "usage": {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}}
+    if tc:
+        for t in tc:
+            fn = t.get("function", {})
+            ant["content"].append({"type": "tool_use", "id": t.get("id", ""),
+                                    "name": fn.get("name", ""),
+                                    "input": json.loads(fn.get("arguments", "{}"))})
     return Response(json.dumps(ant, ensure_ascii=False), media_type="application/json",
                     headers={"x-request-id": resp.headers.get("x-request-id", "")})
 
 
 def _stream(resp):
+    msg_id = None
+    has_tool = False
+
     async def gen():
+        nonlocal msg_id, has_tool
         async for raw in resp.body_iterator:
             line = raw.decode() if isinstance(raw, bytes) else raw
             if not line.startswith("data: "):
                 continue
             payload = line[6:].strip()
             if payload == "[DONE]":
+                yield f"event: message_delta\ndata: {json.dumps({'type': 'message_delta','delta': {'stop_reason': 'tool_use' if has_tool else 'end_turn','stop_sequence': None}})}\n\n"
                 yield f"event: message_stop\ndata: {json.dumps({'type': 'message_stop'})}\n\n"
                 return
             try:
@@ -96,10 +145,30 @@ def _stream(resp):
             choices = delta.get("choices", [])
             if not choices:
                 continue
-            d = choices[0].get("delta", {})
-            cp = d.get("content", "")
-            if cp:
-                yield f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta','index': 0,'delta': {'type': 'text_delta','text': cp}})}\n\n"
+            c = choices[0]
+            d = c.get("delta", {})
+
+            if not msg_id and delta.get("id"):
+                msg_id = delta["id"]
+                yield f"event: message_start\ndata: {json.dumps({'type': 'message_start','message': {'id': msg_id,'type': 'message','role': 'assistant','content': [],'model': delta.get('model','')}})}\n\n"
+
+            tc = d.get("tool_calls")
+            if tc:
+                has_tool = True
+                for t in tc:
+                    fn = t.get("function", {})
+                    yield f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start','index': 0,'content_block': {'type': 'tool_use','id': t.get('id',''),'name': fn.get('name','')}})}\n\n"
+                    args = fn.get("arguments", "")
+                    if args:
+                        yield f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta','index': 0,'delta': {'type': 'input_json_delta','partial_json': args}})}\n\n"
+                    yield f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop','index': 0})}\n\n"
+
+            content = d.get("content", "")
+            if content:
+                yield f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start','index': 0,'content_block': {'type': 'text','text': ''}})}\n\n"
+                yield f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta','index': 0,'delta': {'type': 'text_delta','text': content}})}\n\n"
+                yield f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop','index': 0})}\n\n"
+
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 

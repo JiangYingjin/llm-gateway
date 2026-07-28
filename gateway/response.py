@@ -67,7 +67,10 @@ class ChatResponse:
                         delta["usage"] = normalize_usage(usage)
                     yield f"data: {json.dumps(delta, ensure_ascii=False)}\n\n"
                 finish_reason = "tool_calls" if has_tool_calls else "stop"
-                yield f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': finish_reason}]}, ensure_ascii=False)}\n\n"
+                last_event = {'choices': [{'delta': {}, 'finish_reason': finish_reason}]}
+                if _generation_id:
+                    last_event['generation_id'] = _generation_id
+                yield f"data: {json.dumps(last_event, ensure_ascii=False)}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
                 getattr(_iter, "close", lambda: None)()

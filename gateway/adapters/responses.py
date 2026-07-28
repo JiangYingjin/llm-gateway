@@ -1,8 +1,10 @@
-from __future__ import annotations
+"""OpenAI Responses API 代理 — 完整 SSE 协议"""
 
+from __future__ import annotations
 import json, time, uuid
 from starlette.responses import Response, StreamingResponse
 from ..chat import ChatCompletions
+from ..messages import build_openai_compatible_messages
 
 
 async def openai_responses(request):
@@ -24,12 +26,31 @@ async def openai_responses(request):
     if instructions:
         messages.insert(0, {"role": "system", "content": instructions})
 
-    oai_body = {"model": data.get("model", "flash"), "messages": messages,
-                "stream": data.get("stream", False),
+    model = data.get("model", "flash")
+    stream = data.get("stream", False)
+    oai_body = {"model": model, "messages": messages, "stream": stream,
                 "max_tokens": data.get("max_output_tokens", 8192)}
-    for k in ("temperature", "tools", "tool_choice"):
+    for k in ("temperature", "tool_choice"):
         if k in data:
             oai_body[k] = data[k]
+    tools = data.get("tools", [])
+    if tools:
+        filtered = []
+        for t in tools:
+            if isinstance(t, dict) and t.get("type") in ("function", "code_interpreter", "file_search", "web_search"):
+                if t["type"] == "function":
+                    fn = dict(t.get("function", {}))
+                    if "name" not in fn and "name" in t:
+                        fn["name"] = t["name"]
+                    if "description" not in fn and "description" in t:
+                        fn["description"] = t["description"]
+                    if "parameters" not in fn and "parameters" in t:
+                        fn["parameters"] = t["parameters"]
+                    filtered.append({"type": "function", "function": fn})
+                else:
+                    filtered.append(t)
+        if filtered:
+            oai_body["tools"] = filtered
 
     try:
         cc = ChatCompletions.from_body(oai_body, auth)
@@ -38,10 +59,9 @@ async def openai_responses(request):
             return Response(str(e), status_code=401, media_type="text/plain; charset=utf-8")
         raise
 
-    cc.stream = oai_body["stream"]
+    cc.stream = stream
     result = cc.process()
-
-    if not oai_body["stream"]:
+    if not stream:
         return _nonstream(result, data)
     return _stream(result)
 
@@ -50,12 +70,24 @@ def _convert_input(items):
     messages = []
     for item in items:
         if isinstance(item, dict):
-            role = item.get("role", "user")
+            typ = item.get("type", "message")
+            role = item.get("role", "assistant" if typ == "function_call" else "user")
             content = item.get("content", "")
-            if isinstance(content, list):
+            if typ == "function_call":
+                fn_name = item.get("name", "")
+                fn_args = item.get("arguments", "{}")
+                messages.append({"role": "assistant", "content": "",
+                                 "tool_calls": [{"id": item.get("call_id", f"call_{uuid.uuid4().hex[:12]}"),
+                                                 "type": "function",
+                                                 "function": {"name": fn_name, "arguments": fn_args}}]})
+            elif typ == "function_call_output":
+                messages.append({"role": "tool", "content": str(content),
+                                 "tool_call_id": item.get("call_id", "")})
+            elif isinstance(content, list):
                 texts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "input_text"]
-                content = "\n".join(texts)
-            messages.append({"role": role, "content": content})
+                messages.append({"role": role, "content": "\n".join(texts)})
+            else:
+                messages.append({"role": role, "content": str(content) if content else ""})
         else:
             messages.append({"role": "user", "content": str(item)})
     return messages
@@ -66,25 +98,44 @@ def _nonstream(resp, orig_data):
     choice = (oai.get("choices") or [{}])[0]
     msg = choice.get("message", {})
     content = msg.get("content") or ""
+    tc = msg.get("tool_calls")
     usage = oai.get("usage", {})
     rid = f"resp_{uuid.uuid4().hex[:12]}"
     out = {"id": rid, "object": "response", "created": int(time.time()),
            "model": orig_data.get("model", "unknown"),
-           "output": [{"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
-                        "content": [{"type": "output_text", "text": content}]}],
            "usage": {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}}
+    output = []
+    if content:
+        output.append({"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
+                        "content": [{"type": "output_text", "text": content}]})
+    if tc:
+        for t in tc:
+            fn = t.get("function", {})
+            output.append({"type": "function_call", "id": t.get("id", ""), "call_id": t.get("id", ""),
+                           "name": fn.get("name", ""), "arguments": fn.get("arguments", "{}")})
+    out["output"] = output
     return Response(json.dumps(out, ensure_ascii=False), media_type="application/json; charset=utf-8")
 
 
 def _stream(resp):
+    resp_id = f"resp_{uuid.uuid4().hex[:12]}"
+    msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+
     async def gen():
+        nonlocal resp_id, msg_id
+        yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response'}})}\n\n"
+        yield f"event: response.in_progress\ndata: {json.dumps({'type': 'response.in_progress','response': {'id': resp_id}})}\n\n"
+        yield f"event: output_item.added\ndata: {json.dumps({'type': 'output_item.added','output_index': 0,'item': {'id': msg_id,'type': 'message','role': 'assistant'}})}\n\n"
+        yield f"event: content_part.added\ndata: {json.dumps({'type': 'content_part.added','index': 0,'part': {'type': 'output_text'}})}\n\n"
+
         async for raw in resp.body_iterator:
             line = raw.decode() if isinstance(raw, bytes) else raw
             if not line.startswith("data: "):
                 continue
             payload = line[6:].strip()
             if payload == "[DONE]":
-                yield f"event: response.done\ndata: {json.dumps({'type': 'response.done'})}\n\n"
+                yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','index': 0})}\n\n"
+                yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id}})}\n\n"
                 return
             try:
                 delta = json.loads(payload)
@@ -96,5 +147,16 @@ def _stream(resp):
             d = choices[0].get("delta", {})
             content = d.get("content", "")
             if content:
-                yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta', 'delta': content})}\n\n"
+                yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta','delta': content})}\n\n"
+
+            tc = d.get("tool_calls")
+            if tc:
+                for t in tc:
+                    fn = t.get("function", {})
+                    call_id = t.get("id", f"call_{uuid.uuid4().hex[:12]}")
+                    yield f"event: output_item.added\ndata: {json.dumps({'type': 'output_item.added','output_index': 0,'item': {'type': 'function_call','id': call_id,'call_id': call_id,'name': fn.get('name','')}})}\n\n"
+                    args = fn.get("arguments", "")
+                    if args:
+                        yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','delta': args})}\n\n"
+
     return StreamingResponse(gen(), media_type="text/event-stream")
