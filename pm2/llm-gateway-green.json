@@ -2,7 +2,7 @@
     "name": "llm-gateway-green",
     "cwd": "/opt/llm-gateway",
     "script": "/opt/llm-gateway/.venv/bin/python",
-    "args": "-m uvicorn gateway.app:app --uds /run/llm-gateway-green.sock --workers 8 --limit-max-requests 10000",
+    "args": "-m uvicorn gateway.app:app --uds /run/llm-gateway-green.sock --workers 2 --limit-max-requests 10000",
     "env": {"PYTHONPATH": "/opt/llm-gateway"},
     "out_file": "/opt/llm-gateway/llm-gateway.log",
     "error_file": "/opt/llm-gateway/llm-gateway.log",
