@@ -1,0 +1,158 @@
+import json, logging, threading, time, base64, io
+from typing import Iterator, Tuple, Callable
+from PIL import Image
+from google import genai
+from google.genai import types
+from google.genai.errors import ClientError
+
+from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG, DEBUG
+from ..messages import build_gemini_contents
+from ..logging.stream_log import write_async as write_raw_stream_log
+from .base import error_yield, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
+
+logger = logging.getLogger(__name__)
+_THOUGHT_SIG_PREFIX = "base64:"
+
+
+def _sig_to_cv(thought_sig):
+    if isinstance(thought_sig, bytes):
+        return _THOUGHT_SIG_PREFIX + base64.b64encode(thought_sig).decode("ascii")
+    return None
+
+
+class GeminiProvider:
+
+    def __init__(self, messages: list, tools: list, prompt: str):
+        self.messages = messages
+        self.tools = tools
+        self.prompt = prompt
+
+    def extract_grounding_info(self, chunk):
+        gm = chunk.candidates[0].grounding_metadata
+        if not gm or not gm.search_entry_point or not gm.grounding_chunks:
+            return [], []
+        import re
+        keywords = [{"text": t, "url": h} for h, t in re.findall(r'<a[^>]*class="chip"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>', gm.search_entry_point.rendered_content)]
+        references = [{"title": c.web.title, "uri": c.web.uri} for c in gm.grounding_chunks]
+        return keywords, references
+
+    def format_grounding_info(self, keywords, references):
+        return "\n\n---\n\n> 检索" + "、".join(f"[{k['text']}]({k['url']})" for k in keywords) + "后依据" + "、".join(f"[{r['title']}]({r['uri']})" for r in references) + "回答"
+
+    def _usage(self, chunk, pricing: Callable = None):
+        um = chunk.usage_metadata
+        if not um:
+            return {}
+        in_toks = getattr(um, "prompt_token_count", 0) or 0
+        cached = getattr(um, "cached_content_token_count", None)
+        cr = int(cached) if cached is not None else 0
+        out_toks = getattr(um, "candidates_token_count", None)
+        if out_toks is None:
+            out_toks = getattr(um, "candidates_token_count", 0) or 0
+        usage = {"prompt_tokens": in_toks, "completion_tokens": out_toks, "cache_read_tokens": cr}
+        if pricing:
+            usage["cost_breakdown"] = pricing(in_toks, out_toks, cr)
+        return usage
+
+    def _stream_log(self, config, model_name, body, **kwargs):
+        try:
+            write_raw_stream_log(model=model_name, request_body=body, **kwargs)
+        except Exception:
+            pass
+
+    def _need_web_search(self, prompt: str) -> bool:
+        p = prompt.strip()
+        return p.endswith("??") or p.endswith("？？")
+
+    def _generate_once(self, config: dict, api_key: str) -> Iterator[Tuple[dict, str, dict]]:
+        client = genai.Client(api_key=api_key)
+        model_name = config.get("model_name", "")
+        body = {"model": model_name}
+
+        contents = build_gemini_contents(self.messages)
+        gen_config = types.GenerateContentConfig()
+        if config.get("reasoning"):
+            gen_config.thinking_config = types.ThinkingConfig(include_thoughts=True)
+
+        _request_id = config.get("_request_id", "")
+        _cancel = config.get("_stream_cancel_context", {}).get("cancel")
+        stream = config.get("stream", True)
+        web_search = config.get("use_web_search") or self._need_web_search(self.prompt)
+        if web_search:
+            gen_config.google_search_tool = types.Tool(google_search=types.GoogleSearch())
+
+        if stream:
+            resp = client.models.generate_content_stream(model=model_name, contents=contents, config=gen_config)
+            for chunk in resp:
+                if _cancel and _cancel.is_set():
+                    resp.close()
+                    return
+                if not chunk.candidates:
+                    continue
+                cand = chunk.candidates[0]
+                if not cand.content or not cand.content.parts:
+                    continue
+                usage = self._usage(chunk, config.get("pricing"))
+                for part in cand.content.parts:
+                    if part.text:
+                        yield (part.text, CHUNK_CONTENT, usage)
+                    elif part.thought:
+                        yield (part.thought, CHUNK_REASONING, usage)
+                    elif part.function_call:
+                        tc = [{"id": part.function_call.name, "type": "function", "function": {"name": part.function_call.name, "arguments": json.dumps(part.function_call.args)}}]
+                        yield (tc, CHUNK_TOOL_CALLS, usage)
+                    elif part.inline_data:
+                        img_b64 = base64.b64encode(part.inline_data.data).decode()
+                        yield ([{"image_url": {"url": f"data:{part.inline_data.mime_type};base64,{img_b64}"}}], CHUNK_IMAGES, usage)
+        else:
+            resp = client.models.generate_content(model=model_name, contents=contents, config=gen_config)
+            usage = self._usage(resp, config.get("pricing"))
+            text = resp.text if hasattr(resp, "text") else ""
+            yield (text, CHUNK_CONTENT, usage)
+
+    def generate(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
+        yield from self._generate_with_retry(config)
+
+    def _is_ssl_error(self, msg: str) -> bool:
+        ml = msg.lower()
+        keywords = ["ssl", "eof", "unexpectedeof", "protocol", "connection", "ssl.c"]
+        return any(k in ml for k in keywords)
+
+    def _gemini_error_message(self, msg: str) -> str:
+        if "PERMISSION_DENIED" in msg:
+            return f"API调用失败：API密钥权限被拒绝。\n\n{msg}"
+        if "RESOURCE_EXHAUSTED" in msg:
+            return f"API调用失败：配额已用尽。\n\n{msg}"
+        if "INVALID_ARGUMENT" in msg:
+            return f"API调用失败：请求参数无效。\n\n{msg}"
+        return f"API调用失败：{msg}"
+
+    def _generate_with_retry(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
+        max_retries = 3
+        retry_delay = 1
+        _sg_rotated = False
+        model_name = config.get("model_name", "")
+        body = {"model": model_name}
+
+        for attempt in range(max_retries + 1):
+            try:
+                yield from self._generate_once(config, GEMINI_API_KEY)
+                return
+            except ClientError as e:
+                msg = str(e)
+                logger.error("[chat_completions] Gemini ClientError: %s", msg, exc_info=True)
+                self._stream_log(config, model_name, body, status_code=0, error_message=msg)
+                if self._is_ssl_error(msg) and attempt < max_retries:
+                    time.sleep(retry_delay * (2 ** attempt))
+                    continue
+                yield from error_yield(self._gemini_error_message(msg))
+                return
+            except Exception as e:
+                msg = str(e)
+                if self._is_ssl_error(msg) and attempt < max_retries:
+                    time.sleep(retry_delay * (2 ** attempt))
+                    continue
+                logger.error("[chat_completions] Gemini 上游异常: %s", e, exc_info=True)
+                self._stream_log(config, model_name, body, status_code=0, raw_events=[], error_message=msg)
+                yield from error_yield(f"服务器内部错误：{str(e)}")
+                return

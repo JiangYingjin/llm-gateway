@@ -1,24 +1,16 @@
-"""Minimal lib.db replacement for standalone llm-gateway."""
+from pymysql.cursors import DictCursor
+import pymysql
+from pymongo import MongoClient
 
-from llm_gateway._secrets import DB_USER, DB_PASSWD
-
-DB_DATABASE = "default"
+from .secrets import DB_USER, DB_PASSWD
 
 
-def get_mysql_executer(database):
-    from pymysql.cursors import DictCursor
-    import pymysql
-
+def mysql_executer(database):
     def _conn():
-        return pymysql.connect(
-            unix_socket="/var/run/mysqld/mysqld.sock",
-            user=DB_USER,
-            passwd=DB_PASSWD,
-            database=database,
-            cursorclass=DictCursor,
-        )
+        return pymysql.connect(unix_socket="/var/run/mysqld/mysqld.sock",
+                               user=DB_USER, passwd=DB_PASSWD, database=database, cursorclass=DictCursor)
 
-    def mysql_exec(sql, args=(), disable_foreign_key_constraint=False):
+    def exec(sql, args=(), disable_foreign_key_constraint=False):
         try:
             conn = _conn()
             cursor = conn.cursor()
@@ -51,15 +43,13 @@ def get_mysql_executer(database):
         finally:
             cursor.close()
             conn.close()
-
-    return mysql_exec
-
-
-mysql_exec = get_mysql_executer(DB_DATABASE)
+    return exec
 
 
-def mongo_conn(database: str):
-    from pymongo import MongoClient
+mysql_exec = mysql_executer("default")
+
+
+def mongo_db(database: str):
     connection_string = f"mongodb://{DB_USER}:{DB_PASSWD}@127.0.0.1:27017/{database}?authSource=admin"
     client = MongoClient(connection_string, serverSelectionTimeoutMS=10000)
     client.server_info()

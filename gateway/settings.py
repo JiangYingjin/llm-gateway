@@ -1,7 +1,6 @@
 import os
 import urllib3
-from ._env import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL
-from ._env import GEMINI_API_KEY
+from .secrets import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -14,50 +13,49 @@ CHAT_COMPLETIONS_LOG_MONGO = True
 CHAT_RAW_STREAM_LOG_MONGO = True
 USD_TO_CNY_EXCHANGE_RATE = 7.1
 
-
-def _pricing_flash(in_toks, out_toks, cache_read_toks=0):
-    input_toks = in_toks - cache_read_toks
-    p, c, cache_p = 0.50 / 1e6, 3.0 / 1e6, 0.05 / 1e6
-    return {"total_usd": p * input_toks + c * out_toks + cache_p * cache_read_toks,
-            "input_usd": p * input_toks, "completion_usd": c * out_toks, "cache_read_usd": cache_p * cache_read_toks}
+ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+OPENROUTER_REFERER = "https://jyj.cx"
+OPENROUTER_TITLE = "JYJ.cx"
+VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
 
 
-def _pricing_pro(in_toks, out_toks, cache_read_toks=0):
-    input_toks = in_toks - cache_read_toks
-    if in_toks <= 200e3:
-        p, c, cache_p = 2 / 1e6, 12 / 1e6, 0.20 / 1e6
-    else:
-        p, c, cache_p = 4 / 1e6, 18 / 1e6, 0.40 / 1e6
-    return {"total_usd": p * input_toks + c * out_toks + cache_p * cache_read_toks,
-            "input_usd": p * input_toks, "completion_usd": c * out_toks, "cache_read_usd": cache_p * cache_read_toks}
+def _pricing_flash(in_toks, out_toks, cr=0):
+    i = in_toks - cr
+    return {"total_usd": 0.5e-6 * i + 3e-6 * out_toks + 0.05e-6 * cr,
+            "input_usd": 0.5e-6 * i, "completion_usd": 3e-6 * out_toks, "cache_read_usd": 0.05e-6 * cr}
 
 
-def _pricing_lite(in_toks, out_toks, cache_read_toks=0):
-    input_toks = in_toks - cache_read_toks
-    p, c, cache_p = 0.10 / 1e6, 0.40 / 1e6, 0.01 / 1e6
-    return {"total_usd": p * input_toks + c * out_toks + cache_p * cache_read_toks,
-            "input_usd": p * input_toks, "completion_usd": c * out_toks, "cache_read_usd": cache_p * cache_read_toks}
+def _pricing_pro(in_toks, out_toks, cr=0):
+    i = in_toks - cr
+    p, c, cp = (2e-6, 12e-6, 0.2e-6) if in_toks <= 200e3 else (4e-6, 18e-6, 0.4e-6)
+    return {"total_usd": p * i + c * out_toks + cp * cr,
+            "input_usd": p * i, "completion_usd": c * out_toks, "cache_read_usd": cp * cr}
 
 
-def _pricing_lite_preview(in_toks, out_toks, cache_read_toks=0):
-    input_toks = in_toks - cache_read_toks
-    p, c, cache_p = 0.25 / 1e6, 1.50 / 1e6, 0.025 / 1e6
-    return {"total_usd": p * input_toks + c * out_toks + cache_p * cache_read_toks,
-            "input_usd": p * input_toks, "completion_usd": c * out_toks, "cache_read_usd": cache_p * cache_read_toks}
+def _pricing_lite(in_toks, out_toks, cr=0):
+    i = in_toks - cr
+    return {"total_usd": 0.1e-6 * i + 0.4e-6 * out_toks + 0.01e-6 * cr,
+            "input_usd": 0.1e-6 * i, "completion_usd": 0.4e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
-def _pricing_seed_lite(in_toks, out_toks, cache_read_toks=0):
-    input_toks = in_toks - cache_read_toks
+def _pricing_lite_preview(in_toks, out_toks, cr=0):
+    i = in_toks - cr
+    return {"total_usd": 0.25e-6 * i + 1.5e-6 * out_toks + 0.025e-6 * cr,
+            "input_usd": 0.25e-6 * i, "completion_usd": 1.5e-6 * out_toks, "cache_read_usd": 0.025e-6 * cr}
+
+
+def _pricing_seed_lite(in_toks, out_toks, cr=0):
+    i = in_toks - cr
     cny = USD_TO_CNY_EXCHANGE_RATE
     if in_toks <= 32e3:
-        p_cny, c_cny = 0.6 / 1e6, 3.6 / 1e6
+        pc, cc = 0.6e-6, 3.6e-6
     elif in_toks <= 128e3:
-        p_cny, c_cny = 0.9 / 1e6, 5.4 / 1e6
+        pc, cc = 0.9e-6, 5.4e-6
     else:
-        p_cny, c_cny = 1.8 / 1e6, 10.8 / 1e6
-    p_usd = p_cny / cny
-    return {"total_usd": p_usd * input_toks + (c_cny / cny) * out_toks,
-            "input_usd": p_usd * input_toks, "completion_usd": (c_cny / cny) * out_toks, "cache_read_usd": 0.0}
+        pc, cc = 1.8e-6, 10.8e-6
+    pu = pc / cny
+    return {"total_usd": pu * i + (cc / cny) * out_toks,
+            "input_usd": pu * i, "completion_usd": (cc / cny) * out_toks, "cache_read_usd": 0.0}
 
 
 MODEL_ALIASES = {
@@ -68,7 +66,8 @@ MODEL_ALIASES = {
 
 def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
     while key in MODEL_ALIASES and depth < max_depth:
-        key = MODEL_ALIASES[key]; depth += 1
+        key = MODEL_ALIASES[key]
+        depth += 1
     return key
 
 
@@ -97,11 +96,6 @@ MODEL_CONFIGS = {
     "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openrouter", "reasoning": {"enabled": False}},
     "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
 }
-
-ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-OPENROUTER_REFERER = "https://jyj.cx"
-OPENROUTER_TITLE = "JYJ.cx"
-VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
 
 _DEFAULT_MEM0_BASE = os.path.expanduser("~/.local/share/mem0")
 MEM0_BASE = os.environ.get("MEM0_DIR", _DEFAULT_MEM0_BASE)

@@ -1,18 +1,8 @@
-"""OpenAI Responses API 兼容层"""
-
 from __future__ import annotations
 
-import json
-import time
-import uuid
-
+import json, time, uuid
 from starlette.responses import Response, StreamingResponse
-
-from ..router import ChatCompletions
-
-
-def _json_response(data: dict, status: int = 200) -> Response:
-    return Response(json.dumps(data, ensure_ascii=False), status_code=status, media_type="application/json; charset=utf-8")
+from ..chat import ChatCompletions
 
 
 async def openai_responses(request):
@@ -26,7 +16,7 @@ async def openai_responses(request):
     if isinstance(input_data, str):
         messages = [{"role": "user", "content": input_data}]
     elif isinstance(input_data, list):
-        messages = _convert_responses_input(input_data)
+        messages = _convert_input(input_data)
     else:
         messages = [{"role": "user", "content": str(input_data)}]
 
@@ -34,13 +24,12 @@ async def openai_responses(request):
     if instructions:
         messages.insert(0, {"role": "system", "content": instructions})
 
-    model = data.get("model", "flash")
-    stream = data.get("stream", False)
-
-    oai_body = {"model": model, "messages": messages, "stream": stream, "max_tokens": data.get("max_output_tokens", 8192)}
-    if "temperature" in data: oai_body["temperature"] = data["temperature"]
-    if "tools" in data: oai_body["tools"] = data["tools"]
-    if "tool_choice" in data: oai_body["tool_choice"] = data["tool_choice"]
+    oai_body = {"model": data.get("model", "flash"), "messages": messages,
+                "stream": data.get("stream", False),
+                "max_tokens": data.get("max_output_tokens", 8192)}
+    for k in ("temperature", "tools", "tool_choice"):
+        if k in data:
+            oai_body[k] = data[k]
 
     try:
         cc = ChatCompletions.from_body(oai_body, auth)
@@ -49,17 +38,17 @@ async def openai_responses(request):
             return Response(str(e), status_code=401, media_type="text/plain; charset=utf-8")
         raise
 
-    cc.stream = stream
+    cc.stream = oai_body["stream"]
     result = cc.process()
 
-    if not stream:
-        return _nonstream_responses(result, data)
-    return _stream_responses(result)
+    if not oai_body["stream"]:
+        return _nonstream(result, data)
+    return _stream(result)
 
 
-def _convert_responses_input(input_list: list) -> list:
+def _convert_input(items):
     messages = []
-    for item in input_list:
+    for item in items:
         if isinstance(item, dict):
             role = item.get("role", "user")
             content = item.get("content", "")
@@ -72,25 +61,23 @@ def _convert_responses_input(input_list: list) -> list:
     return messages
 
 
-def _nonstream_responses(resp, orig_data):
-    oai_resp = json.loads(resp.body)
-    choice = (oai_resp.get("choices") or [{}])[0]
+def _nonstream(resp, orig_data):
+    oai = json.loads(resp.body)
+    choice = (oai.get("choices") or [{}])[0]
     msg = choice.get("message", {})
     content = msg.get("content") or ""
-    usage = oai_resp.get("usage", {})
-    resp_id = f"resp_{uuid.uuid4().hex[:12]}"
-    responses_resp = {
-        "id": resp_id, "object": "response", "created": int(time.time()),
-        "model": orig_data.get("model", "unknown"),
-        "output": [{"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
-                     "content": [{"type": "output_text", "text": content}]}],
-        "usage": {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
-    }
-    return _json_response(responses_resp)
+    usage = oai.get("usage", {})
+    rid = f"resp_{uuid.uuid4().hex[:12]}"
+    out = {"id": rid, "object": "response", "created": int(time.time()),
+           "model": orig_data.get("model", "unknown"),
+           "output": [{"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
+                        "content": [{"type": "output_text", "text": content}]}],
+           "usage": {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}}
+    return Response(json.dumps(out, ensure_ascii=False), media_type="application/json; charset=utf-8")
 
 
-def _stream_responses(resp):
-    async def generate():
+def _stream(resp):
+    async def gen():
         async for raw in resp.body_iterator:
             line = raw.decode() if isinstance(raw, bytes) else raw
             if not line.startswith("data: "):
@@ -104,9 +91,10 @@ def _stream_responses(resp):
             except json.JSONDecodeError:
                 continue
             choices = delta.get("choices", [])
-            if not choices: continue
+            if not choices:
+                continue
             d = choices[0].get("delta", {})
             content = d.get("content", "")
             if content:
                 yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta', 'delta': content})}\n\n"
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(gen(), media_type="text/event-stream")

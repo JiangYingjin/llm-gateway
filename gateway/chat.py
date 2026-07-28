@@ -1,0 +1,292 @@
+import base64, io, json, logging, sys, threading, time
+from typing import List, Dict, Iterator, Tuple, Any, NamedTuple
+from starlette.responses import Response
+from PIL import Image
+
+from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG
+from .response import ChatResponse, normalize_usage
+from .messages import extract_prompt_from_messages
+from .logging.usage import write_async as write_usage_log, gen_request_id
+from .logging.completions import write_async as write_chat_log_mongo
+from .storage.images import save_async as save_images
+from .providers import GeminiProvider, OpenRouterProvider, ArkProvider
+from .providers.base import (
+    CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
+)
+from .secrets import USERNAME, JYJ_API_KEY
+
+_PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider}
+logger = logging.getLogger(__name__)
+
+
+class GenResult(NamedTuple):
+    content: str = ""
+    reasoning: str = ""
+    usage: dict | None = None
+    elapsed: float = 0.0
+    ttft: float = 0.0
+    tool_calls: list = []
+    images: list = []
+
+
+class StreamWithClose:
+    __slots__ = ("_gen", "_context")
+    def __init__(self, gen: Iterator, context: dict):
+        self._gen = gen; self._context = context
+    def __iter__(self): return self
+    def __next__(self): return next(self._gen)
+    def close(self) -> None:
+        self._context["cancel"].set()
+        resp = self._context.get("resp")
+        if resp is not None:
+            try: resp.close()
+            except Exception: pass
+        if hasattr(self._gen, "close"): self._gen.close()
+
+
+def _extract_images_metadata(images: list) -> list:
+    meta = []
+    for img in images:
+        if not isinstance(img, dict): continue
+        iu = img.get("image_url") or {}
+        url = iu.get("url", "")
+        if url.startswith("data:"):
+            fmt = url.split(";", 1)[0].split("/")[-1] if ";" in url else "png"
+            sa = len(url); w, h = None, None
+            try:
+                _, b64 = url.split(",", 1)
+                raw = base64.b64decode(b64)
+                pil = Image.open(io.BytesIO(raw)); w, h = pil.size
+            except Exception: pass
+            meta.append({"format": fmt, "size_chars": sa, "has_base64": True, "width": w, "height": h})
+        else:
+            meta.append({"url": url, "has_base64": False})
+    return meta
+
+
+class ChatCompletions:
+
+    def __init__(self, request):
+        self._parse_request(request)
+        self._validate_auth()
+        self.response = ChatResponse()
+
+    def _parse_request(self, request):
+        self.data = json.loads(request.body)
+        if CHAT_COMPLETIONS_DEBUG:
+            _p = json.dumps(self.data, ensure_ascii=False)
+            if len(_p) > 8000: _p = _p[:8000] + "..."
+            logger.info("[chat_completions_debug] request: %s", _p); print(_p, file=sys.stderr)
+        self.auth_key = request.headers.get("Authorization") or request.META.get("HTTP_AUTHORIZATION") or ""
+        self._openrouter_attribution_headers = {}
+        ref = request.headers.get("HTTP-Referer") or request.headers.get("Referer") or request.META.get("HTTP_REFERER")
+        if ref: self._openrouter_attribution_headers["HTTP-Referer"] = ref
+        for h in ("X-OpenRouter-Title", "X-OpenRouter-Categories"):
+            v = request.headers.get(h)
+            if v: self._openrouter_attribution_headers[h] = v
+        t = self._openrouter_attribution_headers.get("X-OpenRouter-Title", "").lower()
+        if t not in ("jchat",): self._openrouter_attribution_headers = {}
+        self._apply_data()
+
+    @classmethod
+    def from_body(cls, data: dict, auth_header: str = ""):
+        inst = cls.__new__(cls)
+        inst.data = data; inst.auth_key = auth_header or ""
+        inst._openrouter_attribution_headers = {}
+        inst._apply_data(); inst._validate_auth(); inst.response = ChatResponse()
+        return inst
+
+    def _apply_data(self):
+        self.messages = self.data.get("messages", [])
+        self.tools = self.data.get("tools", []); self.tool_choice = self.data.get("tool_choice", "auto")
+        self.prompt = extract_prompt_from_messages(self.messages)
+        uid = str(self.data.get("user_id") or self.data.get("mem0_user_id") or "").strip() or None
+        self.log_user_id = uid; self.session_type = self.data.get("session_type")
+        self.use_memory = self.data.get("use_memory") is True
+        self.mem0_user_id = uid if (self.use_memory and uid) else None
+        self.stream = self.data.get("stream", True)
+        self._req_model = (self.data.get("model") or "").strip()
+        sid = self.data.get("session_id"); self.jchat_session_id = (str(sid).strip() if sid else None) or None
+
+    def _validate_auth(self):
+        mk = self._req_model.split("/", 1)[1] if "/" in self._req_model else self._req_model
+        if mk == "agent":
+            if self.auth_key != f"Bearer {JYJ_API_KEY}": raise ValueError("无效的授权密钥")
+        else:
+            if self.auth_key not in (f"Bearer sk-{USERNAME}", f"Bearer {JYJ_API_KEY}"):
+                raise ValueError("无效的授权密钥")
+
+    def _requires_web_search(self, prompt: str) -> bool:
+        p = prompt.strip(); return p.endswith("??") or p.endswith("？？")
+
+    def _extract_request_params(self) -> dict:
+        params = {}
+        for k in ("max_tokens", "temperature", "workspace", "home"):
+            if k in self.data and self.data[k]:
+                params[k] = self.data[k].strip() if isinstance(self.data[k], str) else self.data[k]
+        if "modalities" in self.data and isinstance(self.data["modalities"], list):
+            params["modalities"] = self.data["modalities"]
+        if "reasoning" in self.data and isinstance(self.data["reasoning"], dict):
+            params["reasoning"] = self.data["reasoning"]
+        return params
+
+    def _after_generation(self, request_id, log_model, usage, elapsed, ttft, tps,
+                          mem0_user_id, last_user_content, full_assistant, log_type=""):
+        if usage and usage.get("prompt_tokens") is not None:
+            cb = usage.get("cost_breakdown") or {}
+            comp = usage.get("completion_tokens", 0) or 0
+            cpu = cb.get("input_usd", 0) + cb.get("cache_read_usd", 0)
+            try:
+                it = (usage.get("completion_tokens_details") or {}).get("image_tokens", 0) or 0
+                lt = "image_generation" if it > 0 else ""
+                write_usage_log(model_name=log_model, prompt_tokens=usage["prompt_tokens"], completion_tokens=comp,
+                                ttft=ttft, elapsed_time=elapsed, tps=tps, cost_usd=cb.get("total_usd", 0),
+                                cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
+                                request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt)
+            except Exception as e: logger.warning("usage_log.write failed: %s", e)
+        if mem0_user_id and last_user_content and full_assistant:
+            try:
+                from .memory import add_memory
+                add_memory([{"role": "user", "content": last_user_content},
+                            {"role": "assistant", "content": full_assistant}], user_id=mem0_user_id)
+            except Exception as e: logger.warning("add_memory failed: %s", e, exc_info=True)
+
+    def _finalize_and_log(self, request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
+                          last_user_content, full_assistant, collected_images, tool_calls_list,
+                          full_reasoning="", *, provider_name="", preset="", generation_id=None):
+        self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
+                               last_user_content, full_assistant)
+        im = _extract_images_metadata(collected_images)
+        write_chat_log_mongo(request_id=request_id, model=log_model, request_body=self.data,
+                             response_content=full_assistant, response_reasoning=full_reasoning,
+                             response_usage=normalize_usage(usage), response_tool_calls=tool_calls_list,
+                             response_images=im, elapsed=elapsed, ttft=ttft, status="ok",
+                             provider=provider_name or None, preset=preset or None,
+                             user_id=self.log_user_id, generation_id=generation_id)
+        if collected_images: save_images(request_id, collected_images)
+
+    def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
+                          last_user_content=None, stream=True, *, provider_name="", preset="") -> Response:
+        start = time.time(); rid = gen_request_id()
+        try: config["_request_id"] = rid
+        except Exception: pass
+        last_usage = None; ttft_s = None; _gid = ""
+        log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
+        if log_m.endswith(":or"): log_m = log_m[:-3]
+
+        def gen(ds):
+            nonlocal last_usage, ttft_s, _gid
+            cc, cr, tcl, cim = [], [], [], []; _std = False
+            try:
+                for ch in provider.generate(config):
+                    if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
+                    if len(ch) >= 3 and ch[2]: last_usage = ch[2]
+                    if len(ch) >= 2:
+                        t, v = ch[1], ch[0]
+                        if t == CHUNK_CONTENT and v: cc.append(str(v))
+                        elif t == CHUNK_REASONING and v: cr.append(str(v))
+                        elif t == CHUNK_TOOL_CALLS and v:
+                            tcl.extend(v if isinstance(v, list) else [v])
+                            if ds and not _std: yield ch
+                        elif t == CHUNK_TOOL_CALL_DELTA and v:
+                            _std = True
+                            if ds: yield ch
+                        elif t == CHUNK_IMAGES and v:
+                            cim.extend(v if isinstance(v, list) else [v])
+                        elif t == CHUNK_GENERATION_ID and v: _gid = v
+                        if ds and t not in (CHUNK_TOOL_CALL_DELTA, CHUNK_TOOL_CALLS): yield ch
+            except Exception as e:
+                ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
+                write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
+                                     response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
+                                     status="error", provider=provider_name or None, preset=preset or None,
+                                     error_message=str(e), user_id=self.log_user_id)
+                raise
+            u, el = last_usage, round(max(0.0, time.time() - start), 3)
+            tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
+            if ds:
+                comp = (u or {}).get("completion_tokens", 0) or 0
+                gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
+                threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
+                                 mem0_user_id, last_user_content, fc, cim, tcl, fr),
+                                 kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None},
+                                 daemon=False).start()
+            else:
+                return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim)
+
+        if stream:
+            ctx = {"cancel": threading.Event(), "resp": None}
+            config["_stream_cancel_context"] = ctx
+            r = self.response.stream(StreamWithClose(gen(True), ctx))
+            r.headers["X-Request-Id"] = rid
+            return r
+        it = gen(False)
+        result = None
+        try:
+            while True: next(it)
+        except StopIteration as e: result = e.value
+        if result is None: result = GenResult()
+        self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, None, mem0_user_id,
+                               last_user_content, result.content, result.images, result.tool_calls,
+                               result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None)
+        r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
+                                        images=result.images, generation_id=_gid or None)
+        r.headers["X-Request-Id"] = rid
+        return r
+
+    def _create_provider(self, pn, msgs, config):
+        cls = _PROVIDER_CLASSES.get(pn)
+        if not cls: raise ValueError(f"Invalid provider: {pn}")
+        if pn == "openrouter":
+            return cls(msgs, self.tools, self.tool_choice, attribution_headers=self._openrouter_attribution_headers)
+        if pn == "gemini": return cls(msgs, self.tools, self.prompt)
+        return cls(msgs, self.tools, self.tool_choice)
+
+    def _route_request(self, msgs, web_search, params) -> tuple:
+        req = self._req_model
+        if "/" not in req: return self._route_simple(req, msgs, web_search, params)
+        f, s = req.split("/", 1)
+        if "jyj.cx" in f.lower(): return self._route_jyjcx(s, msgs, web_search, params)
+        cfg = {"model_name": req}; cfg.update(params)
+        return OpenRouterProvider(msgs, self.tools, self.tool_choice), cfg, "openrouter", ""
+
+    def _route_simple(self, raw, msgs, ws, params) -> tuple:
+        a = resolve_alias(raw)
+        ck = a if a in MODEL_CONFIGS else (raw if raw in MODEL_CONFIGS else None)
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            pn = cfg.get("provider", "openrouter"); preset = ck
+            return self._create_provider(pn, msgs, cfg), cfg, pn, preset
+        if "gemini" in raw.lower():
+            cfg = {"model_name": raw}; cfg.update(params)
+            return GeminiProvider(msgs, self.tools, self.prompt), cfg, "gemini", ""
+        cfg = {"model_name": raw}; cfg.update(params)
+        return self._create_provider("openrouter", msgs, cfg), cfg, "openrouter", ""
+
+    def _route_jyjcx(self, mk, msgs, ws, params) -> tuple:
+        mk = resolve_alias(mk) or mk
+        if mk not in MODEL_CONFIGS: mk = "flash"
+        cfg = MODEL_CONFIGS[mk].copy(); cfg.update(params)
+        pn = cfg.get("provider", "")
+        if ws and pn != "ark": return GeminiProvider(msgs, self.tools, self.prompt), cfg, pn, mk
+        if ws and pn == "ark": cfg["use_web_search"] = True
+        return self._create_provider(pn, msgs, cfg), cfg, pn, mk
+
+    def process(self) -> Response:
+        req = self._req_model; ws = self._requires_web_search(self.prompt)
+        params = self._extract_request_params(); msgs = self.messages
+        try:
+            if self.mem0_user_id:
+                from .memory import build_messages_with_memory
+                msgs = build_messages_with_memory(self.messages, self.mem0_user_id, self.prompt)
+            luc = extract_prompt_from_messages(self.messages)
+            p, c, pn, preset = self._route_request(msgs, ws, params)
+            return self._generate_and_log(p, c, request_model=req, mem0_user_id=self.mem0_user_id,
+                                          last_user_content=luc, stream=self.stream,
+                                          provider_name=pn, preset=preset)
+        except Exception as e:
+            rid = gen_request_id()
+            write_chat_log_mongo(request_id=rid, model=req, request_body=self.data, response_content="",
+                                 response_usage=None, response_tool_calls=None, elapsed=0.0, ttft=None,
+                                 status="error", error_message=str(e), user_id=self.log_user_id)
+            raise

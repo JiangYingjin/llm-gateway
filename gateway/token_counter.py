@@ -1,7 +1,7 @@
 import json
 from starlette.responses import JSONResponse
 from google import genai
-from .config import GEMINI_API_KEY
+from .settings import GEMINI_API_KEY
 from .messages import build_gemini_contents
 
 
