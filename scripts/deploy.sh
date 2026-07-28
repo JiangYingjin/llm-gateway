@@ -42,6 +42,7 @@ read -p "是否切换流量？[y/N] " -r
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then echo "放弃切换"; exit 0; fi
 
 sed -i "s|$(echo "$ACTIVE_SOCK" | sed 's|/|\\/|g')|$(echo "$STANDBY_SOCK" | sed 's|/|\\/|g')|" /etc/openresty/conf/stream.d/llm.conf
+ln -sf "$STANDBY_SOCK" /run/llm-gateway.sock
 openresty -s reload; echo "✅ 切换完成"
 pm2 stop "$ACTIVE_NAME"
 
