@@ -1,8 +1,7 @@
 {
     "name": "llm-gateway-blue",
     "cwd": "/opt/llm-gateway",
-    "script": "/opt/llm-gateway/.venv/bin/python",
-    "args": "-m uvicorn gateway.app:app --uds /run/llm-gateway-blue.sock --workers 2 --limit-max-requests 10000",
+    "script": "/opt/llm-gateway/scripts/start-blue.sh",
     "env": {"PYTHONPATH": "/opt/llm-gateway"},
     "out_file": "/opt/llm-gateway/llm-gateway.log",
     "error_file": "/opt/llm-gateway/llm-gateway.log",
