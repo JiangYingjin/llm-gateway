@@ -1,5 +1,5 @@
 """Write raw stream events to MongoDB."""
-import logging, threading
+import logging, threading, time
 from ..db import mongo_db
 from ..settings import CHAT_RAW_STREAM_LOG_MONGO
 
@@ -16,7 +16,7 @@ def _write(provider="", model="", upstream_url="", request_body=None, status_cod
             "provider": provider, "model": model, "upstream_url": upstream_url,
             "request_body": request_body, "status_code": status_code,
             "raw_events": raw_events,
-            "created_at": __import__("datetime").datetime.now(datetime.UTC).isoformat(),
+            "created_at": time.time(),
             "request_id": request_id,
         }
         if error_message:

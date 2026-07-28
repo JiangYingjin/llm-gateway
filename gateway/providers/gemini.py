@@ -72,8 +72,12 @@ class GeminiProvider:
         session_key = config.get("_thought_sig_session_key")
         contents = build_gemini_contents(self.messages, session_key=session_key)
         gen_config = types.GenerateContentConfig()
-        if config.get("reasoning"):
-            gen_config.thinking_config = types.ThinkingConfig(include_thoughts=True)
+        reasoning_config = config.get("reasoning", {})
+        gen_config.thinking_config = types.ThinkingConfig(
+            include_thoughts=True,
+        ) if reasoning_config and reasoning_config.get("enabled") else types.ThinkingConfig(
+            include_thoughts=False,
+        )
 
         tools = convert_openai_tools_to_gemini(self.tools)
         if tools:
