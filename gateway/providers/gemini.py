@@ -128,7 +128,7 @@ class GeminiProvider:
         return f"API调用失败：{msg}"
 
     def _generate_with_retry(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
-        max_retries = 3
+        max_retries = 10
         retry_delay = 1
         _sg_rotated = False
         model_name = config.get("model_name", "")
@@ -142,9 +142,25 @@ class GeminiProvider:
                 msg = str(e)
                 logger.error("[chat_completions] Gemini ClientError: %s", msg, exc_info=True)
                 self._stream_log(config, model_name, body, status_code=0, error_message=msg)
+
+                if "FAILED_PRECONDITION" in msg and "location is not supported" in msg.lower():
+                    if _sg_rotated:
+                        raise
+                    try:
+                        from app.mihomo import rotate_sg_random
+                        new_node = rotate_sg_random()
+                        _sg_rotated = True
+                        logger.warning("Gemini 地区不支持，已 rotate_sg_random() 切换到 %s，重试", new_node)
+                        continue
+                    except Exception as rot_err:
+                        logger.exception("rotate_sg_random() 失败: %s", rot_err)
+                        yield from error_yield(f"API失败：地区不支持，且切换代理节点失败。\n\n{msg}")
+                        return
+
                 if self._is_ssl_error(msg) and attempt < max_retries:
                     time.sleep(retry_delay * (2 ** attempt))
                     continue
+
                 yield from error_yield(self._gemini_error_message(msg))
                 return
             except Exception as e:

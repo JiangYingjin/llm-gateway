@@ -1,32 +1,82 @@
-"""Provider 基础类型与常量"""
+import json, logging
+from typing import Callable, Iterator
+import requests
+from ..logging.stream_log import write_async as write_raw_stream_log
 
-from typing import Iterator, Tuple
+logger = logging.getLogger(__name__)
 
-# Chunk type constants
 CHUNK_CONTENT = "content"
 CHUNK_REASONING = "reasoning"
 CHUNK_IMAGES = "images"
 CHUNK_TOOL_CALLS = "tool_calls"
-CHUNK_TOOL_CALL_DELTA = "tool_calls_delta"
+CHUNK_TOOL_CALL_DELTA = "tool_call_delta"
 CHUNK_GENERATION_ID = "generation_id"
 
 
-def error_yield(msg: str) -> Iterator[Tuple[str, str, dict]]:
-    yield (f"\n\n{msg}", "content", {"completion_tokens": 0, "prompt_tokens": 0})
+def decode_sse_line(line_bytes: bytes) -> str | None:
+    decoded = line_bytes.decode("utf-8", errors="replace")
+    if decoded.startswith("data: "):
+        return decoded[len("data: "):].strip()
+    return None
 
 
-def stream_log(config, model_name, body, **kwargs):
-    """Log streaming error to MongoDB (lazy import to avoid circular deps)."""
+def stream_log(provider_name: str, config: dict, model_name: str, upstream_url: str,
+               request_body: dict, status_code: int = 200,
+               raw_events: list | None = None, error_message: str = "", **extra) -> None:
     try:
-        from ..logging.stream_log import write_async as w
-        w(model=model_name, request_body=body, **kwargs)
+        rid = str(config.get("_request_id") or "").strip() or None
+        write_raw_stream_log(provider_name, request_id=rid, model=model_name,
+                             upstream_url=upstream_url, request_body=request_body,
+                             status_code=status_code, raw_events=raw_events or [],
+                             error_message=error_message or None, **extra)
     except Exception:
         pass
 
 
-def try_error_body(resp, err_cls=Exception):
-    """Try to extract error body from response."""
+def try_error_body(resp: requests.Response) -> list:
     try:
-        return resp.json()
+        return [resp.json()]
     except Exception:
-        return {"error": str(err_cls)}
+        return [(resp.text or "")[:2000]]
+
+
+def error_yield(provider_name: str, resp: requests.Response,
+                config: dict, model_name: str, upstream_url: str, request_body: dict) -> str:
+    error_msg = f"{provider_name} API error ({resp.status_code}): "
+    try:
+        err = resp.json()
+        error_msg += json.dumps(err, ensure_ascii=False)
+    except Exception:
+        error_msg += resp.text[:500] if resp.text else "Unknown error"
+    logger.error("%s error: %s", provider_name, error_msg)
+    stream_log(provider_name, config, model_name, upstream_url, request_body,
+               status_code=resp.status_code, raw_events=try_error_body(resp), error_message=error_msg)
+    return error_msg
+
+
+def iter_sse_json(resp: requests.Response, *, cancel_check: Callable[[], bool] | None = None,
+                  on_chunk: Callable[[dict], None] = None, on_done: Callable[[], None] = None) -> Iterator[dict]:
+    try:
+        for line_bytes in resp.iter_lines():
+            if cancel_check and cancel_check():
+                resp.close()
+                return
+            data = decode_sse_line(line_bytes)
+            if data is None:
+                continue
+            if data == "[DONE]":
+                if on_done:
+                    on_done()
+                return
+            if not data:
+                continue
+            chunk = json.loads(data)
+            if on_chunk:
+                on_chunk(chunk)
+            yield chunk
+    except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+        raise StreamInterrupted(str(e)) from e
+
+
+class StreamInterrupted(Exception):
+    """SSE 流式被远程中断。"""

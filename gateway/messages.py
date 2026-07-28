@@ -1,6 +1,40 @@
 import json
+import functools
+from typing import Any, Dict, List
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias
+
+_GEMINI_PARAMS_FORBIDDEN = frozenset({"$schema", "$defs", "additional_properties", "additionalProperties"})
+
+
+def _strip_gemini_forbidden_params(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: _strip_gemini_forbidden_params(v) for k, v in obj.items()
+                if not (k.startswith("$") or k in _GEMINI_PARAMS_FORBIDDEN)}
+    if isinstance(obj, list):
+        return [_strip_gemini_forbidden_params(x) for x in obj]
+    return obj
+
+
+@functools.lru_cache(maxsize=128)
+def _strip_tools_cached(tools_json: str) -> str:
+    tools = json.loads(tools_json)
+    out = []
+    for tool in tools:
+        if tool.get("type") == "function":
+            func = dict(tool.get("function", {}))
+            if "parameters" in func and func["parameters"]:
+                func["parameters"] = _strip_gemini_forbidden_params(func["parameters"])
+            out.append({"type": "function", "function": func})
+        else:
+            out.append(dict(tool))
+    return json.dumps(out, ensure_ascii=False)
+
+
+def strip_openai_tools_for_gemini_compat(tools: list) -> list:
+    if not tools:
+        return []
+    return json.loads(_strip_tools_cached(json.dumps(tools, sort_keys=True)))
 
 
 def extract_prompt_from_messages(messages):

@@ -1,128 +1,137 @@
-import json, logging, time
-from typing import Iterator, Tuple
-import requests
-from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, USD_TO_CNY_EXCHANGE_RATE
-from ..redis import rd
+import json, logging, queue, requests, threading
+from typing import Any, Dict, Iterator, Tuple
+from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE
+from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
-from .base import error_yield, stream_log, try_error_body, CHUNK_CONTENT, CHUNK_REASONING
+from .openrouter_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
+from .base import error_yield, stream_log, iter_sse_json, StreamInterrupted, CHUNK_GENERATION_ID
 
 logger = logging.getLogger(__name__)
 
 
 class OpenRouterProvider:
 
-    def __init__(self, messages, tools=None, tool_choice="auto", attribution_headers=None):
+    def __init__(self, messages: list, tools: list, tool_choice: str, attribution_headers: dict | None = None):
         self.messages = messages
         self.tools = tools
         self.tool_choice = tool_choice
-        self.attribution_headers = attribution_headers or {}
+        self._attribution_headers = attribution_headers or {}
 
-    def generate(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
-        yield from self._generate_with_retry(config)
+    def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+        headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json",
+                   "HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE}
+        headers.update(self._attribution_headers)
+        model_name = config.get("openrouter_model_name") or config.get("model_name")
+        if not model_name:
+            raise ValueError("model_name or openrouter_model_name is required in config")
 
-    def _generate_once(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
-        headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
-        headers.update(self.attribution_headers)
-        model = config.get("model_name") or config.get("openrouter_model_name", "")
-        body = {"model": model, "messages": self.messages}
-        if self.tools:
-            body["tools"] = self.tools
-        if self.tool_choice:
-            body["tool_choice"] = self.tool_choice
+        messages_to_send = list(self.messages)
+        payload = {"model": model_name, "messages": build_openai_compatible_messages(messages_to_send), "stream": True}
         for k in ("max_tokens", "temperature", "reasoning", "modalities", "stop", "extra_body"):
-            if k in config:
-                body[k] = config[k]
-        stream = config.get("stream", True)
-        if stream:
-            body["stream"] = True
+            v = config.get(k)
+            if v:
+                payload[k] = v
+        if config.get("modalities"):
+            payload["service_tier"] = "flex"
+        if self.tools:
+            payload["tools"] = strip_openai_tools_for_gemini_compat(self.tools)
+        if self.tool_choice and self.tool_choice != "auto":
+            payload["tool_choice"] = self.tool_choice
+        extra_body = config.get("extra_body", {})
+        if extra_body:
+            payload.update(extra_body)
 
-        _request_id = config.get("_request_id", "")
-        _cancel = config.get("_stream_cancel_context", {}).get("cancel")
-        resp = requests.post(f"{OPENROUTER_BASE_URL}/chat/completions", headers=headers, json=body, stream=stream, timeout=120)
-        write_raw_stream_log(model=model, request_body=body, model_name=model, status_code=resp.status_code, request_id=_request_id)
+        upstream_url = f"{OPENROUTER_BASE_URL}/chat/completions"
+        resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900))
 
         if resp.status_code != 200:
-            err_body = try_error_body(resp)
-            yield from error_yield(f"OpenRouter API error: {resp.status_code} {err_body}")
+            err = error_yield("OpenRouter", resp, config, model_name, upstream_url, payload)
+            yield err, "content", {}
             return
 
-        if not stream:
-            data = resp.json()
-            choice = data["choices"][0]
-            msg = choice["message"]
-            usage = data.get("usage", {})
-            usage["cost_details"] = self._parse_cost(data)
-            text = msg.get("content") or ""
-            tc = msg.get("tool_calls")
-            if tc:
-                yield (tc, CHUNK_TOOL_CALLS, usage)
+        tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
+        last_chunk: dict | None = None
+        raw_events: list[Any] = []
+        _generation_id = ""
+
+        def _write_log(err_msg: str = "") -> None:
+            stream_log("openrouter", config, model_name, upstream_url, payload,
+                       status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
+
+        context = config.get("_stream_cancel_context")
+        if context is not None:
+            _sentinel = object()
+            _queue: queue.Queue = queue.Queue(maxsize=128)
+
+            def _producer() -> None:
+                nonlocal last_chunk, _generation_id
+                context["resp"] = resp
+
+                def emit(v: Any, t: str, u: dict) -> None:
+                    _queue.put((v, t, u))
+
+                try:
+                    for chunk in iter_sse_json(resp, cancel_check=lambda: context["cancel"].is_set(),
+                                                on_chunk=lambda c: raw_events.append(c)):
+                        if not _generation_id:
+                            _generation_id = chunk.get("id", "")
+                        last_chunk = chunk
+                        usage = usage_from_chunk(chunk, config)
+                        choices = chunk.get("choices") or []
+                        if choices:
+                            parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage, emit)
+                except StreamInterrupted as e:
+                    if not context["cancel"].is_set():
+                        logger.warning("OpenRouter 流式响应被远程中断: %s", e)
+                        usage = usage_from_chunk(last_chunk, config)
+                        try:
+                            emit("流式响应被远程中断，请重试。", "content", usage)
+                        except Exception:
+                            pass
+                        _write_log(str(e))
+                else:
+                    usage = usage_from_chunk(last_chunk, config)
+                    emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage, emit)
+                    if _generation_id:
+                        emit(_generation_id, CHUNK_GENERATION_ID, usage)
+                    emit("", "content", usage)
+                    _write_log()
+                finally:
+                    try:
+                        _queue.put(_sentinel)
+                    except Exception:
+                        pass
+
+            th = threading.Thread(target=_producer, daemon=True)
+            th.start()
+            while True:
+                item = _queue.get()
+                if item is _sentinel:
+                    return
+                yield item
+        else:
+            try:
+                for chunk in iter_sse_json(resp):
+                    if not _generation_id:
+                        _generation_id = chunk.get("id", "")
+                    raw_events.append(chunk)
+                    last_chunk = chunk
+                    usage = usage_from_chunk(chunk, config)
+                    choices = chunk.get("choices") or []
+                    if choices:
+                        collected: list = []
+                        parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
+                                           lambda v, t, u: collected.append((v, t, u)))
+                        yield from collected
+            except StreamInterrupted as e:
+                logger.warning("OpenRouter 流式响应被远程中断: %s", e)
+                usage = usage_from_chunk(last_chunk, config)
+                yield "流式响应被远程中断，请重试。", "content", usage
+                _write_log(str(e))
             else:
-                yield (text, CHUNK_CONTENT, usage)
-            return
-
-        for line in resp.iter_lines():
-            if _cancel and _cancel.is_set():
-                resp.close()
-                return
-            if not line:
-                continue
-            line = line.decode()
-            if not line.startswith("data: "):
-                continue
-            payload = line[6:].strip()
-            if payload == "[DONE]":
-                break
-            try:
-                event = json.loads(payload)
-            except json.JSONDecodeError:
-                continue
-            choices = event.get("choices", [])
-            if not choices:
-                continue
-            c = choices[0]
-            delta = c.get("delta", {})
-            finish = c.get("finish_reason")
-            usage = event.get("usage")
-
-            text = delta.get("content") or ""
-            reasoning = delta.get("reasoning") or ""
-            tc = delta.get("tool_calls")
-
-            if finish == "stop" and usage:
-                usage["cost_details"] = self._parse_cost(event)
-
-            if tc:
-                yield (tc, CHUNK_TOOL_CALLS, usage)
-            elif reasoning and not text:
-                yield (reasoning, CHUNK_REASONING, usage)
-            elif text:
-                yield (text, CHUNK_CONTENT, usage)
-
-    def _parse_cost(self, data: dict) -> dict:
-        cost = {}
-        native = data.get("native_invoice", {})
-        if native:
-            cost = {
-                "upstream_inference_cost": native.get("total_cost", 0),
-                "upstream_inference_prompt_cost": native.get("prompt_cost", 0),
-                "upstream_inference_completions_cost": native.get("completion_cost", 0),
-            }
-        try:
-            rate = float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
-        except Exception:
-            rate = USD_TO_CNY_EXCHANGE_RATE
-        if cost:
-            cost["upstream_inference_cost_cny"] = cost.get("upstream_inference_cost", 0) * rate
-        return cost
-
-    def _generate_with_retry(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
-        for attempt in range(3):
-            try:
-                yield from self._generate_once(config)
-                return
-            except requests.exceptions.RequestException as e:
-                if attempt < 2:
-                    time.sleep(1)
-                    continue
-                yield from error_yield(f"OpenRouter request failed: {e}")
-                return
+                usage = usage_from_chunk(last_chunk, config)
+                emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage, lambda v, t, u: None)
+                if _generation_id:
+                    yield _generation_id, CHUNK_GENERATION_ID, usage
+                yield "", "content", usage
+                _write_log()
