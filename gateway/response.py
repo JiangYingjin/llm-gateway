@@ -79,12 +79,15 @@ class ChatResponse:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     def json_response(self, content: str, usage: dict | None, tool_calls: list | None = None,
-                      request_id: str = "", images: list | None = None, generation_id: str | None = None) -> Response:
+                      request_id: str = "", images: list | None = None, generation_id: str | None = None,
+                      reasoning: str = "") -> Response:
         msg = {"role": "assistant", "content": content or None}
         if tool_calls:
             msg["tool_calls"] = tool_calls
         if images:
             msg["images"] = images
+        if reasoning:
+            msg["reasoning"] = reasoning
         finish_reason = "tool_calls" if tool_calls else "stop"
         body = {"id": f"chatcmpl-{request_id}" if request_id else "chatcmpl-unknown", "object": "chat.completion",
                 "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason}],

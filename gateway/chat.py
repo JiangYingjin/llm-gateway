@@ -249,7 +249,8 @@ class ChatCompletions:
                                last_user_content, result.content, result.images, result.tool_calls,
                                result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None)
         r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
-                                        images=result.images, generation_id=_gid or None)
+                                         images=result.images, generation_id=_gid or None,
+                                         reasoning=result.reasoning)
         r.headers["X-Request-Id"] = rid
         return r
 
