@@ -99,10 +99,10 @@ class GeminiProvider:
                     continue
                 usage = self._usage(chunk, config.get("pricing"))
                 for part in cand.content.parts:
-                    if part.text:
+                    if part.thought:
+                        yield (part.text, CHUNK_REASONING, usage)
+                    elif part.text:
                         yield (part.text, CHUNK_CONTENT, usage)
-                    elif part.thought:
-                        yield (part.thought, CHUNK_REASONING, usage)
                     elif part.function_call:
                         fc = part.function_call
                         tc_id = f"{fc.name}_{abs(hash(json.dumps(fc.args, sort_keys=True)))}"
@@ -115,9 +115,17 @@ class GeminiProvider:
                         yield ([{"image_url": {"url": f"data:{part.inline_data.mime_type};base64,{img_b64}"}}], CHUNK_IMAGES, usage)
         else:
             resp = client.models.generate_content(model=model_name, contents=contents, config=gen_config)
-            usage = self._usage(resp, config.get("pricing"))
-            text = resp.text if hasattr(resp, "text") else ""
-            yield (text, CHUNK_CONTENT, usage)
+            if resp.candidates and resp.candidates[0].content and resp.candidates[0].content.parts:
+                for part in resp.candidates[0].content.parts:
+                    u = self._usage(resp, config.get("pricing"))
+                    if part.thought:
+                        yield (part.text, CHUNK_REASONING, u)
+                    elif part.text:
+                        yield (part.text, CHUNK_CONTENT, u)
+            else:
+                u = self._usage(resp, config.get("pricing"))
+                text = resp.text if hasattr(resp, "text") else ""
+                yield (text, CHUNK_CONTENT, u)
 
     def generate(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
         yield from self._generate_with_retry(config)
