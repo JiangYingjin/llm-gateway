@@ -9,13 +9,14 @@ from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
-from .providers import GeminiProvider, OpenRouterProvider, ArkProvider
+from .providers import GeminiProvider, OpenRouterProvider, ArkProvider, OpenAIResponsesProvider
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
 )
 from .secrets import USERNAME, JYJ_API_KEY
 
-_PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider}
+_PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider,
+                     "openai-responses": OpenAIResponsesProvider}
 logger = logging.getLogger(__name__)
 
 
@@ -267,8 +268,20 @@ class ChatCompletions:
         if "/" not in req: return self._route_simple(req, msgs, web_search, params)
         f, s = req.split("/", 1)
         if "jyj.cx" in f.lower(): return self._route_jyjcx(s, msgs, web_search, params)
+        if f.lower() in ("rawchat", "openai-responses"):
+            return self._route_rawchat(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenRouterProvider(msgs, self.tools, self.tool_choice), cfg, "openrouter", ""
+
+    def _route_rawchat(self, mk, msgs, params) -> tuple:
+        a = resolve_alias(mk)
+        ck = a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            pn = cfg.get("provider", "openai-responses")
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk}; cfg.update(params)
+        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
 
     def _route_simple(self, raw, msgs, ws, params) -> tuple:
         a = resolve_alias(raw)

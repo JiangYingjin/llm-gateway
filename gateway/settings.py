@@ -58,6 +58,13 @@ def _pricing_seed_lite(in_toks, out_toks, cr=0):
             "input_usd": pu * i, "completion_usd": (cc / cny) * out_toks, "cache_read_usd": 0.0}
 
 
+def _pricing_luna(in_toks, out_toks, cr=0):
+    """GPT-5.6 Luna 官方价（2026-07-30 降价后）：$0.20 输入 / $1.20 输出 / $0.02 缓存读。"""
+    i = in_toks - cr
+    return {"total_usd": 0.2e-6 * i + 1.2e-6 * out_toks + 0.02e-6 * cr,
+            "input_usd": 0.2e-6 * i, "completion_usd": 1.2e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
+
+
 MODEL_ALIASES = {
     "kilo": "dsv4-flash", "dsv4f": "dsv4-flash", "dsv4p": "dsv4-pro",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
@@ -95,6 +102,22 @@ MODEL_CONFIGS = {
     "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openrouter", "reasoning": {"enabled": False}},
     "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openrouter", "reasoning": {"enabled": False}},
     "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
+}
+
+# GPT-5.6 Luna（rawchat / OpenAI Responses API），按 reasoning effort 分档。
+# 通过 jyj.cx/luna:none 或 rawchat/luna:none 使用（见 chat.py _route_request）。
+for _effort in ("none", "minimal", "low", "medium", "high"):
+    MODEL_CONFIGS[f"luna:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "provider": "openai-responses",
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_luna,
+    }
+MODEL_CONFIGS["luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "provider": "openai-responses",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
 }
 
 _DEFAULT_MEM0_BASE = os.path.expanduser("~/.local/share/mem0")

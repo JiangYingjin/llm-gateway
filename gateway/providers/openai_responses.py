@@ -1,0 +1,230 @@
+"""OpenAI Responses API Provider — 通用 Responses 端点上游（默认 rawchat.cn）.
+
+与 OpenRouterProvider 的区别：上游走 `POST {base_url}/responses`（Responses 协议），
+而不是 `/chat/completions`。适用于 rawchat 等只开放 Responses API 的中转站。
+
+使用 httpx（同步流式）与现有 provider 的同步生成器架构兼容；支持客户端取消
+（_stream_cancel_context，与 OpenRouterProvider 相同的 queue + thread 模式）。
+"""
+
+import json
+import logging
+import queue
+import threading
+from typing import Any, Dict, Iterator, Tuple
+
+import httpx
+
+from ..messages import build_ark_responses_input
+from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
+from ..settings import USD_TO_CNY_EXCHANGE_RATE
+from ..redis import rd
+from .base import (
+    CHUNK_CONTENT,
+    CHUNK_REASONING,
+    CHUNK_TOOL_CALLS,
+    CHUNK_GENERATION_ID,
+    stream_log,
+)
+
+logger = logging.getLogger(__name__)
+
+_REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta")
+
+
+def usage_from_responses(u: dict | None) -> dict:
+    if not u:
+        return {}
+    # OpenAI Responses usage：input_tokens 为总输入（含缓存命中部分），
+    # input_tokens_details.cached_tokens 为其中的缓存命中 token。
+    in_tok = int(u.get("input_tokens") or 0)
+    det = u.get("input_tokens_details") or {}
+    cached = int(det.get("cached_tokens") or 0)
+    out_tok = int(u.get("output_tokens") or 0)
+    out_det = u.get("output_tokens_details") or {}
+    reasoning = int(out_det.get("reasoning_tokens") or 0)
+    usage = {
+        "prompt_tokens": in_tok,
+        "completion_tokens": out_tok,
+        "cache_read_tokens": cached,
+        "input_tokens": max(0, in_tok - cached),
+    }
+    if reasoning:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+    return usage
+
+
+def _attach_pricing(usage: dict, config: dict) -> dict:
+    pricing = config.get("pricing")
+    if not pricing:
+        return usage
+    rate = float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
+    cb = pricing(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0),
+                 usage.get("cache_read_tokens", 0))
+    cr_usd = cb.get("cache_read_usd", 0)
+    usage["cost_breakdown"] = {
+        **cb,
+        "total_cny": cb["total_usd"] * rate,
+        "input_cny": cb["input_usd"] * rate,
+        "completion_cny": cb["completion_usd"] * rate,
+        "cache_read_cny": cr_usd * rate,
+    }
+    usage["cost"] = cb["total_usd"] * rate
+    return usage
+
+
+def _tools_to_responses(tools: list) -> list:
+    out = []
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        if t.get("type") == "function":
+            fn = t.get("function") or {}
+            name = fn.get("name", "")
+            if not name:
+                continue
+            out.append({"type": "function", "name": name,
+                        "description": fn.get("description", "") or "",
+                        "parameters": fn.get("parameters") or {"type": "object", "properties": {}}})
+        else:
+            out.append(dict(t))
+    return out
+
+
+class OpenAIResponsesProvider:
+
+    def __init__(self, messages: list, tools: list, tool_choice: str):
+        self.messages = messages
+        self.tools = tools
+        self.tool_choice = tool_choice
+
+    def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+        base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
+        api_key = config.get("api_key") or RAWCHAT_API_KEY
+        model_name = config.get("model_name")
+        if not model_name:
+            raise ValueError("model_name is required in config")
+
+        payload: Dict[str, Any] = {
+            "model": model_name,
+            "input": build_ark_responses_input(self.messages),
+            "stream": True,
+            "max_output_tokens": config.get("max_tokens") or 8192,
+        }
+        reasoning = config.get("reasoning")
+        if isinstance(reasoning, dict) and reasoning.get("effort"):
+            payload["reasoning"] = {"effort": reasoning["effort"]}
+        temp = config.get("temperature")
+        if temp:
+            payload["temperature"] = temp
+        if self.tools:
+            payload["tools"] = _tools_to_responses(self.tools)
+            if self.tool_choice and self.tool_choice != "auto":
+                payload["tool_choice"] = self.tool_choice
+
+        upstream_url = f"{base_url}/responses"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+        raw_events: list = []
+        last_raw_usage: dict | None = None
+        _generation_id = ""
+
+        def _write_log(err_msg: str = "") -> None:
+            stream_log("openai-responses", config, model_name, upstream_url, payload,
+                       status_code=500 if err_msg else 200,
+                       raw_events=raw_events, error_message=err_msg)
+
+        def _stream_chunks():
+            """同步解析 httpx SSE，产出 (value, type, usage) 三元组（不带终止哨兵）。"""
+            nonlocal last_raw_usage, _generation_id
+            tool_calls: list = []
+            current_call: dict | None = None
+
+            for line in resp.iter_lines():
+                if not line or not line.startswith("data: "):
+                    continue
+                data = line[6:].strip()
+                if data == "[DONE]":
+                    break
+                if not data:
+                    continue
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                raw_events.append(chunk)
+                if not _generation_id:
+                    _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
+                typ = chunk.get("type", "")
+                if typ == "response.completed":
+                    last_raw_usage = (chunk.get("response") or {}).get("usage")
+                elif typ == "response.output_item.added":
+                    item = chunk.get("item") or {}
+                    if item.get("type") == "function_call":
+                        current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
+                        tool_calls.append(current_call)
+                elif typ == "response.function_call_arguments.delta":
+                    if current_call is not None:
+                        current_call["arguments"] += chunk.get("delta", "")
+                elif typ == "response.output_text.delta":
+                    delta = chunk.get("delta", "")
+                    if delta:
+                        yield delta, CHUNK_CONTENT, usage_from_responses(last_raw_usage)
+                elif typ in _REASONING_TYPES:
+                    delta = chunk.get("delta", "")
+                    if delta:
+                        yield delta, CHUNK_REASONING, usage_from_responses(last_raw_usage)
+
+            usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+            if tool_calls:
+                yield tool_calls, CHUNK_TOOL_CALLS, usage
+            if _generation_id:
+                yield _generation_id, CHUNK_GENERATION_ID, usage
+            yield "", CHUNK_CONTENT, usage
+            _write_log()
+
+        context = config.get("_stream_cancel_context")
+        try:
+            with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0), trust_env=False) as client:
+                with client.stream("POST", upstream_url, headers=headers, json=payload) as resp:
+                    if resp.status_code != 200:
+                        body = resp.read().decode(errors="replace")
+                        err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
+                        logger.error(err)
+                        stream_log("openai-responses", config, model_name, upstream_url, payload,
+                                   status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
+                                   error_message=err)
+                        yield err, CHUNK_CONTENT, {}
+                        return
+                    if context is None:
+                        yield from _stream_chunks()
+                        return
+
+                    sentinel = object()
+                    _queue: queue.Queue = queue.Queue(maxsize=128)
+
+                    def _producer() -> None:
+                        try:
+                            for item in _stream_chunks():
+                                _queue.put(item)
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning("OpenAIResponses 流式解析异常: %s", e)
+                            _queue.put((f"\n\n流式响应异常：{e}", CHUNK_CONTENT, usage_from_responses(last_raw_usage)))
+                        finally:
+                            try:
+                                _queue.put(sentinel)
+                            except Exception:
+                                pass
+
+                    th = threading.Thread(target=_producer, daemon=True)
+                    th.start()
+                    while True:
+                        item = _queue.get()
+                        if item is sentinel:
+                            return
+                        yield item
+        except (httpx.HTTPError, OSError) as e:
+            logger.warning("OpenAIResponses 流式响应中断: %s", e)
+            usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+            yield "流式响应被远程中断，请重试。", CHUNK_CONTENT, usage
+            _write_log(str(e))
