@@ -303,17 +303,32 @@ def build_responses_input(messages: list) -> list:
 
     - user/system/developer/assistant 消息（文本/图像）→ message item
     - assistant 历史 tool_calls → function_call item
-    - tool 结果消息 → function_call_output item
-    该格式符合官方 schema，rawchat 实测接受。
+    - tool 结果消息 → function_call_output item（须与 function_call 配对）
+    - 孤立的 tool 结果（call_id 无配对 function_call）→ 降级为文本消息，
+      避免 rawchat/OpenAI 在 HTTP 模式下报
+      "function_call_output requires item_reference ids matching each call_id"。
     """
+    known_call_ids = set()
+    for msg in messages:
+        if msg.get("role") == "assistant":
+            for tc in msg.get("tool_calls") or []:
+                if isinstance(tc, dict) and tc.get("id"):
+                    known_call_ids.add(tc["id"])
+
     items = []
     for msg in messages:
         role = msg.get("role", "user")
         content = msg.get("content", "")
         if role == "tool":
-            items.append({"type": "function_call_output",
-                          "call_id": msg.get("tool_call_id", ""),
-                          "output": _content_to_str(content)})
+            cid = msg.get("tool_call_id", "")
+            out = _content_to_str(content)
+            if cid and cid in known_call_ids:
+                items.append({"type": "function_call_output", "call_id": cid, "output": out})
+            else:
+                name = msg.get("name", "") or cid or "工具"
+                items.append({"type": "message", "role": "user",
+                              "content": [{"type": "input_text",
+                                           "text": f"工具「{name}」的返回结果：\n{out}"}]})
             continue
         parts = []
         if isinstance(content, str):
