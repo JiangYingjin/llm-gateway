@@ -1,6 +1,6 @@
 import json, logging, queue, requests, threading
 from typing import Any, Dict, Iterator, Tuple
-from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE
+from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, CLASH_PROXY_URL
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .openrouter_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
@@ -42,7 +42,8 @@ class OpenRouterProvider:
             payload.update(extra_body)
 
         upstream_url = f"{OPENROUTER_BASE_URL}/chat/completions"
-        resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900))
+        proxies = {"http": CLASH_PROXY_URL, "https": CLASH_PROXY_URL}
+        resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900), proxies=proxies)
 
         if resp.status_code != 200:
             err = error_yield("OpenRouter", resp, config, model_name, upstream_url, payload)

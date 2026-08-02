@@ -40,8 +40,8 @@ def _pricing_lite(in_toks, out_toks, cr=0):
 
 def _pricing_lite_preview(in_toks, out_toks, cr=0):
     i = in_toks - cr
-    return {"total_usd": 0.25e-6 * i + 1.5e-6 * out_toks + 0.025e-6 * cr,
-            "input_usd": 0.25e-6 * i, "completion_usd": 1.5e-6 * out_toks, "cache_read_usd": 0.025e-6 * cr}
+    return {"total_usd": 0.3e-6 * i + 2.5e-6 * out_toks + 0.03e-6 * cr,
+            "input_usd": 0.3e-6 * i, "completion_usd": 2.5e-6 * out_toks, "cache_read_usd": 0.03e-6 * cr}
 
 
 def _pricing_seed_lite(in_toks, out_toks, cr=0):
@@ -91,8 +91,8 @@ MODEL_CONFIGS = {
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "lite-preview": {"model_name": "gemini-3.1-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview},
-    "lite-preview:or": {"model_name": "google/gemini-3.1-flash-lite", "provider": "openrouter", "reasoning": {"enabled": False}},
+    "lite-preview": {"model_name": "gemini-3.5-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview},
+    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openrouter", "reasoning": {"effort": "minimal"}},
     "codex": {"model_name": "openai/gpt-5.3-codex", "provider": "openrouter", "reasoning": {"enabled": True}},
     "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},

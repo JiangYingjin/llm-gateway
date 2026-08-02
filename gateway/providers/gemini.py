@@ -1,11 +1,12 @@
 import json, logging, threading, time, base64, io
 from typing import Iterator, Tuple, Callable
 from PIL import Image
+import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import ClientError
 
-from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG, DEBUG
+from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG, DEBUG, CLASH_PROXY_URL
 from ..messages import build_gemini_contents, convert_openai_tools_to_gemini, store_thought_sig_for_gemini
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .base import emit_error, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
@@ -65,7 +66,8 @@ class GeminiProvider:
         return p.endswith("??") or p.endswith("？？")
 
     def _generate_once(self, config: dict, api_key: str) -> Iterator[Tuple[dict, str, dict]]:
-        client = genai.Client(api_key=api_key)
+        http_client = httpx.Client(proxy=CLASH_PROXY_URL, timeout=httpx.Timeout(300.0, connect=30.0))
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(httpxClient=http_client))
         model_name = config.get("model_name", "")
         body = {"model": model_name}
 
