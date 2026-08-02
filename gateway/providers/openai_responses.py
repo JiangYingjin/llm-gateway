@@ -76,6 +76,10 @@ def _attach_pricing(usage: dict, config: dict) -> dict:
         "cache_read_cny": cr_usd * rate,
     }
     usage["cost"] = cb["total_usd"] * rate
+    usage["cost_details"] = {"upstream_inference_cost": cb["total_usd"],
+                             "upstream_inference_prompt_cost": cb["input_usd"],
+                             "upstream_inference_completions_cost": cb["completion_usd"],
+                             "upstream_inference_cost_cny": cb["total_usd"] * rate}
     return usage
 
 
