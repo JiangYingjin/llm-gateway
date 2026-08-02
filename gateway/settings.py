@@ -88,7 +88,7 @@ MODEL_CONFIGS = {
     "lite-preview:or": {"model_name": "google/gemini-3.1-flash-lite", "provider": "openrouter", "reasoning": {"enabled": False}},
     "codex": {"model_name": "openai/gpt-5.3-codex", "provider": "openrouter", "reasoning": {"enabled": True}},
     "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
-    "dsv4-flash": {"model_name": "~deepseek/deepseek-v4-flash-latest", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openrouter", "reasoning": {"enabled": False}},
     "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openrouter", "reasoning": {"enabled": False}},
