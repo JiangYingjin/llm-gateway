@@ -279,6 +279,78 @@ def build_ark_responses_input(messages: list):
     return items
 
 
+def _content_to_str(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = []
+        for item in content:
+            if isinstance(item, dict):
+                if item.get("text"):
+                    texts.append(str(item["text"]))
+                elif item.get("output"):
+                    texts.append(str(item["output"]))
+            else:
+                texts.append(str(item))
+        return "\n".join(t for t in texts if t)
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return str(content) if content else ""
+
+
+def build_responses_input(messages: list) -> list:
+    """OpenAI Responses API 标准 items 数组格式输入。
+
+    - user/system/developer/assistant 消息（文本/图像）→ message item
+    - assistant 历史 tool_calls → function_call item
+    - tool 结果消息 → function_call_output item
+    该格式符合官方 schema，rawchat 实测接受。
+    """
+    items = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "tool":
+            items.append({"type": "function_call_output",
+                          "call_id": msg.get("tool_call_id", ""),
+                          "output": _content_to_str(content)})
+            continue
+        parts = []
+        if isinstance(content, str):
+            if content.strip():
+                parts.append({"type": "input_text", "text": content})
+        elif isinstance(content, list):
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                typ = item.get("type")
+                if typ in ("text", "input_text") and item.get("text"):
+                    parts.append({"type": "input_text", "text": item["text"]})
+                elif typ in ("image_url", "input_image"):
+                    url = item.get("image_url")
+                    img_url = url.get("url", url) if isinstance(url, dict) else url
+                    if img_url:
+                        parts.append({"type": "input_image", "image_url": img_url})
+                elif typ == "input_file":
+                    parts.append(dict(item))
+        else:
+            if content:
+                parts.append({"type": "input_text", "text": _content_to_str(content)})
+        if parts:
+            items.append({"type": "message", "role": role, "content": parts})
+        if role == "assistant":
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                items.append({"type": "function_call",
+                              "call_id": tc.get("id", ""),
+                              "name": fn.get("name", ""),
+                              "arguments": fn.get("arguments", "{}") if isinstance(fn.get("arguments"), str)
+                                           else json.dumps(fn.get("arguments", {}), ensure_ascii=False)})
+    return items
+
+
 def extract_prompt_from_messages(messages: list) -> str:
     if not messages:
         return ""

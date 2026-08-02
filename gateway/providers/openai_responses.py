@@ -5,8 +5,12 @@
 
 使用 httpx（同步流式）与现有 provider 的同步生成器架构兼容；支持客户端取消
 （_stream_cancel_context，与 OpenRouterProvider 相同的 queue + thread 模式）。
+
+图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（rawchat 等服务端下载外部
+图片常被目标站拒绝），data URL 原样透传。
 """
 
+import base64
 import json
 import logging
 import queue
@@ -15,14 +19,16 @@ from typing import Any, Dict, Iterator, Tuple
 
 import httpx
 
-from ..messages import build_ark_responses_input
+from ..messages import build_responses_input
 from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from .base import (
     CHUNK_CONTENT,
     CHUNK_REASONING,
+    CHUNK_IMAGES,
     CHUNK_TOOL_CALLS,
+    CHUNK_TOOL_CALL_DELTA,
     CHUNK_GENERATION_ID,
     stream_log,
 )
@@ -74,6 +80,7 @@ def _attach_pricing(usage: dict, config: dict) -> dict:
 
 
 def _tools_to_responses(tools: list) -> list:
+    """OpenAI Chat Completions tools → Responses API tools（function 定义平铺）。"""
     out = []
     for t in tools:
         if not isinstance(t, dict):
@@ -83,11 +90,59 @@ def _tools_to_responses(tools: list) -> list:
             name = fn.get("name", "")
             if not name:
                 continue
-            out.append({"type": "function", "name": name,
-                        "description": fn.get("description", "") or "",
-                        "parameters": fn.get("parameters") or {"type": "object", "properties": {}}})
+            item = {"type": "function", "name": name,
+                    "description": fn.get("description", "") or "",
+                    "parameters": fn.get("parameters") or {"type": "object", "properties": {}}}
+            if fn.get("strict") is not None:
+                item["strict"] = fn["strict"]
+            out.append(item)
         else:
             out.append(dict(t))
+    return out
+
+
+def _openai_tool_calls(tool_calls: list) -> list:
+    """Responses function_call items → OpenAI Chat Completions tool_calls 格式。"""
+    return [{"id": tc["id"], "type": "function",
+             "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
+            for tc in tool_calls if tc.get("id") and tc.get("name")]
+
+
+def _materialize_images(messages: list) -> list:
+    """把 http(s) 图片 URL 预下载转为 data URL（rawchat 服务端下载外部图片不稳定）。
+
+    data URL / 其它内容原样保留；下载失败保留原 URL（rawchat 会再尝试一次）。
+    """
+    out = []
+    for msg in messages:
+        msg = dict(msg)
+        content = msg.get("content")
+        if isinstance(content, list):
+            new_content = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
+                    raw = item.get("image_url")
+                    url = raw.get("url", raw) if isinstance(raw, dict) else raw
+                    if isinstance(url, str) and url.startswith(("http://", "https://")):
+                        try:
+                            resp = httpx.get(url, timeout=15.0, follow_redirects=True, trust_env=False)
+                            if resp.status_code == 200 and resp.content:
+                                ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0]
+                                data_url = f"data:{ctype};base64,{base64.b64encode(resp.content).decode()}"
+                                item = dict(item)
+                                if isinstance(item.get("image_url"), dict):
+                                    item["image_url"] = {**item["image_url"], "url": data_url}
+                                else:
+                                    item["image_url"] = data_url
+                            else:
+                                logger.warning("图片下载失败 %s: HTTP %s", url, resp.status_code)
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning("图片下载异常 %s: %s", url, e)
+                    new_content.append(item)
+                else:
+                    new_content.append(item)
+            msg["content"] = new_content
+        out.append(msg)
     return out
 
 
@@ -107,7 +162,7 @@ class OpenAIResponsesProvider:
 
         payload: Dict[str, Any] = {
             "model": model_name,
-            "input": build_ark_responses_input(self.messages),
+            "input": build_responses_input(_materialize_images(self.messages)),
             "stream": True,
             "max_output_tokens": config.get("max_tokens") or 8192,
         }
@@ -117,6 +172,10 @@ class OpenAIResponsesProvider:
         temp = config.get("temperature")
         if temp:
             payload["temperature"] = temp
+        for k in ("stop", "extra_body", "modalities"):
+            v = config.get(k)
+            if v:
+                payload[k] = v
         if self.tools:
             payload["tools"] = _tools_to_responses(self.tools)
             if self.tool_choice and self.tool_choice != "auto":
@@ -139,6 +198,7 @@ class OpenAIResponsesProvider:
             nonlocal last_raw_usage, _generation_id
             tool_calls: list = []
             current_call: dict | None = None
+            images: list = []
 
             for line in resp.iter_lines():
                 if not line or not line.startswith("data: "):
@@ -163,9 +223,13 @@ class OpenAIResponsesProvider:
                     if item.get("type") == "function_call":
                         current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
                         tool_calls.append(current_call)
+                        yield {"index": len(tool_calls) - 1, "id": current_call["id"], "type": "function",
+                               "function": {"name": current_call["name"], "arguments": ""}}, CHUNK_TOOL_CALL_DELTA, usage_from_responses(last_raw_usage)
                 elif typ == "response.function_call_arguments.delta":
                     if current_call is not None:
                         current_call["arguments"] += chunk.get("delta", "")
+                        yield {"index": len(tool_calls) - 1, "id": current_call["id"], "type": "function",
+                               "function": {"arguments": chunk.get("delta", "")}}, CHUNK_TOOL_CALL_DELTA, usage_from_responses(last_raw_usage)
                 elif typ == "response.output_text.delta":
                     delta = chunk.get("delta", "")
                     if delta:
@@ -174,10 +238,18 @@ class OpenAIResponsesProvider:
                     delta = chunk.get("delta", "")
                     if delta:
                         yield delta, CHUNK_REASONING, usage_from_responses(last_raw_usage)
+                elif typ in ("response.output_image.delta", "response.output_image.done"):
+                    item = chunk.get("item") or chunk.get("part") or {}
+                    img_url = (item.get("image_url") or {}).get("url", "") if isinstance(item.get("image_url"), dict) else item.get("image_url", "")
+                    b64 = item.get("image_bytes") or item.get("b64_json")
+                    if img_url or b64:
+                        images.append({"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
 
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+            if images:
+                yield images, CHUNK_IMAGES, usage
             if tool_calls:
-                yield tool_calls, CHUNK_TOOL_CALLS, usage
+                yield _openai_tool_calls(tool_calls), CHUNK_TOOL_CALLS, usage
             if _generation_id:
                 yield _generation_id, CHUNK_GENERATION_ID, usage
             yield "", CHUNK_CONTENT, usage
