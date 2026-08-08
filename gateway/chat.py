@@ -270,8 +270,22 @@ class ChatCompletions:
         if "jyj.cx" in f.lower(): return self._route_jyjcx(s, msgs, web_search, params)
         if f.lower() in ("rawchat", "openai-responses"):
             return self._route_rawchat(s, msgs, params)
+        if f.lower() == "ds": return self._route_ds(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenRouterProvider(msgs, self.tools, self.tool_choice), cfg, "openrouter", ""
+
+    def _route_ds(self, mk, msgs, params) -> tuple:
+        """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
+        key = f"ds/{mk}"
+        ck = resolve_alias(key)
+        if ck not in MODEL_CONFIGS:
+            ck = key if key in MODEL_CONFIGS else None
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            pn = cfg.get("provider", "openai-responses")
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk}; cfg.update(params)
+        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
 
     def _route_rawchat(self, mk, msgs, params) -> tuple:
         a = resolve_alias(mk)

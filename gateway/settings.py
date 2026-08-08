@@ -1,6 +1,6 @@
 import os
 import urllib3
-from .secrets import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY
+from .secrets import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -58,6 +58,16 @@ def _pricing_seed_lite(in_toks, out_toks, cr=0):
             "input_usd": pu * i, "completion_usd": (cc / cny) * out_toks, "cache_read_usd": 0.0}
 
 
+def _pricing_dsv4f(in_toks, out_toks, cr=0):
+    """DeepSeek V4 Flash 官方价（2026-08，官方人民币价 ÷ 汇率转美元）：
+    输入缓存命中 ¥0.02/M、输入未命中 ¥1/M、输出 ¥2/M。"""
+    i = in_toks - cr
+    cny = USD_TO_CNY_EXCHANGE_RATE
+    return {"total_usd": (1.0 / cny) * 1e-6 * i + (2.0 / cny) * 1e-6 * out_toks + (0.02 / cny) * 1e-6 * cr,
+            "input_usd": (1.0 / cny) * 1e-6 * i, "completion_usd": (2.0 / cny) * 1e-6 * out_toks,
+            "cache_read_usd": (0.02 / cny) * 1e-6 * cr}
+
+
 def _pricing_luna(in_toks, out_toks, cr=0):
     """GPT-5.6 Luna 官方价（2026-07-30 降价后）：$0.20 输入 / $1.20 输出 / $0.02 缓存读。"""
     i = in_toks - cr
@@ -99,6 +109,9 @@ MODEL_CONFIGS = {
     "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"effort": "max"}, "max_tokens": 64000, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "ds/flash": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "high"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
+    "ds/flash:none": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "none"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
+    "ds/flash:max": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "max"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
     "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openrouter", "reasoning": {"enabled": False}},
     "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openrouter", "reasoning": {"enabled": False}},
     "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openrouter", "reasoning": {"enabled": False}},

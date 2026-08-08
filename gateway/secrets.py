@@ -18,6 +18,7 @@ CLASH_PROXY_URL = "http://127.0.0.1:30001"
 GEMINI_API_KEY = _pass("gemini/primary")
 RAWCHAT_BASE_URL = _pass("rawchat/codex/base-url")
 RAWCHAT_API_KEY = _pass("rawchat/codex/api-key")
+DEEPSEEK_API_KEY = _pass("deepseek")
 
 _mysql_url = urlparse(_pass("mysql"))
 DB_USER = _mysql_url.username or "root"

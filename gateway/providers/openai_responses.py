@@ -35,7 +35,7 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
-_REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta")
+_REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
 
 def usage_from_responses(u: dict | None) -> dict:
