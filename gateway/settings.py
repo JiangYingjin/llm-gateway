@@ -96,6 +96,7 @@ MODEL_CONFIGS = {
     "codex": {"model_name": "openai/gpt-5.3-codex", "provider": "openrouter", "reasoning": {"enabled": True}},
     "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"effort": "max"}, "max_tokens": 64000, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openrouter", "reasoning": {"enabled": False}},
