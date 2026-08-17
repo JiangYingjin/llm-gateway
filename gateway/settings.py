@@ -1,4 +1,5 @@
 import os
+import time
 import urllib3
 from .secrets import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
 
@@ -59,13 +60,19 @@ def _pricing_seed_lite(in_toks, out_toks, cr=0):
 
 
 def _pricing_dsv4f(in_toks, out_toks, cr=0):
-    """DeepSeek V4 Flash 官方价（2026-08，官方人民币价 ÷ 汇率转美元）：
-    输入缓存命中 ¥0.02/M、输入未命中 ¥1/M、输出 ¥2/M。"""
+    """DeepSeek V4 Flash 峰谷定价（2026-08-17 生效，官方人民币价 ÷ 汇率转美元）：
+    高峰（每日北京时间 9:00-12:00、14:00-18:00）：缓存命中 ¥0.10/M、未命中输入 ¥3/M、输出 ¥9/M；
+    闲时：缓存命中 ¥0.05/M、未命中输入 ¥1.5/M、输出 ¥4.5/M。"""
     i = in_toks - cr
     cny = USD_TO_CNY_EXCHANGE_RATE
-    return {"total_usd": (1.0 / cny) * 1e-6 * i + (2.0 / cny) * 1e-6 * out_toks + (0.02 / cny) * 1e-6 * cr,
-            "input_usd": (1.0 / cny) * 1e-6 * i, "completion_usd": (2.0 / cny) * 1e-6 * out_toks,
-            "cache_read_usd": (0.02 / cny) * 1e-6 * cr}
+    hour = time.localtime().tm_hour
+    if 9 <= hour < 12 or 14 <= hour < 18:
+        miss_p, out_p, cache_p = 3.0, 9.0, 0.10
+    else:
+        miss_p, out_p, cache_p = 1.5, 4.5, 0.05
+    return {"total_usd": (miss_p / cny) * 1e-6 * i + (out_p / cny) * 1e-6 * out_toks + (cache_p / cny) * 1e-6 * cr,
+            "input_usd": (miss_p / cny) * 1e-6 * i, "completion_usd": (out_p / cny) * 1e-6 * out_toks,
+            "cache_read_usd": (cache_p / cny) * 1e-6 * cr}
 
 
 def _pricing_luna(in_toks, out_toks, cr=0):
@@ -105,9 +112,9 @@ MODEL_CONFIGS = {
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openrouter", "reasoning": {"effort": "minimal"}},
     "codex": {"model_name": "openai/gpt-5.3-codex", "provider": "openrouter", "reasoning": {"enabled": True}},
     "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"effort": "max"}, "max_tokens": 64000, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"effort": "max"}, "max_tokens": 64000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "ds/flash": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "high"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
     "ds/flash:none": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "none"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
