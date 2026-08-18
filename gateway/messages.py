@@ -331,7 +331,22 @@ def build_responses_input(messages: list) -> list:
                                            "text": f"工具「{name}」的返回结果：\n{out}"}]})
             continue
         parts = []
-        if isinstance(content, str):
+        if role == "assistant":
+            if isinstance(content, str):
+                if content.strip():
+                    parts.append({"type": "output_text", "text": content})
+            elif isinstance(content, list):
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    typ = item.get("type")
+                    if typ in ("text", "input_text", "output_text") and item.get("text"):
+                        parts.append({"type": "output_text", "text": item["text"]})
+                    elif typ == "refusal" and item.get("refusal"):
+                        parts.append({"type": "refusal", "refusal": item["refusal"]})
+            elif content:
+                parts.append({"type": "output_text", "text": _content_to_str(content)})
+        elif isinstance(content, str):
             if content.strip():
                 parts.append({"type": "input_text", "text": content})
         elif isinstance(content, list):
