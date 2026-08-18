@@ -40,11 +40,18 @@ logger = logging.getLogger(__name__)
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
 
+_TTFT_TIMEOUT = 4.0
+_TTFT_RETRIES = 2
+
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
 
 class UpstreamResponsesError(RuntimeError):
     """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
+
+
+class TTFTTimeoutError(UpstreamResponsesError):
+    """上游请求发出后，超过阈值仍未收到首个有效输出事件。"""
 
 
 def _sse_error_message(chunk: dict) -> str | None:
@@ -229,7 +236,7 @@ class OpenAIResponsesProvider:
                        status_code=500 if err_msg else 200,
                        raw_events=raw_events, error_message=err_msg)
 
-        def _stream_chunks():
+        def _stream_chunks(_resp):
             """同步解析 httpx SSE，产出 (value, type, usage) 三元组（不带终止哨兵）。"""
             nonlocal last_raw_usage, _generation_id
             tool_calls: list = []
@@ -238,7 +245,7 @@ class OpenAIResponsesProvider:
             completed = False
             last_event_type = ""
 
-            for line in resp.iter_lines():
+            for line in _resp.iter_lines():
                 if not line or not line.startswith("data: "):
                     continue
                 data = line[6:].strip()
@@ -302,8 +309,11 @@ class OpenAIResponsesProvider:
             yield "", CHUNK_CONTENT, usage
             _write_log()
 
-        context = config.get("_stream_cancel_context")
-        try:
+        ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
+        ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
+
+        def _run_once() -> Iterator[Tuple[str, str, dict]]:
+            """单次上游请求：建连 → 读流。首有效事件前超时抛 TTFTTimeoutError。"""
             with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0), trust_env=False) as client:
                 for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
                     try:
@@ -326,17 +336,16 @@ class OpenAIResponsesProvider:
                                    error_message=err)
                         yield err, CHUNK_CONTENT, {}
                         return
-                    if context is None:
-                        yield from _stream_chunks()
-                        return
 
                     sentinel = object()
                     _queue: queue.Queue = queue.Queue(maxsize=128)
+                    got_first = {"ok": False}
 
                     def _producer() -> None:
                         try:
-                            for item in _stream_chunks():
+                            for item in _stream_chunks(resp):
                                 _queue.put(item)
+                                got_first["ok"] = True
                         except Exception as e:  # noqa: BLE001
                             logger.warning("OpenAIResponses 流式解析异常: %s", e)
                             _queue.put((f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR,
@@ -351,12 +360,35 @@ class OpenAIResponsesProvider:
                     th = threading.Thread(target=_producer, daemon=True)
                     th.start()
                     while True:
-                        item = _queue.get()
+                        try:
+                            item = _queue.get(timeout=ttft_timeout if not got_first["ok"] else None)
+                        except queue.Empty:
+                            raise TTFTTimeoutError(
+                                f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
                         if item is sentinel:
                             return
+                        got_first["ok"] = True
                         yield item
                 finally:
                     resp.close()
+
+        ttft_attempt = 0
+        try:
+            while True:
+                try:
+                    for item in _run_once():
+                        yield item
+                    break
+                except TTFTTimeoutError as e:
+                    ttft_attempt += 1
+                    if ttft_attempt > ttft_retries:
+                        logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", ttft_retries, e)
+                        yield f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR, {}
+                        _write_log(str(e))
+                        return
+                    logger.warning("OpenAIResponses TTFT 超时，取消旧请求重新发起（%s/%s）: %s",
+                                   ttft_attempt, ttft_retries, e)
+                    _write_log(f"TTFT 超时重试 {ttft_attempt}/{ttft_retries}: {e}")
         except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
