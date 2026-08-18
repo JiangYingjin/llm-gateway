@@ -12,6 +12,7 @@ from .storage.images import save_async as save_images
 from .providers import GeminiProvider, OpenRouterProvider, ArkProvider, OpenAIResponsesProvider
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
+    CHUNK_UPSTREAM_ERROR,
 )
 from .secrets import USERNAME, JYJ_API_KEY
 
@@ -196,13 +197,19 @@ class ChatCompletions:
 
         def gen(ds):
             nonlocal last_usage, ttft_s, _gid
-            cc, cr, tcl, cim = [], [], [], []; _std = False
+            cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
             try:
                 for ch in provider.generate(config):
                     if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
                     if len(ch) >= 3 and ch[2]: last_usage = ch[2]
                     if len(ch) >= 2:
                         t, v = ch[1], ch[0]
+                        if t == CHUNK_UPSTREAM_ERROR:
+                            upstream_error = str(v)
+                            cc.append(upstream_error)
+                            if ds:
+                                yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
+                            break
                         if t == CHUNK_CONTENT and v: cc.append(str(v))
                         elif t == CHUNK_REASONING and v: cr.append(str(v))
                         elif t == CHUNK_TOOL_CALLS and v:
@@ -224,6 +231,14 @@ class ChatCompletions:
                 raise
             u, el = last_usage, round(max(0.0, time.time() - start), 3)
             tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
+            if upstream_error:
+                write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
+                                     response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
+                                     ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
+                                     error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
+                if ds:
+                    return
+                raise RuntimeError(upstream_error)
             if ds:
                 comp = (u or {}).get("completion_tokens", 0) or 0
                 gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None

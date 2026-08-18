@@ -11,6 +11,7 @@ CHUNK_IMAGES = "images"
 CHUNK_TOOL_CALLS = "tool_calls"
 CHUNK_TOOL_CALL_DELTA = "tool_call_delta"
 CHUNK_GENERATION_ID = "generation_id"
+CHUNK_UPSTREAM_ERROR = "upstream_error"
 
 
 def decode_sse_line(line_bytes: bytes) -> str | None:

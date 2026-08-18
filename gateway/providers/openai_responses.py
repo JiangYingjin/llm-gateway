@@ -31,6 +31,7 @@ from .base import (
     CHUNK_TOOL_CALLS,
     CHUNK_TOOL_CALL_DELTA,
     CHUNK_GENERATION_ID,
+    CHUNK_UPSTREAM_ERROR,
     stream_log,
 )
 
@@ -40,6 +41,10 @@ _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
 
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
+
+
+class UpstreamResponsesError(RuntimeError):
+    """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
 
 
 def usage_from_responses(u: dict | None) -> dict:
@@ -224,6 +229,16 @@ class OpenAIResponsesProvider:
                 if not _generation_id:
                     _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
                 typ = chunk.get("type", "")
+                if typ == "proxy.upstream_error":
+                    message = chunk.get("message") or "Responses proxy upstream error"
+                    upstream = chunk.get("upstream_body")
+                    if upstream:
+                        message = f"{message}: {upstream[:500]}"
+                    raise UpstreamResponsesError(message)
+                if typ == "response.failed":
+                    error = (chunk.get("response") or {}).get("error") or chunk.get("error") or {}
+                    message = error.get("message") if isinstance(error, dict) else str(error)
+                    raise UpstreamResponsesError(message or "Responses response.failed")
                 if typ == "response.completed":
                     last_raw_usage = (chunk.get("response") or {}).get("usage")
                 elif typ == "response.output_item.added":
@@ -300,7 +315,9 @@ class OpenAIResponsesProvider:
                                 _queue.put(item)
                         except Exception as e:  # noqa: BLE001
                             logger.warning("OpenAIResponses 流式解析异常: %s", e)
-                            _queue.put((f"\n\n流式响应异常：{e}", CHUNK_CONTENT, usage_from_responses(last_raw_usage)))
+                            _queue.put((f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR,
+                                        _attach_pricing(usage_from_responses(last_raw_usage), config)))
+                            _write_log(str(e))
                         finally:
                             try:
                                 _queue.put(sentinel)
@@ -316,8 +333,8 @@ class OpenAIResponsesProvider:
                         yield item
                 finally:
                     resp.close()
-        except (httpx.HTTPError, OSError) as e:
+        except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
-            yield "流式响应被远程中断，请重试。", CHUNK_CONTENT, usage
+            yield f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR, usage
             _write_log(str(e))
