@@ -90,10 +90,10 @@ def _pricing_terra(in_toks, out_toks, cr=0):
 
 
 def _pricing_sol(in_toks, out_toks, cr=0):
-    """GPT-5.6 Sol 官方价：$5.00 输入 / $30.00 输出 / $1.25 缓存读。"""
+    """GPT-5.6 Sol 官方价：$5.00 输入 / $30.00 输出 / $0.50 缓存读。"""
     i = in_toks - cr
-    return {"total_usd": 5.0e-6 * i + 30.0e-6 * out_toks + 1.25e-6 * cr,
-            "input_usd": 5.0e-6 * i, "completion_usd": 30.0e-6 * out_toks, "cache_read_usd": 1.25e-6 * cr}
+    return {"total_usd": 5.0e-6 * i + 30.0e-6 * out_toks + 0.5e-6 * cr,
+            "input_usd": 5.0e-6 * i, "completion_usd": 30.0e-6 * out_toks, "cache_read_usd": 0.5e-6 * cr}
 
 
 MODEL_ALIASES = {
