@@ -41,7 +41,7 @@ _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
 
 _TTFT_TIMEOUT = 8.0
-_TTFT_RETRIES = 2
+_TTFT_RETRIES = 8
 
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
