@@ -110,7 +110,6 @@ MODEL_CONFIGS = {
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openrouter", "reasoning": {"enabled": False}},
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview},
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openrouter", "reasoning": {"effort": "minimal"}},
-    "codex": {"model_name": "openai/gpt-5.3-codex", "provider": "openrouter", "reasoning": {"enabled": True}},
     "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
