@@ -47,6 +47,29 @@ class UpstreamResponsesError(RuntimeError):
     """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
 
 
+def _sse_error_message(chunk: dict) -> str | None:
+    """将 Responses SSE 中的显式失败终态转换为统一错误文本。"""
+    typ = str(chunk.get("type") or "")
+    if typ == "proxy.upstream_error":
+        message = chunk.get("message") or "Responses proxy upstream error"
+        upstream = chunk.get("upstream_body")
+        return f"{message}: {upstream[:500]}" if upstream else message
+
+    response = chunk.get("response") or {}
+    status = str(response.get("status") or "").lower()
+    is_error = (
+        typ == "error"
+        or typ.endswith((".error", ".failed", ".cancelled", ".incomplete"))
+        or status in {"failed", "cancelled", "incomplete", "error"}
+    )
+    if not is_error:
+        return None
+
+    error = response.get("error") or chunk.get("error") or {}
+    message = error.get("message") if isinstance(error, dict) else str(error)
+    return message or f"Responses SSE error event: {typ or status or 'unknown'}"
+
+
 def usage_from_responses(u: dict | None) -> dict:
     if not u:
         return {}
@@ -212,6 +235,8 @@ class OpenAIResponsesProvider:
             tool_calls: list = []
             current_call: dict | None = None
             images: list = []
+            completed = False
+            last_event_type = ""
 
             for line in resp.iter_lines():
                 if not line or not line.startswith("data: "):
@@ -229,17 +254,12 @@ class OpenAIResponsesProvider:
                 if not _generation_id:
                     _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
                 typ = chunk.get("type", "")
-                if typ == "proxy.upstream_error":
-                    message = chunk.get("message") or "Responses proxy upstream error"
-                    upstream = chunk.get("upstream_body")
-                    if upstream:
-                        message = f"{message}: {upstream[:500]}"
-                    raise UpstreamResponsesError(message)
-                if typ == "response.failed":
-                    error = (chunk.get("response") or {}).get("error") or chunk.get("error") or {}
-                    message = error.get("message") if isinstance(error, dict) else str(error)
-                    raise UpstreamResponsesError(message or "Responses response.failed")
+                last_event_type = typ
+                error_message = _sse_error_message(chunk)
+                if error_message:
+                    raise UpstreamResponsesError(error_message)
                 if typ == "response.completed":
+                    completed = True
                     last_raw_usage = (chunk.get("response") or {}).get("usage")
                 elif typ == "response.output_item.added":
                     item = chunk.get("item") or {}
@@ -267,6 +287,10 @@ class OpenAIResponsesProvider:
                     b64 = item.get("image_bytes") or item.get("b64_json")
                     if img_url or b64:
                         images.append({"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
+
+            if not completed:
+                suffix = f" (last event: {last_event_type})" if last_event_type else ""
+                raise UpstreamResponsesError(f"Responses stream ended without response.completed{suffix}")
 
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
             if images:
