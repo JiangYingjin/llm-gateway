@@ -82,6 +82,20 @@ def _pricing_luna(in_toks, out_toks, cr=0):
             "input_usd": 0.2e-6 * i, "completion_usd": 1.2e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
 
 
+def _pricing_terra(in_toks, out_toks, cr=0):
+    """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
+    i = in_toks - cr
+    return {"total_usd": 2.0e-6 * i + 12.0e-6 * out_toks + 0.2e-6 * cr,
+            "input_usd": 2.0e-6 * i, "completion_usd": 12.0e-6 * out_toks, "cache_read_usd": 0.2e-6 * cr}
+
+
+def _pricing_sol(in_toks, out_toks, cr=0):
+    """GPT-5.6 Sol 官方价：$5.00 输入 / $30.00 输出 / $1.25 缓存读。"""
+    i = in_toks - cr
+    return {"total_usd": 5.0e-6 * i + 30.0e-6 * out_toks + 1.25e-6 * cr,
+            "input_usd": 5.0e-6 * i, "completion_usd": 30.0e-6 * out_toks, "cache_read_usd": 1.25e-6 * cr}
+
+
 MODEL_ALIASES = {
     "kilo": "dsv4f:max", "dsv4f": "dsv4-flash", "dsv4p": "dsv4-pro",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
@@ -125,7 +139,7 @@ MODEL_CONFIGS = {
     "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
 }
 
-# GPT-5.6 Luna（rawchat / OpenAI Responses API），按 reasoning effort 分档。
+# GPT-5.6 系列（rawchat / OpenAI Responses API），按 reasoning effort 分档。
 # 通过 jyj.cx/luna:none 或 rawchat/luna:none 使用（见 chat.py _route_request）。
 for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"luna:{_effort}"] = {
@@ -139,6 +153,32 @@ MODEL_CONFIGS["luna"] = {
     "provider": "openai-responses",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
+}
+for _effort in ("none", "minimal", "low", "medium", "high"):
+    MODEL_CONFIGS[f"terra:{_effort}"] = {
+        "model_name": "gpt-5.6-terra",
+        "provider": "openai-responses",
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_terra,
+    }
+MODEL_CONFIGS["terra"] = {
+    "model_name": "gpt-5.6-terra",
+    "provider": "openai-responses",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_terra,
+}
+for _effort in ("none", "minimal", "low", "medium", "high"):
+    MODEL_CONFIGS[f"sol:{_effort}"] = {
+        "model_name": "gpt-5.6-sol",
+        "provider": "openai-responses",
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_sol,
+    }
+MODEL_CONFIGS["sol"] = {
+    "model_name": "gpt-5.6-sol",
+    "provider": "openai-responses",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_sol,
 }
 
 _DEFAULT_MEM0_BASE = os.path.expanduser("~/.local/share/mem0")
