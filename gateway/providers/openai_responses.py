@@ -15,6 +15,7 @@ import json
 import logging
 import queue
 import threading
+import time
 from typing import Any, Dict, Iterator, Tuple
 
 import httpx
@@ -34,6 +35,9 @@ from .base import (
 )
 
 logger = logging.getLogger(__name__)
+
+_UPSTREAM_CONNECT_RETRIES = 2
+_UPSTREAM_RETRY_BACKOFF = 0.5
 
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
@@ -262,7 +266,18 @@ class OpenAIResponsesProvider:
         context = config.get("_stream_cancel_context")
         try:
             with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0), trust_env=False) as client:
-                with client.stream("POST", upstream_url, headers=headers, json=payload) as resp:
+                for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
+                    try:
+                        request = client.build_request("POST", upstream_url, headers=headers, json=payload)
+                        resp = client.send(request, stream=True)
+                        break
+                    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
+                        if attempt >= _UPSTREAM_CONNECT_RETRIES:
+                            raise
+                        logger.warning("OpenAIResponses 上游连接失败，第 %s/%s 次重试: %s", attempt + 1,
+                                       _UPSTREAM_CONNECT_RETRIES, e)
+                        time.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
+                try:
                     if resp.status_code != 200:
                         body = resp.read().decode(errors="replace")
                         err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
@@ -299,6 +314,8 @@ class OpenAIResponsesProvider:
                         if item is sentinel:
                             return
                         yield item
+                finally:
+                    resp.close()
         except (httpx.HTTPError, OSError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
