@@ -119,7 +119,7 @@ MODEL_CONFIGS = {
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "seed-lite": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "thinking": {"type": "disabled"}, "pricing": _pricing_seed_lite},
     "seed-think": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "pricing": _pricing_seed_lite},
-    "ark/flash": {"model_name": "deepseek-v4-flash", "provider": "openrouter",
+    "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openrouter",
                   "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY,
                   "proxy": "", "max_tokens": 32000},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
