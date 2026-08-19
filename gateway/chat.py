@@ -43,6 +43,7 @@ class GenResult(NamedTuple):
     ttft: float = 0.0
     tool_calls: list = []
     images: list = []
+    upstream_id: str = ""
 
 
 class StreamWithClose:
@@ -156,7 +157,7 @@ class ChatCompletions:
         return params
 
     def _after_generation(self, request_id, log_model, usage, elapsed, ttft, tps,
-                          mem0_user_id, last_user_content, full_assistant, log_type=""):
+                          mem0_user_id, last_user_content, full_assistant, log_type="", upstream_id=""):
         if usage and usage.get("prompt_tokens") is not None:
             cb = usage.get("cost_breakdown") or {}
             comp = usage.get("completion_tokens", 0) or 0
@@ -167,7 +168,8 @@ class ChatCompletions:
                 write_usage_log(model_name=log_model, prompt_tokens=usage["prompt_tokens"], completion_tokens=comp,
                                 ttft=ttft, elapsed_time=elapsed, tps=tps, cost_usd=cb.get("total_usd", 0),
                                 cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
-                                request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt)
+                                request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt,
+                                upstream_id=upstream_id)
             except Exception as e: logger.warning("usage_log.write failed: %s", e)
         if mem0_user_id and last_user_content and full_assistant:
             try:
@@ -178,9 +180,9 @@ class ChatCompletions:
 
     def _finalize_and_log(self, request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
                           last_user_content, full_assistant, collected_images, tool_calls_list,
-                          full_reasoning="", *, provider_name="", preset="", generation_id=None):
+                          full_reasoning="", *, provider_name="", preset="", generation_id=None, upstream_id=""):
         self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
-                               last_user_content, full_assistant)
+                               last_user_content, full_assistant, upstream_id=upstream_id)
         im = _extract_images_metadata(collected_images)
         write_chat_log_mongo(request_id=request_id, model=log_model, request_body=self.data,
                              response_content=full_assistant, response_reasoning=full_reasoning,
@@ -292,10 +294,11 @@ class ChatCompletions:
                     gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
                     threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
                                      mem0_user_id, last_user_content, fc, cim, tcl, fr),
-                                     kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None},
+                                     kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None,
+                                             "upstream_id": _uid},
                                      daemon=False).start()
                 else:
-                    return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim)
+                    return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, upstream_id=_uid)
                 break
 
         if stream:
@@ -339,7 +342,8 @@ class ChatCompletions:
             result = GenResult()
         self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, None, mem0_user_id,
                                last_user_content, result.content, result.images, result.tool_calls,
-                               result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None)
+                               result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None,
+                               upstream_id=result.upstream_id)
         r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
                                          images=result.images, generation_id=_gid or None,
                                          reasoning=result.reasoning)
