@@ -30,7 +30,8 @@ class OpenRouterProvider:
             raise ValueError("model_name or openrouter_model_name is required in config")
 
         messages_to_send = list(self.messages)
-        payload = {"model": model_name, "messages": build_openai_compatible_messages(messages_to_send), "stream": True}
+        payload = {"model": model_name, "messages": build_openai_compatible_messages(messages_to_send), "stream": True,
+                   "stream_options": {"include_usage": True}}
         for k in ("max_tokens", "temperature", "reasoning", "modalities", "stop", "extra_body"):
             v = config.get(k)
             if v:
