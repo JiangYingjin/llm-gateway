@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
+from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
 from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -33,6 +33,10 @@ UPSTREAMS: dict[str, Upstream] = {
     "ark-agent-plan": Upstream(
         id="ark-agent-plan", provider="openai-responses",
         base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
+        proxy="", max_tokens=32000),
+    "ark-zdht": Upstream(
+        id="ark-zdht", provider="openrouter",
+        base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY,
         proxy="", max_tokens=32000),
 }
 
@@ -148,7 +152,7 @@ MODEL_CONFIGS = {
     "seed-lite": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "thinking": {"type": "disabled"}, "pricing": _pricing_seed_lite},
     "seed-think": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "pricing": _pricing_seed_lite},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
-                  "upstreams": ["ark-coding-plan", "ark-agent-plan"],
+                  "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
                   "max_tokens": 32000},
     "ark/coding-plan": {"model_name": "deepseek-v4-flash-ga-260731",
                         "upstreams": ["ark-coding-plan"],
@@ -156,6 +160,9 @@ MODEL_CONFIGS = {
     "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731",
                        "upstreams": ["ark-agent-plan"],
                        "max_tokens": 32000},
+    "ark/zdht": {"model_name": "deepseek-v4-flash-ga-260731",
+                 "upstreams": ["ark-zdht"],
+                 "max_tokens": 32000},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},

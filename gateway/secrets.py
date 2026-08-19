@@ -14,6 +14,7 @@ OPENROUTER_BASE_URL = _pass("openrouter/base-url")
 ARK_API_KEY = _pass("ark/api-key")
 ARK_CODING_API_KEY = _pass("ark/coding-plan-api-key")
 ARK_AGENT_API_KEY = _pass("ark/agent-plan-api-key")
+ZDHT_API_KEY = _pass("ark/zdht/api-key")
 USERNAME = _pass("jyj/username")
 JYJ_API_KEY = _pass("jyj/api-key")
 CLASH_PROXY_URL = "http://127.0.0.1:30001"
