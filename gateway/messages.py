@@ -251,34 +251,6 @@ def build_openai_compatible_messages(messages: list):
     return oai
 
 
-def build_ark_responses_input(messages: list):
-    items = []
-    for msg in messages:
-        role = msg.get("role", "user")
-        content = msg.get("content", "")
-        parts = []
-        if isinstance(content, str):
-            if content.strip():
-                parts.append({"type": "input_text", "text": content})
-        elif isinstance(content, list):
-            for item in content:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") == "text" and "text" in item:
-                    parts.append({"type": "input_text", "text": item["text"]})
-                elif item.get("type") == "image_url":
-                    url = item["image_url"]
-                    img_url = url.get("url", url) if isinstance(url, dict) else url
-                    if img_url:
-                        parts.append({"type": "input_image", "image_url": img_url})
-        else:
-            if content:
-                parts.append({"type": "input_text", "text": str(content)})
-        if parts:
-            items.append({"role": role, "content": parts})
-    return items
-
-
 def _content_to_str(content) -> str:
     if isinstance(content, str):
         return content

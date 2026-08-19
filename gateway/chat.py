@@ -10,7 +10,7 @@ from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
-from .providers import GeminiProvider, OpenAIChatCompletionsProvider, ArkProvider, OpenAIResponsesProvider
+from .providers import GeminiProvider, OpenAIChatCompletionsProvider, OpenAIResponsesProvider
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
@@ -25,7 +25,7 @@ from .secrets import USERNAME, JYJ_API_KEY
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
-_PROVIDER_CLASSES = {"openai-chat": OpenAIChatCompletionsProvider, "gemini": GeminiProvider, "ark": ArkProvider,
+_PROVIDER_CLASSES = {"openai-chat": OpenAIChatCompletionsProvider, "gemini": GeminiProvider,
                      "openai-responses": OpenAIResponsesProvider}
 logger = logging.getLogger(__name__)
 

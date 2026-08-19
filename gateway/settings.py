@@ -78,20 +78,6 @@ def _pricing_lite_preview(in_toks, out_toks, cr=0):
             "input_usd": 0.3e-6 * i, "completion_usd": 2.5e-6 * out_toks, "cache_read_usd": 0.03e-6 * cr}
 
 
-def _pricing_seed_lite(in_toks, out_toks, cr=0):
-    i = in_toks - cr
-    cny = USD_TO_CNY_EXCHANGE_RATE
-    if in_toks <= 32e3:
-        pc, cc = 0.6e-6, 3.6e-6
-    elif in_toks <= 128e3:
-        pc, cc = 0.9e-6, 5.4e-6
-    else:
-        pc, cc = 1.8e-6, 10.8e-6
-    pu = pc / cny
-    return {"total_usd": pu * i + (cc / cny) * out_toks,
-            "input_usd": pu * i, "completion_usd": (cc / cny) * out_toks, "cache_read_usd": 0.0}
-
-
 def _pricing_dsv4f(in_toks, out_toks, cr=0):
     """DeepSeek V4 Flash 峰谷定价（2026-08-17 生效，官方人民币价 ÷ 汇率转美元）：
     高峰（每日北京时间 9:00-12:00、14:00-18:00）：缓存命中 ¥0.10/M、未命中输入 ¥3/M、输出 ¥9/M；
@@ -149,8 +135,6 @@ MODEL_CONFIGS = {
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash},
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
-    "seed-lite": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "thinking": {"type": "disabled"}, "pricing": _pricing_seed_lite},
-    "seed-think": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "pricing": _pricing_seed_lite},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
                   "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
                   "max_tokens": 32000},
