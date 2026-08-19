@@ -18,7 +18,12 @@ from .providers.base import (
 from .affinity import get as affinity_get, set as affinity_set, weak_affinity_key
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success, cooldown_until as up_cooldown_until
+from .failover import notify_failover, notify_all_down
 from .secrets import USERNAME, JYJ_API_KEY
+
+
+class FailoverError(RuntimeError):
+    """非流式请求上游失败，需 failover 到下一个候选。"""
 
 _PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider,
                      "openai-responses": OpenAIResponsesProvider}
@@ -181,7 +186,8 @@ class ChatCompletions:
         if collected_images: save_images(request_id, collected_images)
 
     def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
-                          last_user_content=None, stream=True, *, provider_name="", preset="") -> Response:
+                          last_user_content=None, stream=True, *, provider_name="", preset="",
+                          msgs=None) -> Response:
         start = time.time(); rid = gen_request_id()
         try: config["_request_id"] = rid
         except Exception: pass
@@ -199,12 +205,14 @@ class ChatCompletions:
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]
 
-        def gen(ds):
+        def gen(ds, cfg=None, prov=None):
             nonlocal last_usage, ttft_s, _gid
+            if cfg is None: cfg = config
+            if prov is None: prov = provider
             cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
-            _uid = config.get("_upstream_id") or ""
+            _uid = cfg.get("_upstream_id") or ""
             try:
-                for ch in provider.generate(config):
+                for ch in prov.generate(cfg):
                     if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
                     if len(ch) >= 3 and ch[2]: last_usage = ch[2]
                     if len(ch) >= 2:
@@ -245,7 +253,7 @@ class ChatCompletions:
                                      error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
                 if ds:
                     return
-                raise RuntimeError(upstream_error)
+                raise FailoverError(upstream_error)
             if _uid: up_mark_success(_uid)
             if ds:
                 comp = (u or {}).get("completion_tokens", 0) or 0
@@ -263,12 +271,39 @@ class ChatCompletions:
             r = self.response.stream(StreamWithClose(gen(True), ctx))
             r.headers["X-Request-Id"] = rid
             return r
-        it = gen(False)
+        # 非流式：若配置了候选上游列表，失败时自动 failover 到下一个健康候选
+        cfg_cur, pn_cur = config, provider
+        tried = set()
         result = None
-        try:
-            while True: next(it)
-        except StopIteration as e: result = e.value
-        if result is None: result = GenResult()
+        last_err = ""
+        while True:
+            try:
+                it = gen(False, cfg_cur, pn_cur)
+                result = None
+                while True:
+                    next(it)
+            except StopIteration as e:
+                result = e.value
+                break
+            except FailoverError as e:
+                last_err = str(e)
+                failed_uid = cfg_cur.get("_upstream_id") or ""
+                tried.add(failed_uid)
+                nxt = self._next_failover(config, tried)
+                if nxt is None:
+                    break
+                nxt_cfg, nxt_pn_name = nxt
+                logger.warning("请求级 failover: %s 故障(%s)，切换到 %s", failed_uid, str(e)[:80], nxt_cfg.get("_upstream_id"))
+                notify_failover(log_m or request_model or "", failed_uid, nxt_cfg.get("_upstream_id", ""), str(e))
+                cfg_cur = nxt_cfg
+                pn_cur = self._create_provider(nxt_pn_name, msgs or self.messages, nxt_cfg)
+                continue
+        if result is None:
+            if last_err:
+                candidates = config.get("upstreams") or []
+                notify_all_down(log_m or request_model or "", candidates, last_err)
+                raise FailoverError(f"所有候选上游均失败: {last_err}")
+            result = GenResult()
         self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, None, mem0_user_id,
                                last_user_content, result.content, result.images, result.tool_calls,
                                result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None)
@@ -335,6 +370,35 @@ class ChatCompletions:
         if ak:
             affinity_set(model, ak, chosen)
         return cfg, up.provider
+
+    def _next_failover(self, base_cfg: dict, tried: set) -> tuple | None:
+        """failover：在 base_cfg 的候选列表中，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。"""
+        upstreams = base_cfg.get("upstreams") or []
+        for uid in upstreams:
+            if uid in tried:
+                continue
+            if uid not in UPSTREAMS:
+                continue
+            if not up_is_healthy(uid):
+                continue
+            up = UPSTREAMS[uid]
+            cfg = dict(base_cfg)
+            cfg["_upstream_id"] = up.id
+            cfg["model_name"] = base_cfg.get("model_name") or up.id
+            cfg["base_url"] = up.base_url
+            cfg["api_key"] = up.api_key
+            if up.proxy is not None:
+                cfg["proxy"] = up.proxy
+            if up.extra_body:
+                cfg["extra_body"] = up.extra_body
+            if up.max_tokens and not cfg.get("max_tokens"):
+                cfg["max_tokens"] = up.max_tokens
+            # 打破旧亲和，指向新上游
+            ak = self._affinity_key()
+            if ak:
+                affinity_set(base_cfg.get("model_name") or "", ak, uid)
+            return cfg, up.provider
+        return None
 
     def _route_request(self, msgs, web_search, params) -> tuple:
         req = self._req_model
@@ -418,7 +482,7 @@ class ChatCompletions:
             p, c, pn, preset = self._route_request(msgs, ws, params)
             return self._generate_and_log(p, c, request_model=req, mem0_user_id=self.mem0_user_id,
                                           last_user_content=luc, stream=self.stream,
-                                          provider_name=pn, preset=preset)
+                                          provider_name=pn, preset=preset, msgs=msgs)
         except Exception as e:
             rid = gen_request_id()
             write_chat_log_mongo(request_id=rid, model=req, request_body=self.data, response_content="",
