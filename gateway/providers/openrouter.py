@@ -18,8 +18,12 @@ class OpenRouterProvider:
         self._attribution_headers = attribution_headers or {}
 
     def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
-        headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json",
-                   "HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE}
+        base_url = (config.get("base_url") or OPENROUTER_BASE_URL).rstrip("/")
+        api_key = config.get("api_key") or OPENROUTER_API_KEY
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        if base_url == OPENROUTER_BASE_URL:
+            headers["HTTP-Referer"] = OPENROUTER_REFERER
+            headers["X-OpenRouter-Title"] = OPENROUTER_TITLE
         headers.update(self._attribution_headers)
         model_name = config.get("openrouter_model_name") or config.get("model_name")
         if not model_name:
@@ -41,8 +45,14 @@ class OpenRouterProvider:
         if extra_body:
             payload.update(extra_body)
 
-        upstream_url = f"{OPENROUTER_BASE_URL}/chat/completions"
-        proxies = {"http": CLASH_PROXY_URL, "https": CLASH_PROXY_URL}
+        upstream_url = f"{base_url}/chat/completions"
+        _proxy = config.get("proxy")
+        if _proxy == "":
+            proxies = {}
+        elif _proxy:
+            proxies = {"http": _proxy, "https": _proxy}
+        else:
+            proxies = {"http": CLASH_PROXY_URL, "https": CLASH_PROXY_URL}
         resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900), proxies=proxies)
 
         if resp.status_code != 200:

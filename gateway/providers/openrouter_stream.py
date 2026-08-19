@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 def usage_from_chunk(c: dict | None, config: dict) -> dict:
     if not c:
         return {}
-    _u = c.get("usage", {})
+    _u = c.get("usage") or {}
     details = _u.get("prompt_tokens_details") or {}
     cache_read_tokens = int(details.get("cached_tokens") or _u.get("cached_tokens") or _u.get("cachedTokens") or 0)
     input_only = _u.get("input_tokens") if _u.get("input_tokens") is not None else _u.get("inputTokens")
@@ -79,6 +79,8 @@ def parse_delta_chunks(delta: dict, tool_calls_accumulator: dict, usage: dict, e
         for item in delta["reasoning_details"]:
             if isinstance(item, dict) and item.get("type") == "reasoning.text" and item.get("text"):
                 emit(item["text"], CHUNK_REASONING, usage)
+    elif delta.get("reasoning_content"):
+        emit(delta["reasoning_content"], CHUNK_REASONING, usage)
     if delta.get("content"):
         emit(delta["content"], CHUNK_CONTENT, usage)
     if delta.get("images"):

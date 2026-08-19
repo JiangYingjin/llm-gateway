@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
+from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -15,6 +15,7 @@ CHAT_RAW_STREAM_LOG_MONGO = True
 USD_TO_CNY_EXCHANGE_RATE = 7.1
 
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -118,6 +119,9 @@ MODEL_CONFIGS = {
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "seed-lite": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "thinking": {"type": "disabled"}, "pricing": _pricing_seed_lite},
     "seed-think": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "pricing": _pricing_seed_lite},
+    "ark/flash": {"model_name": "deepseek-v4-flash", "provider": "openrouter",
+                  "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY,
+                  "proxy": "", "max_tokens": 32000},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},

@@ -4,6 +4,7 @@ from starlette.responses import Response
 from PIL import Image
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG
+from .settings import ARK_CODING_BASE_URL, ARK_CODING_API_KEY
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
@@ -286,6 +287,7 @@ class ChatCompletions:
         if f.lower() in ("rawchat", "openai-responses"):
             return self._route_rawchat(s, msgs, params)
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
+        if f.lower() == "ark": return self._route_ark(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenRouterProvider(msgs, self.tools, self.tool_choice), cfg, "openrouter", ""
 
@@ -301,6 +303,19 @@ class ChatCompletions:
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk}; cfg.update(params)
         return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
+
+    def _route_ark(self, mk, msgs, params) -> tuple:
+        """ark/ 前缀 = 火山方舟 Coding Plan（OpenAI 兼容 chat/completions，如 ark/flash）。"""
+        key = f"ark/{mk}"
+        a = resolve_alias(key)
+        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            pn = cfg.get("provider", "openrouter")
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
+        cfg.update(params)
+        return self._create_provider("openrouter", msgs, cfg), cfg, "openrouter", ""
 
     def _route_rawchat(self, mk, msgs, params) -> tuple:
         a = resolve_alias(mk)

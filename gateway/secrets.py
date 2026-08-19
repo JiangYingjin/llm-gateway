@@ -12,6 +12,7 @@ def _pass(path: str) -> str:
 OPENROUTER_API_KEY = _pass("openrouter")
 OPENROUTER_BASE_URL = _pass("openrouter/base-url")
 ARK_API_KEY = _pass("ark/api-key")
+ARK_CODING_API_KEY = _pass("ark/coding-plan-api-key")
 USERNAME = _pass("jyj/username")
 JYJ_API_KEY = _pass("jyj/api-key")
 CLASH_PROXY_URL = "http://127.0.0.1:30001"
