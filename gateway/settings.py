@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
+from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -16,6 +16,7 @@ USD_TO_CNY_EXCHANGE_RATE = 7.1
 
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
+ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -122,6 +123,9 @@ MODEL_CONFIGS = {
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openrouter",
                   "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY,
                   "proxy": "", "max_tokens": 32000},
+    "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openai-responses",
+                       "base_url": ARK_AGENT_BASE_URL, "api_key": ARK_AGENT_API_KEY,
+                       "proxy": "", "max_tokens": 32000},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
