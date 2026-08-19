@@ -51,9 +51,13 @@ def is_healthy(uid: str, now: float | None = None) -> bool:
 
 def get_health(uid: str) -> dict:
     try:
-        return rd.hgetall(_key(uid)) or {}
+        h = rd.hgetall(_key(uid)) or {}
+        if not h:
+            h["status"] = "healthy"  # 未观测 = 健康
+            h["fail_count"] = "0"
+        return h
     except Exception:
-        return {}
+        return {"status": "healthy", "fail_count": "0"}
 
 
 def _next_window(h: dict, now: float) -> float:
