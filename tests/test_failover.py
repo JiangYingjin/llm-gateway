@@ -90,7 +90,7 @@ def main():
     from gateway.upstream_health import is_healthy as real_healthy
 
     def mk_up(uid, port, mode):
-        return SimpleNamespace(id=uid, provider="openai-chat",
+        return SimpleNamespace(id=uid, provider="openai-chat-completions",
                                base_url=f"http://127.0.0.1:{port}", api_key="test",
                                proxy="", extra_body=None, max_tokens=100)
     chat.UPSTREAMS = {

@@ -25,12 +25,12 @@ from .secrets import USERNAME, JYJ_API_KEY, OCGO_API_KEY
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
-_PROVIDER_CLASSES = {"openai-chat": OpenAIChatCompletionsProvider, "gemini": GeminiProvider,
+_PROVIDER_CLASSES = {"openai-chat-completions": OpenAIChatCompletionsProvider, "gemini": GeminiProvider,
                      "openai-responses": OpenAIResponsesProvider}
 # 兜底 provider：模型配置既无 upstreams 候选、又未显式写 provider 时使用。
-# openai-chat = 通用 OpenAI chat/completions 实现（默认连 OpenRouter 端点），
+# openai-chat-completions = 通用 OpenAI chat/completions 实现（默认连 OpenRouter 端点），
 # 覆盖旧 openrouter 兜底的全部行为。
-DEFAULT_PROVIDER = "openai-chat"
+DEFAULT_PROVIDER = "openai-chat-completions"
 logger = logging.getLogger(__name__)
 
 
@@ -348,7 +348,7 @@ class ChatCompletions:
     def _create_provider(self, pn, msgs, config):
         cls = _PROVIDER_CLASSES.get(pn)
         if not cls: raise ValueError(f"Invalid provider: {pn}")
-        if pn == "openai-chat":
+        if pn == "openai-chat-completions":
             return cls(msgs, self.tools, self.tool_choice, attribution_headers=self._openrouter_attribution_headers)
         if pn == "gemini": return cls(msgs, self.tools, self.prompt)
         return cls(msgs, self.tools, self.tool_choice)
@@ -445,7 +445,7 @@ class ChatCompletions:
         if f.lower() == "ark": return self._route_ark(s, msgs, params)
         if f.lower() == "ocgo": return self._route_ocgo(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
-        return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat", ""
+        return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
 
     def _route_ds(self, mk, msgs, params) -> tuple:
         """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
@@ -471,7 +471,7 @@ class ChatCompletions:
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
         cfg.update(params)
-        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
+        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
     def _route_ocgo(self, mk, msgs, params) -> tuple:
         """ocgo/ 前缀 = OpenCode Go 订阅上游（如 ocgo/flash → deepseek-v4-flash 走订阅额度）。"""
@@ -484,7 +484,7 @@ class ChatCompletions:
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": OCGO_BASE_URL, "api_key": OCGO_API_KEY, "proxy": ""}
         cfg.update(params)
-        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
+        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
     def _route_rawchat(self, mk, msgs, params) -> tuple:
         a = resolve_alias(mk)
@@ -508,7 +508,7 @@ class ChatCompletions:
             cfg = {"model_name": raw}; cfg.update(params)
             return GeminiProvider(msgs, self.tools, self.prompt), cfg, "gemini", ""
         cfg = {"model_name": raw}; cfg.update(params)
-        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
+        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
     def _route_jyjcx(self, mk, msgs, ws, params) -> tuple:
         mk = resolve_alias(mk) or mk

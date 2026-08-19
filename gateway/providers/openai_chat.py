@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 def _label(config: dict) -> str:
     """上报/日志用的上游标识：优先具体上游 id，否则回落通用协议名。"""
-    return config.get("_provider_label") or "openai-chat"
+    return config.get("_provider_label") or "openai-chat-completions"
 
 
 class OpenAIChatCompletionsProvider:

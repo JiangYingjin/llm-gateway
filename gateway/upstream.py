@@ -12,7 +12,7 @@ from typing import Optional
 @dataclass(frozen=True)
 class Upstream:
     id: str                       # 全局唯一，如 "ark-coding-plan"、"ark-agent-plan"
-    provider: str                 # 复用现有 provider 名："openai-chat" | "openai-responses" | ...
+    provider: str                 # 复用现有 provider 名："openai-chat-completions" | "openai-responses" | ...
     base_url: str
     api_key: str                  # 从 secrets 取值，不入库
     proxy: str = ""               # ""=直连；None 默认走 CLASH_PROXY_URL
