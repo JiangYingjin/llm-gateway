@@ -15,9 +15,10 @@ from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
 )
-from .affinity import get as affinity_get, set as affinity_set, weak_affinity_key
+from .affinity import set as affinity_set, weak_affinity_key
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
-from .upstream_health import mark_success as up_mark_success, cooldown_until as up_cooldown_until
+from .upstream_health import mark_success as up_mark_success
+from .routing import choose, score
 from .failover import notify_failover, notify_all_down
 from .secrets import USERNAME, JYJ_API_KEY, OCGO_API_KEY
 
@@ -364,11 +365,11 @@ class ChatCompletions:
         return weak_affinity_key(self.messages)
 
     def _resolve_and_merge(self, cfg: dict) -> tuple:
-        """按 PROP-010/020/030 选择活跃上游并合入 config。返回 (cfg, provider_name)。
+        """按 PROP-010/020/030/060 选择活跃上游并合入 config。返回 (cfg, provider_name)。
 
-        - 候选列表优先取亲和命中的健康上游；
-        - 否则取第一个健康候选（并写入亲和）；
-        - 全部冷却时取最近到期的（尽力而为）。
+        - 候选列表优先取亲和命中的健康上游（PROP-020）；
+        - 否则按 PROP-060 动态得分（成本×时段×配额×健康）选最高分；
+        - 全部不可用时取最近到期的（尽力而为）。
         """
         upstreams = cfg.get("upstreams")
         if not upstreams:
@@ -376,22 +377,12 @@ class ChatCompletions:
             return cfg, cfg.get("provider", DEFAULT_PROVIDER)
         model = cfg.get("model_name") or ""
         ak = self._affinity_key()
-        chosen = None
-        if ak:
-            pinned = affinity_get(model, ak)
-            if pinned in upstreams and up_is_healthy(pinned):
-                chosen = pinned
-        if chosen is None:
-            for uid in upstreams:
-                if up_is_healthy(uid):
-                    chosen = uid
-                    break
-        if chosen is None:
-            chosen = min(upstreams, key=up_cooldown_until)
+        chosen, reason = choose(upstreams, model, ak)
         up = UPSTREAMS[chosen]
         cfg = dict(cfg)
         cfg["_upstream_id"] = up.id
         cfg["_provider_label"] = up.id
+        cfg["routing_reason"] = reason
         cfg["model_name"] = cfg.get("model_name") or up.id
         cfg["base_url"] = up.base_url
         cfg["api_key"] = up.api_key
@@ -406,11 +397,15 @@ class ChatCompletions:
         return cfg, up.provider
 
     def _next_failover(self, base_cfg: dict, tried: set) -> tuple | None:
-        """failover：在 base_cfg 的候选列表中，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。"""
+        """failover：按 PROP-060 得分序，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。
+
+        与 _resolve_and_merge 同源：首选失败（429/5xx）后，按「成本×时段×配额」序切下一个。
+        """
         upstreams = base_cfg.get("upstreams") or []
-        for uid in upstreams:
-            if uid in tried:
-                continue
+        # 按得分降序排列（同 choose 的排序），跳过已尝试与不健康
+        ordered = sorted(((score(uid), uid) for uid in upstreams if uid not in tried),
+                         key=lambda x: -x[0])
+        for _, uid in ordered:
             if uid not in UPSTREAMS:
                 continue
             if not up_is_healthy(uid):

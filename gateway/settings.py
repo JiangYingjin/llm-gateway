@@ -26,23 +26,49 @@ VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "gl
 # 上游注册表（PROP-010）：一个模型名可引用一个或多个上游（候选列表）。
 # 特定名字模型（ark/coding-plan、ark/agent-plan）固定单上游；
 # 统一名字模型（ark/flash）引用候选列表，由路由按亲和/健康选择（PROP-020/030）。
+# cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
+#   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > OpenRouter ¥14.45(报销) > 官方 ¥14.45
 UPSTREAMS: dict[str, Upstream] = {
-    "ark-coding-plan": Upstream(
-        id="ark-coding-plan", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
-        proxy="", max_tokens=384000),
-    "ark-agent-plan": Upstream(
-        id="ark-agent-plan", provider="openai-responses",
-        base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
-        proxy="", max_tokens=384000),
     "ark-zdht": Upstream(
         id="ark-zdht", provider="openai-chat-completions",
         base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY,
-        proxy="", max_tokens=384000),
+        proxy="", max_tokens=384000,
+        family="dsv4f", cost_level=1.0,  # 公司付费=免费，全天最高
+    ),
+    "ark-coding-plan": Upstream(
+        id="ark-coding-plan", provider="openai-chat-completions",
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
+        proxy="", max_tokens=384000,
+        family="dsv4f", cost_level=0.75,  # ¥4.60/亿（Medium 折扣），工作时段划算
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.4},
+    ),
+    "ark-agent-plan": Upstream(
+        id="ark-agent-plan", provider="openai-responses",
+        base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
+        proxy="", max_tokens=384000,
+        family="dsv4f", cost_level=0.75,  # 同上（个人套餐）
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.4},
+    ),
     "oc-dsv4f": Upstream(
         id="oc-dsv4f", provider="openai-chat-completions",
         base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY,
-        proxy="", max_tokens=384000),
+        proxy="", max_tokens=384000,
+        family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜
+        time_windows={"09:00-12:00": 0.5, "14:00-18:00": 0.5, "_default": 1.0},
+        quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
+    ),
+    "openrouter": Upstream(
+        id="openrouter", provider="openai-chat-completions",
+        base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
+        max_tokens=384000,
+        family="dsv4f", cost_level=0.55,  # ¥14.45 但学校报销→视为近低价
+    ),
+    "deepseek-official": Upstream(
+        id="deepseek-official", provider="openai-responses",
+        base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
+        max_tokens=384000,
+        family="dsv4f", cost_level=0.40,  # ¥14.45 原价，最终兜底
+    ),
 }
 
 # 会话亲和（PROP-020）
@@ -121,7 +147,7 @@ def _pricing_sol(in_toks, out_toks, cr=0):
 
 
 MODEL_ALIASES = {
-    "kilo": "dsv4f:max", "dsv4f": "dsv4-flash", "dsv4p": "dsv4-pro",
+    "kilo": "dsv4f", "dsv4p": "dsv4-pro",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
 }
 
@@ -138,6 +164,9 @@ MODEL_CONFIGS = {
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash},
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
+    "dsv4f": {"model_name": "deepseek-v4-flash",
+              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-agent-plan", "oc-dsv4f", "openrouter", "deepseek-official"],
+              "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
                   "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
