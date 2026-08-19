@@ -134,8 +134,6 @@ def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
 
 
 MODEL_CONFIGS = {
-    "fast": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": False}, "provider": "openai-chat-completions"},
-    "fast-think": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": True}, "provider": "openai-chat-completions"},
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "provider": "gemini", "pricing": _pricing_flash},
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash},
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
