@@ -141,7 +141,10 @@ class OpenRouterProvider:
                 _write_log(str(e))
             else:
                 usage = usage_from_chunk(last_chunk, config)
-                emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage, lambda v, t, u: None)
+                done: list = []
+                emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage,
+                                     lambda v, t, u: done.append((v, t, u)))
+                yield from done
                 if _generation_id:
                     yield _generation_id, CHUNK_GENERATION_ID, usage
                 yield "", "content", usage
