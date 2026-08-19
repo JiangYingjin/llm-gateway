@@ -13,7 +13,7 @@ DEBUG = False
 CHAT_COMPLETIONS_DEBUG = False
 CHAT_COMPLETIONS_LOG_MONGO = True
 CHAT_RAW_STREAM_LOG_MONGO = True
-USD_TO_CNY_EXCHANGE_RATE = 7.1
+USD_TO_CNY_EXCHANGE_RATE = 6.7363
 
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
