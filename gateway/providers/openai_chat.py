@@ -3,13 +3,18 @@ from typing import Any, Dict, Iterator, Tuple
 from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, CLASH_PROXY_URL
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
-from .openrouter_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
+from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from .base import error_yield, stream_log, iter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
 
 logger = logging.getLogger(__name__)
 
 
-class OpenRouterProvider:
+def _label(config: dict) -> str:
+    """上报/日志用的上游标识：优先具体上游 id，否则回落通用协议名。"""
+    return config.get("_provider_label") or "openai-chat"
+
+
+class OpenAIChatCompletionsProvider:
 
     def __init__(self, messages: list, tools: list, tool_choice: str, attribution_headers: dict | None = None):
         self.messages = messages
@@ -39,7 +44,10 @@ class OpenRouterProvider:
         if config.get("modalities"):
             payload["service_tier"] = "flex"
         if self.tools:
-            payload["tools"] = strip_openai_tools_for_gemini_compat(self.tools)
+            if config.get("tools_mode") == "gemini":
+                payload["tools"] = strip_openai_tools_for_gemini_compat(self.tools)
+            else:
+                payload["tools"] = self.tools
         if self.tool_choice and self.tool_choice != "auto":
             payload["tool_choice"] = self.tool_choice
         extra_body = config.get("extra_body", {})
@@ -57,7 +65,7 @@ class OpenRouterProvider:
         resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900), proxies=proxies)
 
         if resp.status_code != 200:
-            err = error_yield("OpenRouter", resp, config, model_name, upstream_url, payload)
+            err = error_yield(_label(config), resp, config, model_name, upstream_url, payload)
             yield err, CHUNK_UPSTREAM_ERROR, {}
             return
 
@@ -67,7 +75,7 @@ class OpenRouterProvider:
         _generation_id = ""
 
         def _write_log(err_msg: str = "") -> None:
-            stream_log("openrouter", config, model_name, upstream_url, payload,
+            stream_log(_label(config), config, model_name, upstream_url, payload,
                        status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
 
         context = config.get("_stream_cancel_context")
@@ -94,7 +102,7 @@ class OpenRouterProvider:
                             parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage, emit)
                 except Exception as e:
                     if not context["cancel"].is_set():
-                        logger.warning("OpenRouter 流式响应异常: %s", e)
+                        logger.warning("%s 流式响应异常: %s", _label(config), e)
                         usage = usage_from_chunk(last_chunk, config)
                         try:
                             emit("流式响应被远程中断，请重试。", "content", usage)
@@ -136,7 +144,7 @@ class OpenRouterProvider:
                                            lambda v, t, u: collected.append((v, t, u)))
                         yield from collected
             except Exception as e:
-                logger.warning("OpenRouter 流式响应异常: %s", e)
+                logger.warning("%s 流式响应异常: %s", _label(config), e)
                 usage = usage_from_chunk(last_chunk, config)
                 yield "流式响应被远程中断，请重试。", "content", usage
                 _write_log(str(e))

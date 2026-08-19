@@ -1,10 +1,10 @@
 """OpenAI Responses API Provider — 通用 Responses 端点上游（默认 rawchat.cn）.
 
-与 OpenRouterProvider 的区别：上游走 `POST {base_url}/responses`（Responses 协议），
+与 OpenAIChatCompletionsProvider 的区别：上游走 `POST {base_url}/responses`（Responses 协议），
 而不是 `/chat/completions`。适用于 rawchat 等只开放 Responses API 的中转站。
 
 使用 httpx（同步流式）与现有 provider 的同步生成器架构兼容；支持客户端取消
-（_stream_cancel_context，与 OpenRouterProvider 相同的 queue + thread 模式）。
+（_stream_cancel_context，与 OpenAIChatCompletionsProvider 相同的 queue + thread 模式）。
 
 图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（rawchat 等服务端下载外部
 图片常被目标站拒绝），data URL 原样透传。

@@ -10,7 +10,7 @@ from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
-from .providers import GeminiProvider, OpenRouterProvider, ArkProvider, OpenAIResponsesProvider
+from .providers import GeminiProvider, OpenAIChatCompletionsProvider, ArkProvider, OpenAIResponsesProvider
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
@@ -25,7 +25,7 @@ from .secrets import USERNAME, JYJ_API_KEY
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
-_PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider,
+_PROVIDER_CLASSES = {"openai-chat": OpenAIChatCompletionsProvider, "gemini": GeminiProvider, "ark": ArkProvider,
                      "openai-responses": OpenAIResponsesProvider}
 logger = logging.getLogger(__name__)
 
@@ -344,7 +344,7 @@ class ChatCompletions:
     def _create_provider(self, pn, msgs, config):
         cls = _PROVIDER_CLASSES.get(pn)
         if not cls: raise ValueError(f"Invalid provider: {pn}")
-        if pn == "openrouter":
+        if pn == "openai-chat":
             return cls(msgs, self.tools, self.tool_choice, attribution_headers=self._openrouter_attribution_headers)
         if pn == "gemini": return cls(msgs, self.tools, self.prompt)
         return cls(msgs, self.tools, self.tool_choice)
@@ -368,7 +368,7 @@ class ChatCompletions:
         """
         upstreams = cfg.get("upstreams")
         if not upstreams:
-            return cfg, cfg.get("provider", "openrouter")
+            return cfg, cfg.get("provider", "openai-chat")
         model = cfg.get("model_name") or ""
         ak = self._affinity_key()
         chosen = None
@@ -386,6 +386,7 @@ class ChatCompletions:
         up = UPSTREAMS[chosen]
         cfg = dict(cfg)
         cfg["_upstream_id"] = up.id
+        cfg["_provider_label"] = up.id
         cfg["model_name"] = cfg.get("model_name") or up.id
         cfg["base_url"] = up.base_url
         cfg["api_key"] = up.api_key
@@ -438,7 +439,7 @@ class ChatCompletions:
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
         if f.lower() == "ark": return self._route_ark(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
-        return OpenRouterProvider(msgs, self.tools, self.tool_choice), cfg, "openrouter", ""
+        return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat", ""
 
     def _route_ds(self, mk, msgs, params) -> tuple:
         """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
@@ -464,7 +465,7 @@ class ChatCompletions:
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
         cfg.update(params)
-        return self._create_provider("openrouter", msgs, cfg), cfg, "openrouter", ""
+        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
 
     def _route_rawchat(self, mk, msgs, params) -> tuple:
         a = resolve_alias(mk)
@@ -488,7 +489,7 @@ class ChatCompletions:
             cfg = {"model_name": raw}; cfg.update(params)
             return GeminiProvider(msgs, self.tools, self.prompt), cfg, "gemini", ""
         cfg = {"model_name": raw}; cfg.update(params)
-        return self._create_provider("openrouter", msgs, cfg), cfg, "openrouter", ""
+        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
 
     def _route_jyjcx(self, mk, msgs, ws, params) -> tuple:
         mk = resolve_alias(mk) or mk

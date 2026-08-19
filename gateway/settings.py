@@ -27,7 +27,7 @@ VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "gl
 # 统一名字模型（ark/flash）引用候选列表，由路由按亲和/健康选择（PROP-020/030）。
 UPSTREAMS: dict[str, Upstream] = {
     "ark-coding-plan": Upstream(
-        id="ark-coding-plan", provider="openrouter",
+        id="ark-coding-plan", provider="openai-chat",
         base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
         proxy="", max_tokens=32000),
     "ark-agent-plan": Upstream(
@@ -35,7 +35,7 @@ UPSTREAMS: dict[str, Upstream] = {
         base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
         proxy="", max_tokens=32000),
     "ark-zdht": Upstream(
-        id="ark-zdht", provider="openrouter",
+        id="ark-zdht", provider="openai-chat",
         base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY,
         proxy="", max_tokens=32000),
 }
@@ -143,8 +143,8 @@ def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
 
 
 MODEL_CONFIGS = {
-    "fast": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": False}, "provider": "openrouter"},
-    "fast-think": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": True}, "provider": "openrouter"},
+    "fast": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": False}, "provider": "openai-chat"},
+    "fast-think": {"model_name": "x-ai/grok-4-fast", "reasoning": {"enabled": True}, "provider": "openai-chat"},
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "provider": "gemini", "pricing": _pricing_flash},
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash},
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
@@ -163,25 +163,25 @@ MODEL_CONFIGS = {
     "ark/zdht": {"model_name": "deepseek-v4-flash-ga-260731",
                  "upstreams": ["ark-zdht"],
                  "max_tokens": 32000},
-    "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
-    "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
-    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openrouter", "reasoning": {"enabled": False}},
+    "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
+    "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
+    "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
+    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openai-chat", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview},
-    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openrouter", "reasoning": {"effort": "minimal"}},
-    "auto": {"model_name": "openrouter/auto", "provider": "openrouter", "reasoning": {"enabled": True}},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": True}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"enabled": False}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openrouter", "reasoning": {"effort": "max"}, "max_tokens": 64000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openai-chat", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini"},
+    "auto": {"model_name": "openrouter/auto", "provider": "openai-chat", "reasoning": {"enabled": True}},
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat", "reasoning": {"enabled": True}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat", "reasoning": {"enabled": False}, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat", "reasoning": {"effort": "max"}, "max_tokens": 64000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openai-chat", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "ds/flash": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "high"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
     "ds/flash:none": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "none"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
     "ds/flash:max": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "max"}, "max_tokens": 64000, "pricing": _pricing_dsv4f},
-    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openrouter", "reasoning": {"enabled": False}},
-    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
+    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openai-chat", "reasoning": {"enabled": False}},
+    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openai-chat", "reasoning": {"enabled": False}},
+    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openai-chat", "reasoning": {"enabled": False}},
+    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openai-chat", "reasoning": {"enabled": False}},
+    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openai-chat", "reasoning": {"enabled": False}},
 }
 
 # GPT-5.6 系列（rawchat / OpenAI Responses API），按 reasoning effort 分档。
