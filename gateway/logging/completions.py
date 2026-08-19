@@ -1,5 +1,5 @@
 """Write chat completion logs to MongoDB."""
-import logging, threading, time
+import json, logging, threading, time
 from ..db import mongo_db
 from ..settings import CHAT_COMPLETIONS_LOG_MONGO
 
@@ -25,6 +25,7 @@ def _safe_serialize(obj):
 
 
 _PROMPT_TOKENS_TRIM_THRESHOLD = 10000
+_BYTES_TRIM_THRESHOLD = 200 * 1024  # 200KB：token 少但体积超大（如 base64 图片）也触发瘦身
 
 
 def _estimate_prompt_tokens(request_body: dict) -> int:
@@ -76,7 +77,7 @@ def _strip_base64_images_from_messages(request_body: dict) -> dict:
 
 
 def _trim_request_body(request_body: dict, response_usage: dict | None) -> dict:
-    """大请求瘦身：prompt_tokens >= 10000 时裁剪 request body 以节省存储。
+    """大请求瘦身：prompt_tokens >= 10000 或序列化体积 > 200KB 时裁剪 request body 以节省存储。
 
     规则（与 Django 版一致）：
     - tools 数组 → 替换为 tools_count: int
@@ -84,42 +85,51 @@ def _trim_request_body(request_body: dict, response_usage: dict | None) -> dict:
     - 再只保留 [倒数第一个 user, 倒数第一个 assistant 至末尾]，中间大量轮次丢弃
     - base64 图片替换为 [base64 image omitted]
     - 其余顶层字段（model, stream, max_tokens, temperature 等）完整保留
+
+    字节阈值兜底：base64 图片等场景 token 数少但体积可达数 MB，按 token 阈值漏判，
+    故序列化体积 > 200KB 时至少替换 base64 图片与 tools（不动消息结构，保留可读性）。
     """
     prompt_tokens = (response_usage or {}).get("prompt_tokens", 0) or 0
     if not prompt_tokens:
         prompt_tokens = _estimate_prompt_tokens(request_body)
-    if prompt_tokens < _PROMPT_TOKENS_TRIM_THRESHOLD:
-        return request_body
-
-    trimmed = dict(request_body)
-    discarded_cnt = 0
-    messages = request_body.get("messages", [])
-    if messages:
-        keep_start = 0
-        for i in range(len(messages) - 1, -1, -1):
-            if messages[i].get("role") == "user":
-                keep_start = i
-                break
-        discarded_cnt += keep_start
-        trimmed["messages"] = messages[keep_start:]
-        msgs = trimmed["messages"]
-        if len(msgs) > 1:
-            last_asst = -1
-            for i in range(len(msgs) - 1, -1, -1):
-                if msgs[i].get("role") == "assistant":
-                    last_asst = i
+    if prompt_tokens >= _PROMPT_TOKENS_TRIM_THRESHOLD:
+        trimmed = dict(request_body)
+        discarded_cnt = 0
+        messages = request_body.get("messages", [])
+        if messages:
+            keep_start = 0
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].get("role") == "user":
+                    keep_start = i
                     break
-            if last_asst > 0:
-                discarded_cnt += last_asst - 1
-                trimmed["messages"] = [msgs[0]] + msgs[last_asst:]
-                trimmed["_discarded_middle_messages"] = True
-        if discarded_cnt > 0:
-            trimmed["discarded_messages_count"] = discarded_cnt
-    tools = request_body.get("tools")
-    if tools is not None:
-        trimmed["tools_count"] = len(tools)
-        trimmed.pop("tools", None)
-    return _strip_base64_images_from_messages(trimmed)
+            discarded_cnt += keep_start
+            trimmed["messages"] = messages[keep_start:]
+            msgs = trimmed["messages"]
+            if len(msgs) > 1:
+                last_asst = -1
+                for i in range(len(msgs) - 1, -1, -1):
+                    if msgs[i].get("role") == "assistant":
+                        last_asst = i
+                        break
+                if last_asst > 0:
+                    discarded_cnt += last_asst - 1
+                    trimmed["messages"] = [msgs[0]] + msgs[last_asst:]
+                    trimmed["_discarded_middle_messages"] = True
+            if discarded_cnt > 0:
+                trimmed["discarded_messages_count"] = discarded_cnt
+        tools = request_body.get("tools")
+        if tools is not None:
+            trimmed["tools_count"] = len(tools)
+            trimmed.pop("tools", None)
+        return _strip_base64_images_from_messages(trimmed)
+    if len(json.dumps(request_body, ensure_ascii=False)) > _BYTES_TRIM_THRESHOLD:
+        cleaned = dict(request_body)
+        tools = request_body.get("tools")
+        if tools is not None:
+            cleaned["tools_count"] = len(tools)
+            cleaned.pop("tools", None)
+        return _strip_base64_images_from_messages(cleaned)
+    return request_body
 
 
 def _write(request_id, model, request_body, response_content, response_reasoning, response_usage,
