@@ -17,7 +17,6 @@ DSV4F_UPSTREAMS = MODEL_CONFIGS["dsv4f"]["upstreams"]
 def _clear_health():
     for u in DSV4F_UPSTREAMS:
         uh.mark_success(u)
-        uh.record_refresh(u, 0)
     # 清 quota
     from gateway.redis import rd
     for u in DSV4F_UPSTREAMS:

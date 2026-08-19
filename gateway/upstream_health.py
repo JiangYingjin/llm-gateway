@@ -9,7 +9,9 @@ Redis 持久化（key: up:<uid>:health），跨蓝绿双实例共享：
 
 from __future__ import annotations
 
+import datetime
 import logging
+import re
 import time
 
 from .redis import rd
@@ -66,9 +68,32 @@ def _next_window(h: dict, now: float) -> float:
     return min(window, UP_MAX_WINDOW)
 
 
+# 上游 429 错误消息里的配额重置时刻（PROP-050.3 刷新时间记忆）。
+# 例（方舟）："You have exceeded the 5-hour usage quota. It will reset at 2026-08-19 19:56:07 +0800 CST."
+_RESET_AT_RE = re.compile(
+    r"It will reset at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ([+-]\d{4})"
+)
+
+
+def _parse_reset_at(reason: str) -> float | None:
+    """从 429 错误消息里解析配额重置时刻（epoch 秒）。无则 None。"""
+    m = _RESET_AT_RE.search(reason or "")
+    if not m:
+        return None
+    dt_str, tz = m.group(1), m.group(2)
+    try:
+        dt = datetime.datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S")
+        sign = 1 if tz[0] == "+" else -1
+        off = sign * (int(tz[1:3]) * 60 + int(tz[3:]))
+        tzinfo = datetime.timezone(datetime.timedelta(minutes=off))
+        return dt.replace(tzinfo=tzinfo).timestamp()
+    except Exception:
+        return None
+
+
 def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
                  now: float | None = None) -> dict:
-    """记录一次上游失败：进入冷却。retry_after 优先作为刷新时间。"""
+    """记录一次上游失败：进入冷却。retry_after 优先；否则若错误含配额重置时刻则精确等待到重置点。"""
     if not UP_HEALTH_ENABLED:
         return {}
     try:
@@ -76,9 +101,14 @@ def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
         h = rd.hgetall(_key(uid)) or {}
         fail_count = int(h.get("fail_count") or 0) + 1
         window = _next_window(h, t)
+        reset_at = _parse_reset_at(reason) if retry_after is None else None
         if retry_after and retry_after > 0:
             cooldown_until = t + retry_after
             window = retry_after
+        elif reset_at and reset_at > t:
+            # PROP-050.3：精确等待到配额重置时刻（如方舟 5h/周限制），而非盲目指数退避
+            cooldown_until = reset_at
+            window = max(UP_INITIAL_WINDOW, int(reset_at - t))
         else:
             cooldown_until = t + window
         data = {
