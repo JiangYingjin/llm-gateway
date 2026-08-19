@@ -57,7 +57,7 @@ class TestRouting(unittest.TestCase):
     def test_oc_preferred_offpeak_over_personal_ark(self):
         """闲时 oc（¥2.90）> 个人 ark（¥4.60）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            self.assertGreater(self.routing.score("oc-dsv4f"),
+            self.assertGreater(self.routing.score("opencode-go"),
                                self.routing.score("ark-coding-plan"))
 
     # --- 健康 ---
@@ -67,7 +67,7 @@ class TestRouting(unittest.TestCase):
         uh.mark_failure("ark-zdht", "429")
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             uid, reason = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", None)
-        self.assertEqual(uid, "oc-dsv4f")
+        self.assertEqual(uid, "opencode-go")
         self.assertEqual(reason, "score=0.850")
 
     def test_all_cooled_falls_back(self):
@@ -83,29 +83,29 @@ class TestRouting(unittest.TestCase):
     def test_quota_exhausted_excludes(self):
         """配额耗尽（quota used=total）→ 得分为 0 被排除。"""
         from gateway.redis import rd
-        rd.hset("up:oc-dsv4f:quota", mapping={"used": "100", "total": "100"})
+        rd.hset("up:opencode-go:quota", mapping={"used": "100", "total": "100"})
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             uid, _ = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", None)
-        self.assertNotEqual(uid, "oc-dsv4f")
-        rd.delete("up:oc-dsv4f:quota")
+        self.assertNotEqual(uid, "opencode-go")
+        rd.delete("up:opencode-go:quota")
 
     # --- 亲和优先 ---
 
     def test_affinity_pinned_reused(self):
         """亲和已固定某上游（健康）→ 优先复用，即便它非最高分。"""
-        aff.set("dsv4f", "sess-1", "deepseek-official")
+        aff.set("dsv4f", "sess-1", "deepseek")
         uid, reason = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", "sess-1")
-        self.assertEqual(uid, "deepseek-official")
+        self.assertEqual(uid, "deepseek")
         self.assertEqual(reason, "affinity")
         aff.clear("dsv4f", "sess-1")
 
     def test_affinity_cooled_breaks(self):
         """亲和上游冷却 → 打破亲和，按得分选别的。"""
-        uh.mark_failure("deepseek-official", "429")
-        aff.set("dsv4f", "sess-2", "deepseek-official")
+        uh.mark_failure("deepseek", "429")
+        aff.set("dsv4f", "sess-2", "deepseek")
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             uid, _ = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", "sess-2")
-        self.assertNotEqual(uid, "deepseek-official")
+        self.assertNotEqual(uid, "deepseek")
         aff.clear("dsv4f", "sess-2")
 
 

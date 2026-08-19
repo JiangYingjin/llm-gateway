@@ -50,8 +50,8 @@ UPSTREAMS: dict[str, Upstream] = {
         family="dsv4f", cost_level=0.75,  # 同上（个人套餐）
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
-    "oc-dsv4f": Upstream(
-        id="oc-dsv4f", provider="openai-chat-completions",
+    "opencode-go": Upstream(
+        id="opencode-go", provider="openai-chat-completions",
         base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
@@ -64,8 +64,8 @@ UPSTREAMS: dict[str, Upstream] = {
         max_tokens=384000,
         family="dsv4f", cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),
-    "deepseek-official": Upstream(
-        id="deepseek-official", provider="openai-responses",
+    "deepseek": Upstream(
+        id="deepseek", provider="openai-responses",
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
         max_tokens=384000,
         family="dsv4f", cost_level=0.40,  # ¥14.45 原价实时扣费，最终兜底
@@ -166,7 +166,7 @@ MODEL_CONFIGS = {
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-agent-plan", "oc-dsv4f", "openrouter", "deepseek-official"],
+              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-agent-plan", "opencode-go", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
                   "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
@@ -181,7 +181,7 @@ MODEL_CONFIGS = {
                  "upstreams": ["ark-zdht"],
                  "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "oc/flash": {"model_name": "deepseek-v4-flash",
-                   "upstreams": ["oc-dsv4f"],
+                   "upstreams": ["opencode-go"],
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
