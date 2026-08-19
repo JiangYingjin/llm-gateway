@@ -27,6 +27,10 @@ class FailoverError(RuntimeError):
 
 _PROVIDER_CLASSES = {"openai-chat": OpenAIChatCompletionsProvider, "gemini": GeminiProvider,
                      "openai-responses": OpenAIResponsesProvider}
+# 兜底 provider：模型配置既无 upstreams 候选、又未显式写 provider 时使用。
+# openai-chat = 通用 OpenAI chat/completions 实现（默认连 OpenRouter 端点），
+# 覆盖旧 openrouter 兜底的全部行为。
+DEFAULT_PROVIDER = "openai-chat"
 logger = logging.getLogger(__name__)
 
 
@@ -368,7 +372,8 @@ class ChatCompletions:
         """
         upstreams = cfg.get("upstreams")
         if not upstreams:
-            return cfg, cfg.get("provider", "openai-chat")
+            # 无候选上游：用模型显式 provider，缺省回落到 DEFAULT_PROVIDER
+            return cfg, cfg.get("provider", DEFAULT_PROVIDER)
         model = cfg.get("model_name") or ""
         ak = self._affinity_key()
         chosen = None
