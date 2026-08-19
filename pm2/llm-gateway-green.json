@@ -2,10 +2,13 @@
     "name": "llm-gateway-green",
     "cwd": "/opt/llm-gateway",
     "script": "/opt/llm-gateway/scripts/start-green.sh",
-    "env": {"PYTHONPATH": "/opt/llm-gateway"},
+    "env": {
+        "PYTHONPATH": "/opt/llm-gateway"
+    },
     "out_file": "/opt/llm-gateway/llm-gateway.log",
     "error_file": "/opt/llm-gateway/llm-gateway.log",
     "merge_logs": true,
     "max_restarts": 10,
-    "restart_delay": 3000
+    "restart_delay": 1000,
+    "kill_timeout": 15000
 }
