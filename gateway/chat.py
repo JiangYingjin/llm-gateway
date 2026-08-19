@@ -209,61 +209,89 @@ class ChatCompletions:
             nonlocal last_usage, ttft_s, _gid
             if cfg is None: cfg = config
             if prov is None: prov = provider
-            cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
-            _uid = cfg.get("_upstream_id") or ""
-            try:
-                for ch in prov.generate(cfg):
-                    if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
-                    if len(ch) >= 3 and ch[2]: last_usage = ch[2]
-                    if len(ch) >= 2:
-                        t, v = ch[1], ch[0]
-                        if t == CHUNK_UPSTREAM_ERROR:
-                            upstream_error = str(v)
-                            cc.append(upstream_error)
-                            if _uid: up_mark_failure(_uid, upstream_error)
-                            if ds:
-                                yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
-                            break
-                        if t == CHUNK_CONTENT and v: cc.append(str(v))
-                        elif t == CHUNK_REASONING and v: cr.append(str(v))
-                        elif t == CHUNK_TOOL_CALLS and v:
-                            tcl.extend(v if isinstance(v, list) else [v])
-                            if ds and not _std: yield ch
-                        elif t == CHUNK_TOOL_CALL_DELTA and v:
-                            _std = True
-                            if ds: yield ch
-                        elif t == CHUNK_IMAGES and v:
-                            cim.extend(v if isinstance(v, list) else [v])
-                        elif t == CHUNK_GENERATION_ID and v: _gid = v
-                        if ds and t not in (CHUNK_TOOL_CALL_DELTA, CHUNK_TOOL_CALLS): yield ch
-            except Exception as e:
-                ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
-                if _uid: up_mark_failure(_uid, str(e))
-                write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
-                                     response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
-                                     status="error", provider=provider_name or None, preset=preset or None,
-                                     error_message=str(e), user_id=self.log_user_id)
-                raise
-            u, el = last_usage, round(max(0.0, time.time() - start), 3)
-            tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
-            if upstream_error:
-                write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
-                                     response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
-                                     ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
-                                     error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
+            cfg_cur, prov_cur = cfg, prov
+            tried: set = set()
+            while True:
+                cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
+                emitted = False; fo = False
+                _uid = cfg_cur.get("_upstream_id") or ""
+                try:
+                    for ch in prov_cur.generate(cfg_cur):
+                        if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
+                        if len(ch) >= 3 and ch[2]: last_usage = ch[2]
+                        if len(ch) >= 2:
+                            t, v = ch[1], ch[0]
+                            if t == CHUNK_UPSTREAM_ERROR:
+                                upstream_error = str(v)
+                                cc.append(upstream_error)
+                                if _uid: up_mark_failure(_uid, upstream_error)
+                                if emitted:
+                                    # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
+                                    if ds:
+                                        yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
+                                    break
+                                # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游
+                                nxt = self._next_failover(config, tried) if _uid else None
+                                if nxt is None:
+                                    if ds:
+                                        yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
+                                    break
+                                tried.add(_uid)
+                                nxt_cfg, nxt_pn = nxt
+                                logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
+                                               _uid, str(upstream_error)[:80], nxt_cfg.get("_upstream_id"))
+                                notify_failover(log_m or request_model or "", _uid,
+                                                nxt_cfg.get("_upstream_id"), str(upstream_error))
+                                cfg_cur = nxt_cfg
+                                prov_cur = self._create_provider(nxt_pn, msgs or self.messages, nxt_cfg)
+                                _gid = ""  # 重置 generation id，新上游会有新 id
+                                fo = True
+                                break
+                            if t == CHUNK_CONTENT and v:
+                                cc.append(str(v)); emitted = True
+                            elif t == CHUNK_REASONING and v:
+                                cr.append(str(v)); emitted = True
+                            elif t == CHUNK_TOOL_CALLS and v:
+                                tcl.extend(v if isinstance(v, list) else [v]); emitted = True
+                                if ds and not _std: yield ch
+                            elif t == CHUNK_TOOL_CALL_DELTA and v:
+                                _std = True; emitted = True
+                                if ds: yield ch
+                            elif t == CHUNK_IMAGES and v:
+                                cim.extend(v if isinstance(v, list) else [v]); emitted = True
+                            elif t == CHUNK_GENERATION_ID and v: _gid = v
+                            if ds and t not in (CHUNK_TOOL_CALL_DELTA, CHUNK_TOOL_CALLS): yield ch
+                except Exception as e:
+                    ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
+                    if _uid: up_mark_failure(_uid, str(e))
+                    write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
+                                         response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
+                                         status="error", provider=provider_name or None, preset=preset or None,
+                                         error_message=str(e), user_id=self.log_user_id)
+                    raise
+                if fo:
+                    continue
+                u, el = last_usage, round(max(0.0, time.time() - start), 3)
+                tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
+                if upstream_error:
+                    write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
+                                         response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
+                                         ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
+                                         error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
+                    if ds:
+                        break
+                    raise FailoverError(upstream_error)
+                if _uid: up_mark_success(_uid)
                 if ds:
-                    return
-                raise FailoverError(upstream_error)
-            if _uid: up_mark_success(_uid)
-            if ds:
-                comp = (u or {}).get("completion_tokens", 0) or 0
-                gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
-                threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
-                                 mem0_user_id, last_user_content, fc, cim, tcl, fr),
-                                 kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None},
-                                 daemon=False).start()
-            else:
-                return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim)
+                    comp = (u or {}).get("completion_tokens", 0) or 0
+                    gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
+                    threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
+                                     mem0_user_id, last_user_content, fc, cim, tcl, fr),
+                                     kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None},
+                                     daemon=False).start()
+                else:
+                    return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim)
+                break
 
         if stream:
             ctx = {"cancel": threading.Event(), "resp": None}
