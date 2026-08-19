@@ -27,7 +27,8 @@ VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "gl
 # 特定名字模型（ark/coding-plan、ark/agent-plan）固定单上游；
 # 统一名字模型（ark/flash）引用候选列表，由路由按亲和/健康选择（PROP-020/030）。
 # cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
-#   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > OpenRouter ¥14.45(报销) > 官方 ¥14.45
+#   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > openrouter ¥14.45（储值已付）> 官方 ¥14.45
+#   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
 UPSTREAMS: dict[str, Upstream] = {
     "ark-zdht": Upstream(
         id="ark-zdht", provider="openai-chat-completions",
@@ -40,34 +41,34 @@ UPSTREAMS: dict[str, Upstream] = {
         base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.75,  # ¥4.60/亿（Medium 折扣），工作时段划算
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.4},
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
     "ark-agent-plan": Upstream(
         id="ark-agent-plan", provider="openai-responses",
         base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.75,  # 同上（个人套餐）
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.4},
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
     "oc-dsv4f": Upstream(
         id="oc-dsv4f", provider="openai-chat-completions",
         base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY,
         proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜
-        time_windows={"09:00-12:00": 0.5, "14:00-18:00": 0.5, "_default": 1.0},
+        family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
+        time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
         quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
     ),
     "openrouter": Upstream(
         id="openrouter", provider="openai-chat-completions",
         base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
         max_tokens=384000,
-        family="dsv4f", cost_level=0.55,  # ¥14.45 但学校报销→视为近低价
+        family="dsv4f", cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),
     "deepseek-official": Upstream(
         id="deepseek-official", provider="openai-responses",
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
         max_tokens=384000,
-        family="dsv4f", cost_level=0.40,  # ¥14.45 原价，最终兜底
+        family="dsv4f", cost_level=0.40,  # ¥14.45 原价实时扣费，最终兜底
     ),
 }
 
