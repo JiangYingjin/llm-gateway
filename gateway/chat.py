@@ -4,7 +4,7 @@ from starlette.responses import Response
 from PIL import Image
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG, UPSTREAMS
-from .settings import ARK_CODING_BASE_URL, ARK_CODING_API_KEY
+from .settings import ARK_CODING_BASE_URL, ARK_CODING_API_KEY, OCGO_BASE_URL
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
@@ -19,7 +19,7 @@ from .affinity import get as affinity_get, set as affinity_set, weak_affinity_ke
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success, cooldown_until as up_cooldown_until
 from .failover import notify_failover, notify_all_down
-from .secrets import USERNAME, JYJ_API_KEY
+from .secrets import USERNAME, JYJ_API_KEY, OCGO_API_KEY
 
 
 class FailoverError(RuntimeError):
@@ -443,6 +443,7 @@ class ChatCompletions:
             return self._route_rawchat(s, msgs, params)
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
         if f.lower() == "ark": return self._route_ark(s, msgs, params)
+        if f.lower() == "ocgo": return self._route_ocgo(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat", ""
 
@@ -469,6 +470,19 @@ class ChatCompletions:
             cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
+        cfg.update(params)
+        return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
+
+    def _route_ocgo(self, mk, msgs, params) -> tuple:
+        """ocgo/ 前缀 = OpenCode Go 订阅上游（如 ocgo/flash → deepseek-v4-flash 走订阅额度）。"""
+        key = f"ocgo/{mk}"
+        a = resolve_alias(key)
+        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            cfg, pn = self._resolve_and_merge(cfg)
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk, "base_url": OCGO_BASE_URL, "api_key": OCGO_API_KEY, "proxy": ""}
         cfg.update(params)
         return self._create_provider("openai-chat", msgs, cfg), cfg, "openai-chat", ""
 

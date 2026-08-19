@@ -28,8 +28,12 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
     if ctd:
         usage["completion_tokens_details"] = ctd
     rate = float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
-    cost_usd = _u.get("cost")
-    if cost_usd is not None:
+    try:
+        cost_usd = _u.get("cost")
+        has_cost = cost_usd is not None and float(cost_usd) > 0
+    except Exception:
+        has_cost = False
+    if has_cost:
         total_usd = float(cost_usd)
         cost_details = _u.get("cost_details") or {}
         input_usd = cost_details.get("upstream_inference_prompt_cost")

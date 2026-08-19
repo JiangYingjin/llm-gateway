@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
+from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
 from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -18,6 +18,7 @@ USD_TO_CNY_EXCHANGE_RATE = 7.1
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
+OCGO_BASE_URL = "https://opencode.ai/zen/go/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -38,6 +39,10 @@ UPSTREAMS: dict[str, Upstream] = {
         id="ark-zdht", provider="openai-chat",
         base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY,
         proxy="", max_tokens=32000),
+    "ocgo-dsv4f": Upstream(
+        id="ocgo-dsv4f", provider="openai-chat",
+        base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY,
+        proxy="", max_tokens=64000),
 }
 
 # 会话亲和（PROP-020）
@@ -147,6 +152,9 @@ MODEL_CONFIGS = {
     "ark/zdht": {"model_name": "deepseek-v4-flash-ga-260731",
                  "upstreams": ["ark-zdht"],
                  "max_tokens": 32000},
+    "ocgo/flash": {"model_name": "deepseek-v4-flash",
+                   "upstreams": ["ocgo-dsv4f"],
+                   "max_tokens": 64000, "pricing": _pricing_dsv4f},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat", "reasoning": {"enabled": True}, "tools_mode": "gemini"},

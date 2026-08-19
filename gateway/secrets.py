@@ -11,6 +11,7 @@ def _pass(path: str) -> str:
 
 OPENROUTER_API_KEY = _pass("openrouter")
 OPENROUTER_BASE_URL = _pass("openrouter/base-url")
+OCGO_API_KEY = _pass("opencode/go/api-key")
 ARK_API_KEY = _pass("ark/api-key")
 ARK_CODING_API_KEY = _pass("ark/coding-plan-api-key")
 ARK_AGENT_API_KEY = _pass("ark/agent-plan-api-key")
