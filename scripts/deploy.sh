@@ -81,13 +81,14 @@ check_chat() {
 }
 
 check_chat "or" "jyj.cx/flash:or"
-check_chat "luna" "rawchat/luna:none"
+check_chat "ds" "ds/flash:none"
 
 echo ""
 echo "✅ 验收全部通过 — active ($ACTIVE_NAME) 不受影响"
 
 if [ "$NO_SWITCH" = "1" ]; then
-    echo "（--no-switch）不切换流量，standby $STANDBY_NAME 已就绪"
+    ln -sf "$ACTIVE_SOCK" /run/llm-gateway.sock
+    echo "（--no-switch）不切换流量，standby $STANDBY_NAME 已就绪；浮动入口保持指向 $ACTIVE_NAME"
     exit 0
 fi
 if ! confirm "是否切换流量到 $STANDBY_NAME？"; then echo "放弃切换"; exit 0; fi
