@@ -16,6 +16,7 @@ dependencies = [
     "cryptography>=41.0",
     "urllib3>=2.0",
     "requests>=2.31",
+    "tiktoken>=0.7",
 ]
 
 [build-system]
