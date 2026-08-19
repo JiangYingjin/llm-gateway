@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
+from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_CODING_PLAN_PRO_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
 from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -41,6 +41,13 @@ UPSTREAMS: dict[str, Upstream] = {
         base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.75,  # ¥4.60/亿（Medium 折扣），工作时段划算
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    ),
+    "ark-coding-plan-pro": Upstream(
+        id="ark-coding-plan-pro", provider="openai-chat-completions",
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_PLAN_PRO_API_KEY,
+        proxy="", max_tokens=384000,
+        family="dsv4f", cost_level=0.75,  # 第二个 Coding Plan（Pro，飞书账号），配额容量翻倍
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
     "ark-agent-plan": Upstream(
@@ -166,7 +173,7 @@ MODEL_CONFIGS = {
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-agent-plan", "opencode-go", "openrouter", "deepseek"],
+              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-coding-plan-pro", "ark-agent-plan", "opencode-go", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
                   "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
@@ -174,6 +181,9 @@ MODEL_CONFIGS = {
     "ark/coding-plan": {"model_name": "deepseek-v4-flash-ga-260731",
                         "upstreams": ["ark-coding-plan"],
                         "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ark/coding-plan-pro": {"model_name": "deepseek-v4-flash-ga-260731",
+                            "upstreams": ["ark-coding-plan-pro"],
+                            "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731",
                        "upstreams": ["ark-agent-plan"],
                        "max_tokens": 384000, "pricing": _pricing_dsv4f},
