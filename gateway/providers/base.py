@@ -79,7 +79,12 @@ def iter_sse_json(resp: requests.Response, *, cancel_check: Callable[[], bool] |
             if on_chunk:
                 on_chunk(chunk)
             yield chunk
-    except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+    except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError,
+            requests.exceptions.ReadTimeout, requests.exceptions.StreamConsumedError) as e:
+        raise StreamInterrupted(str(e)) from e
+    except (AttributeError, ValueError, OSError) as e:
+        # requests 底层流解析崩溃（如 self.fp 为 None 的 AttributeError、
+        # JSON 解析失败、socket 已关闭等）→ 统一视为流被中断
         raise StreamInterrupted(str(e)) from e
 
 

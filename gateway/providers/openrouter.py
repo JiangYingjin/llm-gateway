@@ -4,7 +4,7 @@ from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFER
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .openrouter_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
-from .base import error_yield, stream_log, iter_sse_json, StreamInterrupted, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
+from .base import error_yield, stream_log, iter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,9 @@ class OpenRouterProvider:
                         choices = chunk.get("choices") or []
                         if choices:
                             parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage, emit)
-                except StreamInterrupted as e:
+                except Exception as e:
                     if not context["cancel"].is_set():
-                        logger.warning("OpenRouter 流式响应被远程中断: %s", e)
+                        logger.warning("OpenRouter 流式响应异常: %s", e)
                         usage = usage_from_chunk(last_chunk, config)
                         try:
                             emit("流式响应被远程中断，请重试。", "content", usage)
@@ -134,8 +134,8 @@ class OpenRouterProvider:
                         parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
                                            lambda v, t, u: collected.append((v, t, u)))
                         yield from collected
-            except StreamInterrupted as e:
-                logger.warning("OpenRouter 流式响应被远程中断: %s", e)
+            except Exception as e:
+                logger.warning("OpenRouter 流式响应异常: %s", e)
                 usage = usage_from_chunk(last_chunk, config)
                 yield "流式响应被远程中断，请重试。", "content", usage
                 _write_log(str(e))
