@@ -2,6 +2,7 @@ import os
 import time
 import urllib3
 from .secrets import ARK_API_KEY, ARK_CODING_API_KEY, ARK_AGENT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY
+from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -20,6 +21,32 @@ ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
+
+# 上游注册表（PROP-010）：一个模型名可引用一个或多个上游（候选列表）。
+# 特定名字模型（ark/coding-plan、ark/agent-plan）固定单上游；
+# 统一名字模型（ark/flash）引用候选列表，由路由按亲和/健康选择（PROP-020/030）。
+UPSTREAMS: dict[str, Upstream] = {
+    "ark-coding-plan": Upstream(
+        id="ark-coding-plan", provider="openrouter",
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
+        proxy="", max_tokens=32000),
+    "ark-agent-plan": Upstream(
+        id="ark-agent-plan", provider="openai-responses",
+        base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
+        proxy="", max_tokens=32000),
+}
+
+# 会话亲和（PROP-020）
+AFFINITY_TTL = 3600              # 亲和有效期（秒）
+AFFINITY_ENABLED = True
+AFFINITY_CACHE_PREFIX = "aff"
+
+# 上游健康/冷却（PROP-030）
+UP_HEALTH_ENABLED = True
+UP_HEALTH_CACHE_PREFIX = "up"
+UP_HEALTH_TTL = 3600             # 健康状态 key TTL（秒）
+UP_INITIAL_WINDOW = 30           # 首轮冷却窗口（秒）
+UP_MAX_WINDOW = 900              # 冷却窗口上限（15min）
 
 
 def _pricing_flash(in_toks, out_toks, cr=0):
@@ -120,12 +147,15 @@ MODEL_CONFIGS = {
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "seed-lite": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "thinking": {"type": "disabled"}, "pricing": _pricing_seed_lite},
     "seed-think": {"model_name": "doubao-seed-2-0-lite-260215", "provider": "ark", "max_output_tokens": 32000, "pricing": _pricing_seed_lite},
-    "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openrouter",
-                  "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY,
-                  "proxy": "", "max_tokens": 32000},
-    "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openai-responses",
-                       "base_url": ARK_AGENT_BASE_URL, "api_key": ARK_AGENT_API_KEY,
-                       "proxy": "", "max_tokens": 32000},
+    "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
+                  "upstreams": ["ark-coding-plan", "ark-agent-plan"],
+                  "max_tokens": 32000},
+    "ark/coding-plan": {"model_name": "deepseek-v4-flash-ga-260731",
+                        "upstreams": ["ark-coding-plan"],
+                        "max_tokens": 32000},
+    "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731",
+                       "upstreams": ["ark-agent-plan"],
+                       "max_tokens": 32000},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": False}},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openrouter", "reasoning": {"enabled": True}},
@@ -204,3 +234,9 @@ MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用
 """
 MEM0_MAX_RETRIES = 3
 MEM0_RETRY_BACKOFF_BASE = 1.0
+
+# 启动校验（PROP-010）：MODEL_CONFIGS 引用的上游 id 必须已注册
+for _mk, _cfg in MODEL_CONFIGS.items():
+    for _uid in _cfg.get("upstreams", []):
+        if _uid not in UPSTREAMS:
+            raise ValueError(f"MODEL_CONFIGS[{_mk}] 引用了未注册的上游: {_uid}")

@@ -4,7 +4,7 @@ from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFER
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .openrouter_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
-from .base import error_yield, stream_log, iter_sse_json, StreamInterrupted, CHUNK_GENERATION_ID
+from .base import error_yield, stream_log, iter_sse_json, StreamInterrupted, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ class OpenRouterProvider:
 
         if resp.status_code != 200:
             err = error_yield("OpenRouter", resp, config, model_name, upstream_url, payload)
-            yield err, "content", {}
+            yield err, CHUNK_UPSTREAM_ERROR, {}
             return
 
         tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}

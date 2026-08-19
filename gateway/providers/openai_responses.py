@@ -334,7 +334,7 @@ class OpenAIResponsesProvider:
                         stream_log("openai-responses", config, model_name, upstream_url, payload,
                                    status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
                                    error_message=err)
-                        yield err, CHUNK_CONTENT, {}
+                        yield err, CHUNK_UPSTREAM_ERROR, {}
                         return
 
                     sentinel = object()

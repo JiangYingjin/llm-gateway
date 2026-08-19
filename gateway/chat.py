@@ -3,7 +3,7 @@ from typing import List, Dict, Iterator, Tuple, Any, NamedTuple
 from starlette.responses import Response
 from PIL import Image
 
-from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG
+from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG, UPSTREAMS
 from .settings import ARK_CODING_BASE_URL, ARK_CODING_API_KEY
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
@@ -15,6 +15,9 @@ from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
 )
+from .affinity import get as affinity_get, set as affinity_set, weak_affinity_key
+from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
+from .upstream_health import mark_success as up_mark_success, cooldown_until as up_cooldown_until
 from .secrets import USERNAME, JYJ_API_KEY
 
 _PROVIDER_CLASSES = {"openrouter": OpenRouterProvider, "gemini": GeminiProvider, "ark": ArkProvider,
@@ -199,6 +202,7 @@ class ChatCompletions:
         def gen(ds):
             nonlocal last_usage, ttft_s, _gid
             cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
+            _uid = config.get("_upstream_id") or ""
             try:
                 for ch in provider.generate(config):
                     if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
@@ -208,6 +212,7 @@ class ChatCompletions:
                         if t == CHUNK_UPSTREAM_ERROR:
                             upstream_error = str(v)
                             cc.append(upstream_error)
+                            if _uid: up_mark_failure(_uid, upstream_error)
                             if ds:
                                 yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
                             break
@@ -225,6 +230,7 @@ class ChatCompletions:
                         if ds and t not in (CHUNK_TOOL_CALL_DELTA, CHUNK_TOOL_CALLS): yield ch
             except Exception as e:
                 ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
+                if _uid: up_mark_failure(_uid, str(e))
                 write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
                                      response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
                                      status="error", provider=provider_name or None, preset=preset or None,
@@ -240,6 +246,7 @@ class ChatCompletions:
                 if ds:
                     return
                 raise RuntimeError(upstream_error)
+            if _uid: up_mark_success(_uid)
             if ds:
                 comp = (u or {}).get("completion_tokens", 0) or 0
                 gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
@@ -279,6 +286,56 @@ class ChatCompletions:
         if pn == "gemini": return cls(msgs, self.tools, self.prompt)
         return cls(msgs, self.tools, self.tool_choice)
 
+    def _affinity_key(self) -> str | None:
+        """会话亲和键（PROP-020）：session_id > user_id > mem0_user_id > 弱哈希。"""
+        if self.jchat_session_id:
+            return f"session:{self.jchat_session_id}"
+        if self.log_user_id:
+            return f"user:{self.log_user_id}"
+        if self.mem0_user_id:
+            return f"user:{self.mem0_user_id}"
+        return weak_affinity_key(self.messages)
+
+    def _resolve_and_merge(self, cfg: dict) -> tuple:
+        """按 PROP-010/020/030 选择活跃上游并合入 config。返回 (cfg, provider_name)。
+
+        - 候选列表优先取亲和命中的健康上游；
+        - 否则取第一个健康候选（并写入亲和）；
+        - 全部冷却时取最近到期的（尽力而为）。
+        """
+        upstreams = cfg.get("upstreams")
+        if not upstreams:
+            return cfg, cfg.get("provider", "openrouter")
+        model = cfg.get("model_name") or ""
+        ak = self._affinity_key()
+        chosen = None
+        if ak:
+            pinned = affinity_get(model, ak)
+            if pinned in upstreams and up_is_healthy(pinned):
+                chosen = pinned
+        if chosen is None:
+            for uid in upstreams:
+                if up_is_healthy(uid):
+                    chosen = uid
+                    break
+        if chosen is None:
+            chosen = min(upstreams, key=up_cooldown_until)
+        up = UPSTREAMS[chosen]
+        cfg = dict(cfg)
+        cfg["_upstream_id"] = up.id
+        cfg["model_name"] = cfg.get("model_name") or up.id
+        cfg["base_url"] = up.base_url
+        cfg["api_key"] = up.api_key
+        if up.proxy is not None:
+            cfg["proxy"] = up.proxy
+        if up.extra_body:
+            cfg["extra_body"] = up.extra_body
+        if up.max_tokens and not cfg.get("max_tokens"):
+            cfg["max_tokens"] = up.max_tokens
+        if ak:
+            affinity_set(model, ak, chosen)
+        return cfg, up.provider
+
     def _route_request(self, msgs, web_search, params) -> tuple:
         req = self._req_model
         if "/" not in req: return self._route_simple(req, msgs, web_search, params)
@@ -299,19 +356,19 @@ class ChatCompletions:
             ck = key if key in MODEL_CONFIGS else None
         if ck:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            pn = cfg.get("provider", "openai-responses")
+            cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk}; cfg.update(params)
         return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
 
     def _route_ark(self, mk, msgs, params) -> tuple:
-        """ark/ 前缀 = 火山方舟 Coding Plan（OpenAI 兼容 chat/completions，如 ark/flash）。"""
+        """ark/ 前缀 = 火山方舟订阅上游：ark/flash 统一路由，ark/coding-plan / ark/agent-plan 指定上游。"""
         key = f"ark/{mk}"
         a = resolve_alias(key)
         ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
         if ck:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            pn = cfg.get("provider", "openrouter")
+            cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
         cfg.update(params)
@@ -322,7 +379,7 @@ class ChatCompletions:
         ck = a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
         if ck:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            pn = cfg.get("provider", "openai-responses")
+            cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk}; cfg.update(params)
         return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
@@ -332,7 +389,8 @@ class ChatCompletions:
         ck = a if a in MODEL_CONFIGS else (raw if raw in MODEL_CONFIGS else None)
         if ck:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            pn = cfg.get("provider", "openrouter"); preset = ck
+            cfg, pn = self._resolve_and_merge(cfg)
+            preset = ck
             return self._create_provider(pn, msgs, cfg), cfg, pn, preset
         if "gemini" in raw.lower():
             cfg = {"model_name": raw}; cfg.update(params)
@@ -344,7 +402,7 @@ class ChatCompletions:
         mk = resolve_alias(mk) or mk
         if mk not in MODEL_CONFIGS: mk = "flash"
         cfg = MODEL_CONFIGS[mk].copy(); cfg.update(params)
-        pn = cfg.get("provider", "")
+        cfg, pn = self._resolve_and_merge(cfg)
         if ws and pn != "ark": return GeminiProvider(msgs, self.tools, self.prompt), cfg, pn, mk
         if ws and pn == "ark": cfg["use_web_search"] = True
         return self._create_provider(pn, msgs, cfg), cfg, pn, mk
