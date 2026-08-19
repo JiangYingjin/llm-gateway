@@ -443,7 +443,7 @@ class ChatCompletions:
             return self._route_rawchat(s, msgs, params)
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
         if f.lower() == "ark": return self._route_ark(s, msgs, params)
-        if f.lower() == "ocgo": return self._route_ocgo(s, msgs, params)
+        if f.lower() == "oc": return self._route_oc(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
 
@@ -473,9 +473,9 @@ class ChatCompletions:
         cfg.update(params)
         return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
-    def _route_ocgo(self, mk, msgs, params) -> tuple:
-        """ocgo/ 前缀 = OpenCode Go 订阅上游（如 ocgo/flash → deepseek-v4-flash 走订阅额度）。"""
-        key = f"ocgo/{mk}"
+    def _route_oc(self, mk, msgs, params) -> tuple:
+        """oc/ 前缀 = OpenCode Go 订阅上游（如 oc/flash → deepseek-v4-flash 走订阅额度）。"""
+        key = f"oc/{mk}"
         a = resolve_alias(key)
         ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
         if ck:
