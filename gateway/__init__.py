@@ -11,24 +11,15 @@ CHAT_MODELS = [
 
 
 def _model_entry(mid: str) -> dict:
-    return {"id": mid, "object": "model", "created": 1740000000, "owned_by": "jyj.cx"}
+    return {"id": mid, "object": "model", "created": 1740000000}
 
 
 async def list_models(request):
     seen = set()
     models = []
-    for slug in CHAT_MODELS:
-        for mid in (f"jyj.cx/{slug}", slug):
-            if mid not in seen:
-                models.append(_model_entry(mid)); seen.add(mid)
-    for alias in MODEL_ALIASES:
-        for mid in (f"jyj.cx/{alias}", alias):
-            if mid not in seen:
-                models.append(_model_entry(mid)); seen.add(mid)
-    for key in MODEL_CONFIGS:
-        for mid in (f"jyj.cx/{key}", key):
-            if mid not in seen:
-                models.append(_model_entry(mid)); seen.add(mid)
+    for mid in [*CHAT_MODELS, *MODEL_ALIASES, *MODEL_CONFIGS]:
+        if mid not in seen:
+            models.append(_model_entry(mid)); seen.add(mid)
     return JSONResponse({"object": "list", "data": models})
 
 
