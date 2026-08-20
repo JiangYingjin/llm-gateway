@@ -47,7 +47,7 @@ UPSTREAMS: dict[str, Upstream] = {
         id="ark-coding-plan-pro", provider="openai-chat-completions",
         base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_PLAN_PRO_API_KEY,
         proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # 第二个 Coding Plan（Pro，飞书账号），配额容量翻倍
+        family="dsv4f", cost_level=0.75,  # Coding Plan Pro（feishu，200元档→50元优惠），与 doubao AgentPlan 同档、配额更大
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
     "ark-agent-plan": Upstream(
