@@ -18,7 +18,7 @@ from typing import Optional
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
     ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OPENCODE_BASE_URL,
-    CLASH_PROXY_URL,
+    CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
     ZDHT_API_KEY, ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,
@@ -49,6 +49,9 @@ CHANNELS: dict[str, Channel] = {
     ),
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
+    ),
+    "gemini": Channel(
+        base_url="", api_key=GEMINI_API_KEY,
     ),
     "opencode": Channel(
         base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="",

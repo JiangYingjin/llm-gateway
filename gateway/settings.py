@@ -207,10 +207,10 @@ def resolve_leaf_model(initial_model: str, upstream_id: str = "") -> str:
 
 
 MODEL_CONFIGS = {
-    "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "provider": "gemini", "pricing": _pricing_flash},
-    "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash},
-    "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
-    "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
+    "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "provider": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
+    "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
+    "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro, "channel": "gemini"},
+    "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
     "dsv4f": {"model_name": "deepseek-v4-flash",
               "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode-go", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
@@ -230,25 +230,25 @@ MODEL_CONFIGS = {
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "or/dsv4f": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
-    "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
-    "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
-    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
-    "lite-preview": {"model_name": "gemini-3.5-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview},
-    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini"},
-    "auto": {"model_name": "openrouter/auto", "provider": "openai-chat-completions", "reasoning": {"enabled": True}},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
+    "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
+    "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
+    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
+    "lite-preview": {"model_name": "gemini-3.5-flash-lite", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini"},
+    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "provider": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter"},
+    "auto": {"model_name": "openrouter/auto", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter"},
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+    "dsv4f:none": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "ds/flash": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ds/flash:none": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ds/flash:max": {"model_name": "deepseek-v4-flash", "provider": "openai-responses", "base_url": "https://api.deepseek.com", "api_key": DEEPSEEK_API_KEY, "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openai-chat-completions", "reasoning": {"enabled": False}},
-    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openai-chat-completions", "reasoning": {"enabled": False}},
-    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openai-chat-completions", "reasoning": {"enabled": False}},
-    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openai-chat-completions", "reasoning": {"enabled": False}},
-    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}},
+    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
+    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
+    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
+    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
+    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
 }
 
 # GPT-5.6 系列（rawchat / OpenAI Responses API），按 reasoning effort 分档。
@@ -257,12 +257,14 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"luna:{_effort}"] = {
         "model_name": "gpt-5.6-luna",
         "provider": "openai-responses",
+        "channel": "rawchat",
         "reasoning": {"effort": _effort},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["luna"] = {
     "model_name": "gpt-5.6-luna",
     "provider": "openai-responses",
+    "channel": "rawchat",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
@@ -270,12 +272,14 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"terra:{_effort}"] = {
         "model_name": "gpt-5.6-terra",
         "provider": "openai-responses",
+        "channel": "rawchat",
         "reasoning": {"effort": _effort},
         "pricing": _pricing_terra,
     }
 MODEL_CONFIGS["terra"] = {
     "model_name": "gpt-5.6-terra",
     "provider": "openai-responses",
+    "channel": "rawchat",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_terra,
 }
@@ -283,12 +287,14 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"sol:{_effort}"] = {
         "model_name": "gpt-5.6-sol",
         "provider": "openai-responses",
+        "channel": "rawchat",
         "reasoning": {"effort": _effort},
         "pricing": _pricing_sol,
     }
 MODEL_CONFIGS["sol"] = {
     "model_name": "gpt-5.6-sol",
     "provider": "openai-responses",
+    "channel": "rawchat",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_sol,
 }
