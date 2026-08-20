@@ -28,6 +28,20 @@ VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "gl
 # cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
 #   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > openrouter ¥14.45（储值已付）> 官方 ¥14.45
 #   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
+
+# 「一切皆模型」（docs/llm-gateway/philosophy-everything-is-a-model.md）的日志落地映射：
+# 路由机制内部仍以通道 id（UPSTREAMS key）做选择/健康/成本——状态物理上属于通道；
+# 对外日志则用「叶子模型名」（MODEL_CONFIGS 里的内联模型 key）表达，例：通道 opencode-go → 叶子 oc/dsv4f。
+# 本映射供 resolve_leaf_model 使用：把实际路由到的通道 id 翻译成叶子模型名，写入 llm_usage_logs.leaf_model。
+UPSTREAM_TO_LEAF: dict[str, str] = {
+    "opencode-go": "oc/dsv4f",
+    "openrouter": "or/dsv4f",
+    "deepseek": "ds/flash",
+    "ark-jiangyj": "ark-jiangyj/dsv4f",
+    "ark-feishu": "ark-feishu/dsv4f",
+    "ark-doubao": "ark-doubao/dsv4f",
+    "ark-zdht": "ark-zdht/dsv4f",
+}
 UPSTREAMS: dict[str, Upstream] = {
     "ark-zdht": Upstream(
         id="ark-zdht", provider="openai-chat-completions",
@@ -170,6 +184,26 @@ def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
         key = MODEL_ALIASES[key]
         depth += 1
     return key
+
+
+def resolve_leaf_model(initial_model: str, upstream_id: str = "") -> str:
+    """把「初始模型名 + 实际路由通道 id」解析成叶子模型名（一切皆模型日志字段）。
+
+    优先级：
+    1. 初始名经别名解析后在 MODEL_CONFIGS 且为内联（无 upstreams）→ 它本身就是叶子，返回它。
+    2. 否则若给了通道 id（upstream_id），用 UPSTREAM_TO_LEAF 映射到叶子模型名。
+    3. 兜底返回解析后的初始名（尽力而为）。
+    路由模型（如 dsv4f）走 2：初始名不是叶子，靠 upstream_id 映射到真实叶子。
+    """
+    resolved = resolve_alias(initial_model or "")
+    cfg = MODEL_CONFIGS.get(resolved)
+    if cfg and "upstreams" not in cfg:
+        return resolved
+    if upstream_id:
+        leaf = UPSTREAM_TO_LEAF.get(upstream_id)
+        if leaf:
+            return leaf
+    return resolved or initial_model
 
 
 MODEL_CONFIGS = {
