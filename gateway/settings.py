@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY
 from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -18,7 +18,7 @@ USD_TO_CNY_EXCHANGE_RATE = 6.7363
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
-OCGO_BASE_URL = "https://opencode.ai/zen/go/v1"
+OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -72,7 +72,7 @@ UPSTREAMS: dict[str, Upstream] = {
     ),
     "opencode-go": Upstream(
         id="opencode-go", provider="openai-chat-completions",
-        base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY,
+        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
         time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
@@ -226,8 +226,7 @@ MODEL_CONFIGS = {
     "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openai-chat-completions",
                         "base_url": ARK_CODING_BASE_URL, "api_key": ZDHT_API_KEY, "proxy": "",
                         "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "oc/dsv4f": {"model_name": "deepseek-v4-flash", "provider": "openai-chat-completions",
-                   "base_url": OCGO_BASE_URL, "api_key": OCGO_API_KEY, "proxy": "",
+    "oc/dsv4f": {"model_name": "deepseek-v4-flash", "protocol": "openai-chat", "channel": "opencode",
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "or/dsv4f": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},

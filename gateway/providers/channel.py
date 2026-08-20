@@ -17,12 +17,12 @@ from typing import Optional
 
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OCGO_BASE_URL,
+    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OPENCODE_BASE_URL,
     CLASH_PROXY_URL,
 )
 from ..secrets import (
     ZDHT_API_KEY, ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,
-    DEEPSEEK_API_KEY, OCGO_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
+    DEEPSEEK_API_KEY, OPENCODE_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
 )
 
 
@@ -50,8 +50,8 @@ CHANNELS: dict[str, Channel] = {
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
     ),
-    "oc": Channel(
-        base_url=OCGO_BASE_URL, api_key=OCGO_API_KEY, proxy="",
+    "opencode": Channel(
+        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="",
     ),
     "ark-jiangyj": Channel(base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy=""),
     "ark-feishu": Channel(base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY, proxy=""),

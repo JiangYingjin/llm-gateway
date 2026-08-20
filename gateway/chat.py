@@ -4,7 +4,7 @@ from starlette.responses import Response
 from PIL import Image
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG, UPSTREAMS
-from .settings import ARK_CODING_BASE_URL, ARK_JIANGYJ_API_KEY, OCGO_BASE_URL
+from .settings import ARK_CODING_BASE_URL, ARK_JIANGYJ_API_KEY, OPENCODE_BASE_URL
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
@@ -20,7 +20,7 @@ from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mar
 from .upstream_health import mark_success as up_mark_success
 from .routing import choose, score
 from .failover import notify_failover, notify_all_down
-from .secrets import USERNAME, JYJ_API_KEY, OCGO_API_KEY
+from .secrets import USERNAME, JYJ_API_KEY, OPENCODE_API_KEY
 
 
 class FailoverError(RuntimeError):
@@ -501,7 +501,7 @@ class ChatCompletions:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
             cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk, "base_url": OCGO_BASE_URL, "api_key": OCGO_API_KEY, "proxy": ""}
+        cfg = {"model_name": mk, "base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""}
         cfg.update(params)
         return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
