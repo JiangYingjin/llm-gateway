@@ -279,6 +279,10 @@ def build_responses_input(messages: list) -> list:
     - 孤立的 tool 结果（call_id 无配对 function_call）→ 降级为文本消息，
       避免 rawchat/OpenAI 在 HTTP 模式下报
       "function_call_output requires item_reference ids matching each call_id"。
+    - assistant 的 reasoning_content（DeepSeek thinking 模式）→ reasoning item：
+      DeepSeek Responses API 在 thinking 模式下，工具调用循环（input 以
+      function_call_output 结尾、无后续 user 分隔）要求 assistant 的思考文本必须回传，
+      否则 400 "The reasoning_text in the thinking mode must be passed back to the API."
     """
     known_call_ids = set()
     for msg in messages:
@@ -304,6 +308,15 @@ def build_responses_input(messages: list) -> list:
             continue
         parts = []
         if role == "assistant":
+            # DeepSeek Responses thinking 模式：思考文本须以 reasoning item 回传
+            # （content 必须是 reasoning_text part 数组，字符串格式会反序列化失败），
+            # 放在该 assistant 的 message/function_call items 之前以便上游合并。
+            rc = msg.get("reasoning_content")
+            if not isinstance(rc, str):
+                rc = msg.get("reasoning") if isinstance(msg.get("reasoning"), str) else None
+            if rc and rc.strip():
+                items.append({"type": "reasoning",
+                              "content": [{"type": "reasoning_text", "text": rc}]})
             if isinstance(content, str):
                 if content.strip():
                     parts.append({"type": "output_text", "text": content})
