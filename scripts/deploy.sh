@@ -74,7 +74,7 @@ echo "=== 1. Python 预校验 ==="
 echo "  → py_compile（语法）"
 .venv/bin/python -m py_compile gateway/*.py gateway/providers/*.py gateway/logging/*.py gateway/storage/*.py && echo "    ✅ 语法 OK" || { echo "    ❌ 语法错误"; exit 1; }
 echo "  → import 全量加载"
-.venv/bin/python -c "import gateway.app; from gateway.chat import ChatCompletions; from gateway.settings import UPSTREAMS, MODEL_CONFIGS; print('    ✅ import OK, upstreams:', list(UPSTREAMS.keys()))" || { echo "    ❌ import 失败"; exit 1; }
+.venv/bin/python -c "import gateway.app; from gateway.chat import ChatCompletions; from gateway.providers.channel import CHANNELS; from gateway.settings import MODEL_CONFIGS; print('    ✅ import OK, channels:', list(CHANNELS.keys()))" || { echo "    ❌ import 失败"; exit 1; }
 
 # --- 2. 启动 standby（真实实例，kill_timeout 解决竞态）---
 echo "=== 2. 启动 $STANDBY_NAME ==="

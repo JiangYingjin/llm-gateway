@@ -3,7 +3,8 @@ from typing import List, Dict, Iterator, Tuple, Any, NamedTuple
 from starlette.responses import Response
 from PIL import Image
 
-from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG, UPSTREAMS
+from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
+from .providers.channel import CHANNELS
 from .settings import ARK_CODING_BASE_URL, ARK_JIANGYJ_API_KEY, OPENCODE_BASE_URL
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
@@ -392,25 +393,25 @@ class ChatCompletions:
         model = cfg.get("model_name") or ""
         ak = self._affinity_key()
         chosen, reason = choose(upstreams, model, ak)
-        up = UPSTREAMS[chosen]
+        ch = CHANNELS[chosen]
         cfg = dict(cfg)
-        cfg["_upstream_id"] = up.id
-        cfg["_provider_label"] = up.id
+        cfg["_upstream_id"] = chosen
+        cfg["_provider_label"] = chosen
         cfg["routing_reason"] = reason
-        cfg["model_name"] = cfg.get("model_name") or up.id
-        cfg["base_url"] = up.base_url
-        cfg["api_key"] = up.api_key
-        if up.proxy is not None:
-            cfg["proxy"] = up.proxy
-        if up.extra_body:
-            cfg["extra_body"] = up.extra_body
-        if up.max_tokens and not cfg.get("max_tokens"):
-            cfg["max_tokens"] = up.max_tokens
-        if up.reasoning and not cfg.get("reasoning"):
-            cfg["reasoning"] = up.reasoning
+        cfg["model_name"] = cfg.get("model_name") or chosen
+        cfg["base_url"] = ch.base_url
+        cfg["api_key"] = ch.api_key
+        if ch.proxy is not None:
+            cfg["proxy"] = ch.proxy
+        if ch.extra:
+            cfg["extra_body"] = ch.extra
+        if ch.max_tokens and not cfg.get("max_tokens"):
+            cfg["max_tokens"] = ch.max_tokens
+        if ch.reasoning and not cfg.get("reasoning"):
+            cfg["reasoning"] = ch.reasoning
         if ak:
             affinity_set(model, ak, chosen)
-        return cfg, up.provider
+        return cfg, ch.provider
 
     def _next_failover(self, base_cfg: dict, tried: set) -> tuple | None:
         """failover：按 PROP-060 得分序，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。
@@ -422,29 +423,29 @@ class ChatCompletions:
         ordered = sorted(((score(uid), uid) for uid in upstreams if uid not in tried),
                          key=lambda x: -x[0])
         for _, uid in ordered:
-            if uid not in UPSTREAMS:
+            if uid not in CHANNELS:
                 continue
             if not up_is_healthy(uid):
                 continue
-            up = UPSTREAMS[uid]
+            ch = CHANNELS[uid]
             cfg = dict(base_cfg)
-            cfg["_upstream_id"] = up.id
-            cfg["model_name"] = base_cfg.get("model_name") or up.id
-            cfg["base_url"] = up.base_url
-            cfg["api_key"] = up.api_key
-            if up.proxy is not None:
-                cfg["proxy"] = up.proxy
-            if up.extra_body:
-                cfg["extra_body"] = up.extra_body
-            if up.max_tokens and not cfg.get("max_tokens"):
-                cfg["max_tokens"] = up.max_tokens
-            if up.reasoning and not cfg.get("reasoning"):
-                cfg["reasoning"] = up.reasoning
-            # 打破旧亲和，指向新上游
+            cfg["_upstream_id"] = uid
+            cfg["model_name"] = base_cfg.get("model_name") or uid
+            cfg["base_url"] = ch.base_url
+            cfg["api_key"] = ch.api_key
+            if ch.proxy is not None:
+                cfg["proxy"] = ch.proxy
+            if ch.extra:
+                cfg["extra_body"] = ch.extra
+            if ch.max_tokens and not cfg.get("max_tokens"):
+                cfg["max_tokens"] = ch.max_tokens
+            if ch.reasoning and not cfg.get("reasoning"):
+                cfg["reasoning"] = ch.reasoning
+            # 打破旧亲和，指向新通道
             ak = self._affinity_key()
             if ak:
                 affinity_set(base_cfg.get("model_name") or "", ak, uid)
-            return cfg, up.provider
+            return cfg, ch.provider
         return None
 
     def _route_request(self, msgs, web_search, params) -> tuple:

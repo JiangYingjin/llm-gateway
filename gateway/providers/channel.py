@@ -30,37 +30,67 @@ from ..secrets import (
 class Channel:
     base_url: str
     api_key: str
+    provider: str = "openai-chat-completions"   # 协议：openai-chat-completions / openai-responses
     proxy: Optional[str] = None        # ""=直连；None=默认走 CLASH_PROXY_URL
     headers: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
     is_openrouter: bool = False
+    # 路由决策元数据（PROP-060 策略路由，原 Upstream 承载）
+    cost_level: float = 0.5             # 成本优先级（0~1，越高越优先）
+    time_windows: dict = field(default_factory=dict)   # 时段偏好 {"HH:MM-HH:MM": factor, "_default": f}
+    quota_threshold: float = 0.0        # 配额余量阈值：低于该比例降权（0=不启用）
+    reasoning: Optional[dict] = None    # 通道默认思考行为（模型未显式配置时继承）
+    max_tokens: Optional[int] = None
 
 
 # 命名通道注册表（PROP-070）：多叶子共享同通道状态/配置时引用。
-# 多数场景（1:1）直接用内联 dict，不必进注册表，避免空抽象。
+# 同时承载路由决策元数据（PROP-060，原 UPSTREAMS 职责）——通道是物理属性，成本/时段/配额属通道。
 CHANNELS: dict[str, Channel] = {
     "openrouter": Channel(
         base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
         headers={"HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE},
-        is_openrouter=True,
+        is_openrouter=True, max_tokens=384000,
+        cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),
     "deepseek": Channel(
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
-        proxy="",  # 国内官方可直连（实测），不走 CLASH 绕远
+        provider="openai-responses", proxy="", max_tokens=384000,
+        cost_level=0.40,  # ¥14.45 原价实时扣费，最终兜底
     ),
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
+        provider="openai-responses",
     ),
     "gemini": Channel(
-        base_url="", api_key=GEMINI_API_KEY,
+        base_url="", api_key=GEMINI_API_KEY, provider="gemini",
     ),
     "opencode": Channel(
-        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="",
+        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
+        cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
+        time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
+        quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
+        reasoning={"enabled": True},  # opencode 的 deepseek-v4-flash 自带思考，路由到它的模型默认继承
     ),
-    "ark-jiangyj": Channel(base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy=""),
-    "ark-feishu": Channel(base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY, proxy=""),
-    "ark-doubao": Channel(base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY, proxy=""),
-    "ark-zdht": Channel(base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy=""),
+    "ark-jiangyj": Channel(
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy="", max_tokens=384000,
+        cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档），工作时段划算
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    ),
+    "ark-feishu": Channel(
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY, proxy="", max_tokens=384000,
+        cost_level=0.75,  # Coding Plan Pro（feishu，200元档→50元优惠），与 doubao AgentPlan 同档、配额更大
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    ),
+    "ark-doubao": Channel(
+        base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY, provider="openai-responses",
+        proxy="", max_tokens=384000,
+        cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
+        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    ),
+    "ark-zdht": Channel(
+        base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
+        cost_level=1.0,  # 公司付费=免费，全天最高
+    ),
 }
 
 

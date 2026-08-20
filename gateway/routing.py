@@ -1,11 +1,12 @@
-"""策略路由（PROP-060）：动态得分选择上游。
+"""策略路由（PROP-060）：动态得分选择通道。
 
 score(uid) = cost_factor × time_factor × quota_factor × health
 - health：PROP-030（冷却=0 直接排除）
-- 会话亲和（PROP-020）优先：健康且可用的亲和上游直接复用（避免缓存 miss）
+- 会话亲和（PROP-020）优先：健康且可用的亲和通道直接复用（避免缓存 miss）
 - 全部不可用时尽力而为（选最近到期）
 
-得分因子全部来自 Upstream 配置（settings.py），改配置不改代码。
+得分因子全部来自 Channel 配置（CHANNELS 注册表，PROP-070），改配置不改代码。
+候选列表（如 dsv4f 的 upstreams）即 CHANNELS 的 key。
 """
 
 from __future__ import annotations
@@ -14,16 +15,16 @@ import logging
 import time
 from typing import Optional
 
-from .settings import UPSTREAMS
+from .providers.channel import CHANNELS
 from .upstream_health import is_healthy as up_is_healthy, cooldown_until as up_cooldown_until
 from . import affinity as aff
 
 logger = logging.getLogger(__name__)
 
 
-def _time_factor(up) -> float:
+def _time_factor(ch) -> float:
     """按当前时刻（服务器本地时区）返回时段偏好因子。"""
-    windows = getattr(up, "time_windows", None)
+    windows = getattr(ch, "time_windows", None)
     if not windows:
         return 1.0
     hm = time.strftime("%H:%M")
@@ -40,15 +41,15 @@ def _time_factor(up) -> float:
 
 
 def _quota_factor(uid: str) -> float:
-    """配额余量因子（PROP-060）：读 Redis up:<uid>:quota 的剩余比例，低于阈值降权。"""
-    up = UPSTREAMS.get(uid)
-    threshold = getattr(up, "quota_threshold", 0.0)
+    """配额余量因子（PROP-060）：读 Redis channel:<uid>:quota 的剩余比例，低于阈值降权。"""
+    ch = CHANNELS.get(uid)
+    threshold = getattr(ch, "quota_threshold", 0.0) if ch else 0.0
     if not threshold:
         return 1.0
     try:
         from .redis import rd
-        used = float(rd.hget(f"up:{uid}:quota", "used") or 0)
-        total = float(rd.hget(f"up:{uid}:quota", "total") or 0)
+        used = float(rd.hget(f"channel:{uid}:quota", "used") or 0)
+        total = float(rd.hget(f"channel:{uid}:quota", "total") or 0)
         if total <= 0:
             return 1.0
         remain = 1 - used / total
@@ -62,15 +63,15 @@ def _quota_factor(uid: str) -> float:
 
 
 def score(uid: str) -> float:
-    """上游当前得分。健康是硬门槛（冷却=0），其余因子相乘。"""
-    up = UPSTREAMS.get(uid)
-    if up is None:
+    """通道当前得分。健康是硬门槛（冷却=0），其余因子相乘。"""
+    ch = CHANNELS.get(uid)
+    if ch is None:
         return 0.0
     if not up_is_healthy(uid):
         return 0.0
-    # getattr 兜底：兼容测试用 SimpleNamespace 或旧 Upstream（无策略字段）
-    cost = getattr(up, "cost_level", 0.5)
-    return cost * _time_factor(up) * _quota_factor(uid)
+    # getattr 兜底：兼容测试用 SimpleNamespace 或旧对象（无策略字段）
+    cost = getattr(ch, "cost_level", 0.5)
+    return cost * _time_factor(ch) * _quota_factor(uid)
 
 
 def choose(upstreams: list[str], affinity_model: str, affinity_key: Optional[str]) -> tuple[str, str]:
@@ -95,3 +96,14 @@ def choose(upstreams: list[str], affinity_model: str, affinity_key: Optional[str
     if upstreams:
         return min(upstreams, key=up_cooldown_until), "all-cooled-fallback"
     raise ValueError("no upstreams")
+
+
+# 启动校验（PROP-010/070）：MODEL_CONFIGS 引用的路由候选必须是已注册的 CHANNELS 通道
+from .settings import MODEL_CONFIGS  # noqa: E402  (延迟 import 避免与 providers.channel 的循环)
+
+for _mk, _cfg in MODEL_CONFIGS.items():
+    for _uid in _cfg.get("upstreams", []):
+        if _uid not in CHANNELS:
+            raise ValueError(
+                f"MODEL_CONFIGS[{_mk}] 引用了未注册的通道候选: {_uid}（应在 CHANNELS 注册表定义）"
+            )

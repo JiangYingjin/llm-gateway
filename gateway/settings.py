@@ -2,7 +2,6 @@ import os
 import time
 import urllib3
 from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY
-from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -30,10 +29,12 @@ VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "gl
 #   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
 
 # 「一切皆模型」（docs/llm-gateway/philosophy-everything-is-a-model.md）的日志落地映射：
-# 路由机制内部仍以通道 id（UPSTREAMS key）做选择/健康/成本——状态物理上属于通道；
-# 对外日志则用「叶子模型名」（MODEL_CONFIGS 里的内联模型 key）表达，例：通道 opencode-go → 叶子 oc/dsv4f。
-# 本映射供 resolve_leaf_model 使用：把实际路由到的通道 id 翻译成叶子模型名，写入 llm_usage_logs.leaf_model。
+# 路由机制内部仍以通道名（CHANNELS key）做选择/健康/成本——状态物理上属于通道；
+# 对外日志则用「叶子模型名」（MODEL_CONFIGS 里的内联模型 key）表达，例：通道 opencode → 叶子 oc/dsv4f。
+# 本映射供 resolve_leaf_model 使用：把实际路由到的通道名翻译成叶子模型名，写入 llm_usage_logs.leaf_model。
+# opencode-go 为旧通道名（PROP-070 改名 opencode），保留映射兼容历史日志。
 UPSTREAM_TO_LEAF: dict[str, str] = {
+    "opencode": "oc/dsv4f",
     "opencode-go": "oc/dsv4f",
     "openrouter": "or/dsv4f",
     "deepseek": "ds/flash",
@@ -41,56 +42,6 @@ UPSTREAM_TO_LEAF: dict[str, str] = {
     "ark-feishu": "ark-feishu/dsv4f",
     "ark-doubao": "ark-doubao/dsv4f",
     "ark-zdht": "ark-zdht/dsv4f",
-}
-UPSTREAMS: dict[str, Upstream] = {
-    "ark-zdht": Upstream(
-        id="ark-zdht", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY,
-        proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=1.0,  # 公司付费=免费，全天最高
-    ),
-    "ark-jiangyj": Upstream(
-        id="ark-jiangyj", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY,
-        proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档），工作时段划算
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
-    "ark-feishu": Upstream(
-        id="ark-feishu", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY,
-        proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # Coding Plan Pro（feishu，200元档→50元优惠），与 doubao AgentPlan 同档、配额更大
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
-    "ark-doubao": Upstream(
-        id="ark-doubao", provider="openai-responses",
-        base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY,
-        proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
-    "opencode-go": Upstream(
-        id="opencode-go", provider="openai-chat-completions",
-        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY,
-        proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
-        time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
-        quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
-        reasoning={"enabled": True},  # opencode-go 的 deepseek-v4-flash 自带思考，路由到它的模型默认继承
-    ),
-    "openrouter": Upstream(
-        id="openrouter", provider="openai-chat-completions",
-        base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
-        max_tokens=384000,
-        family="dsv4f", cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
-    ),
-    "deepseek": Upstream(
-        id="deepseek", provider="openai-responses",
-        base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
-        max_tokens=384000,
-        family="dsv4f", cost_level=0.40,  # ¥14.45 原价实时扣费，最终兜底
-    ),
 }
 
 # 会话亲和（PROP-020）
@@ -204,7 +155,7 @@ MODEL_CONFIGS = {
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode-go", "openrouter", "deepseek"],
+              "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openai-chat-completions",
                            "channel": "ark-jiangyj",
@@ -306,11 +257,9 @@ MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用
 MEM0_MAX_RETRIES = 3
 MEM0_RETRY_BACKOFF_BASE = 1.0
 
-# 启动校验（PROP-010）：MODEL_CONFIGS 引用的上游 id 必须已注册
-for _mk, _cfg in MODEL_CONFIGS.items():
-    for _uid in _cfg.get("upstreams", []):
-        if _uid not in UPSTREAMS:
-            raise ValueError(f"MODEL_CONFIGS[{_mk}] 引用了未注册的上游: {_uid}")
+# 启动校验（PROP-010/070）：MODEL_CONFIGS 引用的路由候选（upstreams）必须是已注册的 CHANNELS 通道。
+# 该校验需访问 CHANNELS（providers.channel），settings 反向 import 会循环，故放在 routing.py 模块级。
+# （叶子显式通道校验见下方，settings 自身可做。）
 
 # 启动校验（PROP-070）：叶子（无 upstreams）必须显式通道——channel 引用、内联 base_url/api_key，二选一，
 # 否则靠协议默认兜底。显式化原则：不依赖兜底（新增模型若漏写会在此启动即报错，而非默默打错目标）。

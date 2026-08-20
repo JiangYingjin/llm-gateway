@@ -1,10 +1,13 @@
-"""上游健康状态与冷却管理（PROP-030）。
+"""通道健康状态与冷却管理（PROP-030，PROP-070 后 key 用 channel:<name>）。
 
-Redis 持久化（key: up:<uid>:health），跨蓝绿双实例共享：
+Redis 持久化（key: channel:<name>:health），跨蓝绿双实例共享：
 - 429 限速 / 5xx / 超时 → mark_failure：记冷却窗口（指数退避），
   优先采用上游 Retry-After 作为刷新时间（cooldown_until）。
-- 冷却期内 is_healthy 为 False，路由不选该上游。
+- 冷却期内 is_healthy 为 False，路由不选该通道。
 - 冷却到期后自动恢复可再试；成功后 mark_success 重置状态。
+
+兼容：旧 key up:<uid>:health 在迁移期仍可读（is_healthy/cooldown_until 回退），
+写入一律用新 key channel:<name>:health。
 """
 
 from __future__ import annotations
@@ -25,24 +28,37 @@ from .settings import (
 
 logger = logging.getLogger(__name__)
 
-_PREFIX = UP_HEALTH_CACHE_PREFIX + ":"
+_PREFIX = "channel:"  # PROP-070：健康状态 key 从 up:<uid> 迁移到 channel:<name>
+_LEGACY_PREFIX = UP_HEALTH_CACHE_PREFIX + ":"  # 旧 up:<uid> 前缀，迁移期回退读
 
 
 def _key(uid: str) -> str:
     return f"{_PREFIX}{uid}:health"
 
 
+def _legacy_key(uid: str) -> str:
+    return f"{_LEGACY_PREFIX}{uid}:health"
+
+
 def _now() -> float:
     return time.time()
 
 
+def _read_hash(uid: str) -> dict:
+    """读健康哈希：优先新 key，回退旧 key（迁移兼容）。"""
+    h = rd.hgetall(_key(uid))
+    if h:
+        return h
+    return rd.hgetall(_legacy_key(uid)) or {}
+
+
 def is_healthy(uid: str, now: float | None = None) -> bool:
-    """上游当前是否健康（无冷却 / 冷却已到期）。"""
+    """通道当前是否健康（无冷却 / 冷却已到期）。"""
     if not UP_HEALTH_ENABLED:
         return True
     try:
         t = now if now is not None else _now()
-        h = rd.hgetall(_key(uid))
+        h = _read_hash(uid)
         if not h:
             return True
         cu = float(h.get("cooldown_until") or 0)
@@ -53,10 +69,9 @@ def is_healthy(uid: str, now: float | None = None) -> bool:
 
 def get_health(uid: str) -> dict:
     try:
-        h = rd.hgetall(_key(uid)) or {}
+        h = _read_hash(uid)
         if not h:
-            h["status"] = "healthy"  # 未观测 = 健康
-            h["fail_count"] = "0"
+            h = {"status": "healthy", "fail_count": "0"}
         return h
     except Exception:
         return {"status": "healthy", "fail_count": "0"}
@@ -93,12 +108,12 @@ def _parse_reset_at(reason: str) -> float | None:
 
 def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
                  now: float | None = None) -> dict:
-    """记录一次上游失败：进入冷却。retry_after 优先；否则若错误含配额重置时刻则精确等待到重置点。"""
+    """记录一次通道失败：进入冷却。retry_after 优先；否则若错误含配额重置时刻则精确等待到重置点。"""
     if not UP_HEALTH_ENABLED:
         return {}
     try:
         t = now if now is not None else _now()
-        h = rd.hgetall(_key(uid)) or {}
+        h = _read_hash(uid)
         fail_count = int(h.get("fail_count") or 0) + 1
         window = _next_window(h, t)
         reset_at = _parse_reset_at(reason) if retry_after is None else None
@@ -122,11 +137,20 @@ def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
         }
         rd.hset(_key(uid), mapping=data)
         rd.expire(_key(uid), max(UP_HEALTH_TTL, int(window) + 60))
-        logger.warning("上游 %s 进入冷却 %.0fs（第 %s 次失败）: %s", uid, window, fail_count, reason[:200])
+        _clean_legacy(uid)
+        logger.warning("通道 %s 进入冷却 %.0fs（第 %s 次失败）: %s", uid, window, fail_count, reason[:200])
         return data
     except Exception as e:
         logger.warning("upstream_health.mark_failure 失败: %s", e)
         return {}
+
+
+def _clean_legacy(uid: str) -> None:
+    """迁移期：写入新 key 后清除旧 up:<uid> key，避免残留误导。"""
+    try:
+        rd.delete(_legacy_key(uid))
+    except Exception:
+        pass
 
 
 def mark_success(uid: str) -> None:
@@ -151,9 +175,9 @@ def mark_success(uid: str) -> None:
 
 
 def cooldown_until(uid: str) -> float:
-    """上游冷却到期时间戳（未冷却/无记录返回 0）。"""
+    """通道冷却到期时间戳（未冷却/无记录返回 0）。"""
     try:
-        return float(rd.hget(_key(uid), "cooldown_until") or 0)
+        return float(_read_hash(uid).get("cooldown_until") or 0)
     except Exception:
         return 0.0
 
@@ -166,5 +190,6 @@ def record_refresh(uid: str, refresh_at: float) -> None:
             "status": "cooling",
             "last_seen": str(int(_now())),
         })
+        _clean_legacy(uid)
     except Exception as e:
         logger.warning("upstream_health.record_refresh 失败: %s", e)

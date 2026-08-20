@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, "/opt/llm-gateway")
 
-from gateway.settings import UPSTREAMS, MODEL_CONFIGS
+from gateway.settings import MODEL_CONFIGS
 from gateway import upstream_health as uh
 from gateway import affinity as aff
 
@@ -57,7 +57,7 @@ class TestRouting(unittest.TestCase):
     def test_oc_preferred_offpeak_over_personal_ark(self):
         """闲时 oc（¥2.90）> 个人 ark（¥4.60）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            self.assertGreater(self.routing.score("opencode-go"),
+            self.assertGreater(self.routing.score("opencode"),
                                self.routing.score("ark-jiangyj"))
 
     # --- 健康 ---
@@ -67,7 +67,7 @@ class TestRouting(unittest.TestCase):
         uh.mark_failure("ark-zdht", "429")
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             uid, reason = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", None)
-        self.assertEqual(uid, "opencode-go")
+        self.assertEqual(uid, "opencode")
         self.assertEqual(reason, "score=0.850")
 
     def test_all_cooled_falls_back(self):
@@ -83,11 +83,11 @@ class TestRouting(unittest.TestCase):
     def test_quota_exhausted_excludes(self):
         """配额耗尽（quota used=total）→ 得分为 0 被排除。"""
         from gateway.redis import rd
-        rd.hset("up:opencode-go:quota", mapping={"used": "100", "total": "100"})
+        rd.hset("channel:opencode:quota", mapping={"used": "100", "total": "100"})
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             uid, _ = self.routing.choose(DSV4F_UPSTREAMS, "dsv4f", None)
-        self.assertNotEqual(uid, "opencode-go")
-        rd.delete("up:opencode-go:quota")
+        self.assertNotEqual(uid, "opencode")
+        rd.delete("channel:opencode:quota")
 
     # --- 亲和优先 ---
 
