@@ -46,6 +46,7 @@ CHANNELS: dict[str, Channel] = {
     ),
     "deepseek": Channel(
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
+        proxy="",  # 国内官方可直连（实测），不走 CLASH 绕远
     ),
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
