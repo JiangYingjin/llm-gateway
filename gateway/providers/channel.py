@@ -30,11 +30,10 @@ from ..secrets import (
 class Channel:
     base_url: str
     api_key: str
-    provider: str = "openai-chat-completions"   # 协议：openai-chat-completions / openai-responses
+    provider: str = "openai-chat-completions"   # 协议：openai-chat-completions / openai-responses / gemini
     proxy: Optional[str] = None        # ""=直连；None=默认走 CLASH_PROXY_URL
     headers: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
-    is_openrouter: bool = False
     # 路由决策元数据（PROP-060 策略路由，原 Upstream 承载）
     cost_level: float = 0.5             # 成本优先级（0~1，越高越优先）
     time_windows: dict = field(default_factory=dict)   # 时段偏好 {"HH:MM-HH:MM": factor, "_default": f}
@@ -49,7 +48,7 @@ CHANNELS: dict[str, Channel] = {
     "openrouter": Channel(
         base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
         headers={"HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE},
-        is_openrouter=True, max_tokens=384000,
+        max_tokens=384000,
         cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),
     "deepseek": Channel(
@@ -104,8 +103,6 @@ def _chan_to_cfg(ch: Channel) -> dict:
         out["proxy"] = ch.proxy
     if ch.headers:
         out["_channel_headers"] = ch.headers
-    if ch.is_openrouter:
-        out["_channel_is_openrouter"] = True
     if ch.extra:
         out.setdefault("extra_body", {}).update(ch.extra)
     return out

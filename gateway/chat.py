@@ -162,7 +162,7 @@ class ChatCompletions:
         return params
 
     def _after_generation(self, request_id, log_model, usage, elapsed, ttft, tps,
-                          mem0_user_id, last_user_content, full_assistant, log_type="", upstream_id="", leaf_model=""):
+                          mem0_user_id, last_user_content, full_assistant, log_type="", leaf_model=""):
         if usage and usage.get("prompt_tokens") is not None:
             cb = usage.get("cost_breakdown") or {}
             comp = usage.get("completion_tokens", 0) or 0
@@ -174,7 +174,7 @@ class ChatCompletions:
                                 ttft=ttft, elapsed_time=elapsed, tps=tps, cost_usd=cb.get("total_usd", 0),
                                 cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
                                 request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt,
-                                upstream_id=upstream_id, leaf_model=leaf_model)
+                                leaf_model=leaf_model)
             except Exception as e: logger.warning("usage_log.write failed: %s", e)
         if mem0_user_id and last_user_content and full_assistant:
             try:
@@ -188,7 +188,7 @@ class ChatCompletions:
                           full_reasoning="", *, provider_name="", preset="", generation_id=None, upstream_id=""):
         leaf_model = resolve_leaf_model(log_model, upstream_id)
         self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
-                               last_user_content, full_assistant, upstream_id=upstream_id, leaf_model=leaf_model)
+                               last_user_content, full_assistant, leaf_model=leaf_model)
         im = _extract_images_metadata(collected_images)
         write_chat_log_mongo(request_id=request_id, model=log_model, request_body=self.data,
                              response_content=full_assistant, response_reasoning=full_reasoning,
