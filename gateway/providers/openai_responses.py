@@ -217,7 +217,8 @@ class OpenAIResponsesProtocol:
             "stream": True,
             "max_output_tokens": config.get("max_tokens") or 8192,
         }
-        if reasoning and thinking:
+        if reasoning and reasoning.get("effort"):
+            # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
             payload["reasoning"] = {"effort": reasoning["effort"]}
         temp = config.get("temperature")
         if temp:
