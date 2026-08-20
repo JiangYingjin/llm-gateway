@@ -19,6 +19,7 @@ class Upstream:
     proxy: str = ""               # ""=直连；None 默认走 CLASH_PROXY_URL
     extra_body: Optional[dict] = None
     max_tokens: Optional[int] = None
+    reasoning: Optional[dict] = None  # 上游默认思考行为（如 {"enabled": True}）；模型名显式配置优先，未配时采用
     # PROP-060 策略路由字段（可选，默认同优先级/全天/无配额限制）
     family: Optional[str] = None             # 等价组 id（如 "dsv4f"），同 family 可互为 failover
     cost_level: float = 0.5                  # 成本因子 0~1（越大越优先），基于真实每亿成本归一化

@@ -64,6 +64,7 @@ UPSTREAMS: dict[str, Upstream] = {
         family="dsv4f", cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
         time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
         quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
+        reasoning={"enabled": True},  # opencode-go 的 deepseek-v4-flash 自带思考，路由到它的模型默认继承
     ),
     "openrouter": Upstream(
         id="openrouter", provider="openai-chat-completions",

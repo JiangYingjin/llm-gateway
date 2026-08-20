@@ -400,6 +400,8 @@ class ChatCompletions:
             cfg["extra_body"] = up.extra_body
         if up.max_tokens and not cfg.get("max_tokens"):
             cfg["max_tokens"] = up.max_tokens
+        if up.reasoning and not cfg.get("reasoning"):
+            cfg["reasoning"] = up.reasoning
         if ak:
             affinity_set(model, ak, chosen)
         return cfg, up.provider
@@ -430,6 +432,8 @@ class ChatCompletions:
                 cfg["extra_body"] = up.extra_body
             if up.max_tokens and not cfg.get("max_tokens"):
                 cfg["max_tokens"] = up.max_tokens
+            if up.reasoning and not cfg.get("reasoning"):
+                cfg["reasoning"] = up.reasoning
             # 打破旧亲和，指向新上游
             ak = self._affinity_key()
             if ak:
