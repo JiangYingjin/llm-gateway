@@ -320,3 +320,16 @@ for _mk, _cfg in MODEL_CONFIGS.items():
     for _uid in _cfg.get("upstreams", []):
         if _uid not in UPSTREAMS:
             raise ValueError(f"MODEL_CONFIGS[{_mk}] 引用了未注册的上游: {_uid}")
+
+# 启动校验（PROP-070）：叶子（无 upstreams）必须显式通道——channel 引用、内联 base_url/api_key，二选一，
+# 否则靠协议默认兜底。显式化原则：不依赖兜底（新增模型若漏写会在此启动即报错，而非默默打错目标）。
+for _mk, _cfg in MODEL_CONFIGS.items():
+    if "upstreams" in _cfg:
+        continue  # 路由模型走候选列表，不需要通道
+    _has_channel = "channel" in _cfg
+    _has_inline = "base_url" in _cfg and "api_key" in _cfg
+    if not (_has_channel or _has_inline):
+        raise ValueError(
+            f"MODEL_CONFIGS[{_mk}] 叶子模型未显式通道（缺 channel 或 base_url/api_key），"
+            f"请补 channel 引用或内联通道，勿依赖协议默认：{_cfg}"
+        )
