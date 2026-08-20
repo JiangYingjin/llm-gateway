@@ -34,6 +34,7 @@ from .base import (
     CHUNK_UPSTREAM_ERROR,
     stream_log,
 )
+from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,10 @@ def _materialize_images(messages: list) -> list:
     return out
 
 
-class OpenAIResponsesProvider:
+class OpenAIResponsesProtocol:
+    """OpenAI Responses 协议（PROP-070）：构造 responses payload + httpx SSE 解析 + CHUNK。
+    通道由 channel 层解析并入 config；协议不内置默认通道（保留 RAWCHAT 默认作安全网）。
+    """
 
     def __init__(self, messages: list, tools: list, tool_choice: str):
         self.messages = messages
@@ -197,6 +201,7 @@ class OpenAIResponsesProvider:
         self.tool_choice = tool_choice
 
     def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+        config = resolve_channel(config)
         base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
         api_key = config.get("api_key") or RAWCHAT_API_KEY
         model_name = config.get("model_name")
@@ -396,3 +401,7 @@ class OpenAIResponsesProvider:
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
             yield f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR, usage
             _write_log(str(e))
+
+
+# 兼容别名（PROP-070）
+OpenAIResponsesProvider = OpenAIResponsesProtocol

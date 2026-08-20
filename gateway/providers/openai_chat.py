@@ -5,6 +5,7 @@ from ..messages import build_openai_compatible_messages, strip_openai_tools_for_
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from .base import error_yield, stream_log, iter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
+from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +15,12 @@ def _label(config: dict) -> str:
     return config.get("_provider_label") or "openai-chat-completions"
 
 
-class OpenAIChatCompletionsProvider:
+class OpenAIChatProtocol:
+    """OpenAI Chat Completions 协议（PROP-070）：构造 payload + 解析 SSE + 产出 CHUNK。
+
+    通道（base_url/api_key/proxy）由 channel 层（channel.py resolve_channel）解析后
+    注入 config；协议本身不内置默认通道（保留 or OPENROUTER_BASE_URL 作为安全网兜底）。
+    """
 
     def __init__(self, messages: list, tools: list, tool_choice: str, attribution_headers: dict | None = None):
         self.messages = messages
@@ -23,9 +29,13 @@ class OpenAIChatCompletionsProvider:
         self._attribution_headers = attribution_headers or {}
 
     def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+        config = resolve_channel(config)   # PROP-070: 解析显式 channel（dict/注册表）并入
         base_url = (config.get("base_url") or OPENROUTER_BASE_URL).rstrip("/")
         api_key = config.get("api_key") or OPENROUTER_API_KEY
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        _ch_headers = config.get("_channel_headers")
+        if _ch_headers:
+            headers.update(_ch_headers)
         if base_url == OPENROUTER_BASE_URL:
             headers["HTTP-Referer"] = OPENROUTER_REFERER
             headers["X-OpenRouter-Title"] = OPENROUTER_TITLE
@@ -158,3 +168,7 @@ class OpenAIChatCompletionsProvider:
                     yield _generation_id, CHUNK_GENERATION_ID, usage
                 yield "", "content", usage
                 _write_log()
+
+
+# 兼容别名（PROP-070）：旧类名保留，避免破坏既有引用
+OpenAIChatCompletionsProvider = OpenAIChatProtocol

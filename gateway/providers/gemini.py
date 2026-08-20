@@ -10,6 +10,7 @@ from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG
 from ..messages import build_gemini_contents, convert_openai_tools_to_gemini, store_thought_sig_for_gemini
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .base import emit_error, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
+from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
 _THOUGHT_SIG_PREFIX = "base64:"
@@ -21,7 +22,7 @@ def _sig_to_cv(thought_sig):
     return None
 
 
-class GeminiProvider:
+class GeminiProtocol:
 
     def __init__(self, messages: list, tools: list, prompt: str):
         self.messages = messages
@@ -134,6 +135,7 @@ class GeminiProvider:
                 yield (text, CHUNK_CONTENT, u)
 
     def generate(self, config: dict) -> Iterator[Tuple[dict, str, dict]]:
+        config = resolve_channel(config)
         yield from self._generate_with_retry(config)
 
     def _is_ssl_error(self, msg: str) -> bool:
@@ -159,7 +161,8 @@ class GeminiProvider:
 
         for attempt in range(max_retries + 1):
             try:
-                yield from self._generate_once(config, GEMINI_API_KEY)
+                _key = config.get("api_key") or GEMINI_API_KEY
+                yield from self._generate_once(config, _key)
                 return
             except ClientError as e:
                 msg = str(e)
@@ -195,3 +198,7 @@ class GeminiProvider:
                 self._stream_log(config, model_name, body, status_code=0, raw_events=[], error_message=msg)
                 yield from emit_error(f"服务器内部错误：{str(e)}")
                 return
+
+
+# 兼容别名（PROP-070）
+GeminiProvider = GeminiProtocol

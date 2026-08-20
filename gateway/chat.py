@@ -10,7 +10,7 @@ from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
-from .providers import GeminiProvider, OpenAIChatCompletionsProvider, OpenAIResponsesProvider
+from .providers import GeminiProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
@@ -26,8 +26,12 @@ from .secrets import USERNAME, JYJ_API_KEY, OCGO_API_KEY
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
-_PROVIDER_CLASSES = {"openai-chat-completions": OpenAIChatCompletionsProvider, "gemini": GeminiProvider,
-                     "openai-responses": OpenAIResponsesProvider}
+_PROVIDER_CLASSES = {
+    "openai-chat": OpenAIChatProtocol,          # PROP-070 协议名
+    "openai-chat-completions": OpenAIChatProtocol,   # 旧 provider 名兼容
+    "gemini": GeminiProtocol,
+    "openai-responses": OpenAIResponsesProtocol,
+}
 # 兜底 provider：模型配置既无 upstreams 候选、又未显式写 provider 时使用。
 # openai-chat-completions = 通用 OpenAI chat/completions 实现（默认连 OpenRouter 端点），
 # 覆盖旧 openrouter 兜底的全部行为。
@@ -199,7 +203,7 @@ class ChatCompletions:
         start = time.time(); rid = gen_request_id()
         try: config["_request_id"] = rid
         except Exception: pass
-        if isinstance(provider, GeminiProvider):
+        if isinstance(provider, GeminiProtocol):
             sk = self.jchat_session_id or self.log_user_id
             if not sk and self.messages:
                 first_user = next((m for m in self.messages if m.get("role") == "user"), None)
@@ -382,8 +386,9 @@ class ChatCompletions:
         """
         upstreams = cfg.get("upstreams")
         if not upstreams:
-            # 无候选上游：用模型显式 provider，缺省回落到 DEFAULT_PROVIDER
-            return cfg, cfg.get("provider", DEFAULT_PROVIDER)
+            # 无候选上游：用显式 protocol/provider，缺省回落到 DEFAULT_PROVIDER
+            pn = cfg.get("protocol") or cfg.get("provider") or DEFAULT_PROVIDER
+            return cfg, pn
         model = cfg.get("model_name") or ""
         ak = self._affinity_key()
         chosen, reason = choose(upstreams, model, ak)
@@ -455,7 +460,7 @@ class ChatCompletions:
         if f.lower() == "oc": return self._route_oc(s, msgs, params)
         if f.lower() == "or": return self._route_or(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
-        return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
+        return OpenAIChatProtocol(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
 
     def _route_ds(self, mk, msgs, params) -> tuple:
         """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
@@ -533,7 +538,7 @@ class ChatCompletions:
             return self._create_provider(pn, msgs, cfg), cfg, pn, preset
         if "gemini" in raw.lower():
             cfg = {"model_name": raw}; cfg.update(params)
-            return GeminiProvider(msgs, self.tools, self.prompt), cfg, "gemini", ""
+            return GeminiProtocol(msgs, self.tools, self.prompt), cfg, "gemini", ""
         cfg = {"model_name": raw}; cfg.update(params)
         return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
@@ -542,7 +547,7 @@ class ChatCompletions:
         if mk not in MODEL_CONFIGS: mk = "flash"
         cfg = MODEL_CONFIGS[mk].copy(); cfg.update(params)
         cfg, pn = self._resolve_and_merge(cfg)
-        if ws and pn != "ark": return GeminiProvider(msgs, self.tools, self.prompt), cfg, pn, mk
+        if ws and pn != "ark": return GeminiProtocol(msgs, self.tools, self.prompt), cfg, pn, mk
         if ws and pn == "ark": cfg["use_web_search"] = True
         return self._create_provider(pn, msgs, cfg), cfg, pn, mk
 
