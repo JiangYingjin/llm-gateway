@@ -24,8 +24,7 @@ OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
 
 # 上游注册表（PROP-010）：一个模型名可引用一个或多个上游（候选列表）。
-# 特定名字模型（ark/coding-plan、ark/agent-plan）固定单上游；
-# 统一名字模型（ark/flash）引用候选列表，由路由按亲和/健康选择（PROP-020/030）。
+# 策略路由模型（dsv4f）引用候选列表，由路由按优先级/健康选择（PROP-020/030/060）。
 # cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
 #   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > openrouter ¥14.45（储值已付）> 官方 ¥14.45
 #   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
@@ -181,9 +180,6 @@ MODEL_CONFIGS = {
     "dsv4f": {"model_name": "deepseek-v4-flash",
               "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode-go", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
-                  "upstreams": ["ark-jiangyj", "ark-doubao", "ark-zdht"],
-                  "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "provider": "openai-chat-completions",
                            "base_url": ARK_CODING_BASE_URL, "api_key": ARK_JIANGYJ_API_KEY, "proxy": "",
                            "max_tokens": 384000, "pricing": _pricing_dsv4f},
