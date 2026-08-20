@@ -449,7 +449,8 @@ class ChatCompletions:
         if f.lower() in ("rawchat", "openai-responses"):
             return self._route_rawchat(s, msgs, params)
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
-        if f.lower() == "ark": return self._route_ark(s, msgs, params)
+        if f.lower() == "ark" or f.lower().startswith("ark-"):
+            return self._route_ark(s, msgs, params, prefix=f)
         if f.lower() == "oc": return self._route_oc(s, msgs, params)
         if f.lower() == "or": return self._route_or(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
@@ -468,9 +469,13 @@ class ChatCompletions:
         cfg = {"model_name": mk}; cfg.update(params)
         return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
 
-    def _route_ark(self, mk, msgs, params) -> tuple:
-        """ark/ 前缀 = 火山方舟订阅上游：ark/flash 统一路由，ark/coding-plan / ark/agent-plan 指定上游。"""
-        key = f"ark/{mk}"
+    def _route_ark(self, mk, msgs, params, prefix="ark") -> tuple:
+        """ark 系路由：ark/xxx（旧名）与 ark-<账号>/dsv4f（新名，如 ark-jiangyj/dsv4f）。
+
+        形如 ark-jiangyj/dsv4f 时 key=f"{prefix}/{mk}"，直接命中 MODEL_CONFIGS 新条目
+        （内联模型，无 upstreams）；ark/jiangyj 等旧名经 MODEL_ALIASES 解析到新名。
+        """
+        key = f"{prefix}/{mk}"
         a = resolve_alias(key)
         ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
         if ck:
