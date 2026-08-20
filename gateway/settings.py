@@ -194,6 +194,7 @@ MODEL_CONFIGS = {
                    "upstreams": ["opencode-go"],
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "or/dsv4f": {"model_name": "deepseek/deepseek-v4-flash-0731", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},

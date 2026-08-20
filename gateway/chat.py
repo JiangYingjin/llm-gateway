@@ -447,6 +447,7 @@ class ChatCompletions:
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
         if f.lower() == "ark": return self._route_ark(s, msgs, params)
         if f.lower() == "oc": return self._route_oc(s, msgs, params)
+        if f.lower() == "or": return self._route_or(s, msgs, params)
         cfg = {"model_name": req}; cfg.update(params)
         return OpenAIChatCompletionsProvider(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
 
@@ -486,6 +487,19 @@ class ChatCompletions:
             cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk, "base_url": OCGO_BASE_URL, "api_key": OCGO_API_KEY, "proxy": ""}
+        cfg.update(params)
+        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
+
+    def _route_or(self, mk, msgs, params) -> tuple:
+        """or/ 前缀 = OpenRouter 通道（如 or/dsv4f → deepseek/deepseek-v4-flash-0731 走储值额度）。"""
+        key = f"or/{mk}"
+        a = resolve_alias(key)
+        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            cfg, pn = self._resolve_and_merge(cfg)
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk}
         cfg.update(params)
         return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 
