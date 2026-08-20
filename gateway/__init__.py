@@ -6,7 +6,7 @@ from .chat import ChatCompletions
 
 CHAT_MODELS = [
     "flash", "flash:or", "think", "think:or", "dsv4-flash", "dsv4-pro",
-    "lite-preview", "lite-preview:or", "lite", "lite:or", "pro", "pro:or",
+    "lite-preview", "lite-preview:or", "lite", "lite:or",
 ]
 
 

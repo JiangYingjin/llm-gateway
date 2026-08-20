@@ -112,13 +112,6 @@ def _pricing_flash(in_toks, out_toks, cr=0):
             "input_usd": 0.5e-6 * i, "completion_usd": 3e-6 * out_toks, "cache_read_usd": 0.05e-6 * cr}
 
 
-def _pricing_pro(in_toks, out_toks, cr=0):
-    i = in_toks - cr
-    p, c, cp = (2e-6, 12e-6, 0.2e-6) if in_toks <= 200e3 else (4e-6, 18e-6, 0.4e-6)
-    return {"total_usd": p * i + c * out_toks + cp * cr,
-            "input_usd": p * i, "completion_usd": c * out_toks, "cache_read_usd": cp * cr}
-
-
 def _pricing_lite(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.1e-6 * i + 0.4e-6 * out_toks + 0.01e-6 * cr,
@@ -209,7 +202,6 @@ def resolve_leaf_model(initial_model: str, upstream_id: str = "") -> str:
 MODEL_CONFIGS = {
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "provider": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "provider": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
-    "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro, "channel": "gemini"},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
     "dsv4f": {"model_name": "deepseek-v4-flash",
               "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode-go", "openrouter", "deepseek"],
@@ -230,7 +222,6 @@ MODEL_CONFIGS = {
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "or/dsv4f": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
