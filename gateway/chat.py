@@ -340,7 +340,11 @@ class ChatCompletions:
                 notify_all_down(log_m or request_model or "", candidates, last_err)
                 raise FailoverError(f"所有候选上游均失败: {last_err}")
             result = GenResult()
-        self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, None, mem0_user_id,
+        _u = result.usage or {}
+        _comp = _u.get("completion_tokens", 0) or 0
+        _gt = result.elapsed - result.ttft
+        _tps = round(_comp / _gt, 3) if _gt >= 0.1 and _comp else None
+        self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, _tps, mem0_user_id,
                                last_user_content, result.content, result.images, result.tool_calls,
                                result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None,
                                upstream_id=result.upstream_id)
