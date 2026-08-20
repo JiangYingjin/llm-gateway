@@ -158,6 +158,7 @@ def _pricing_sol(in_toks, out_toks, cr=0):
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
+    "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
 }
 
 
@@ -191,7 +192,7 @@ MODEL_CONFIGS = {
     "ark/zdht": {"model_name": "deepseek-v4-flash-ga-260731",
                  "upstreams": ["ark-zdht"],
                  "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "oc/flash": {"model_name": "deepseek-v4-flash",
+    "oc/dsv4f": {"model_name": "deepseek-v4-flash",
                    "upstreams": ["opencode-go"],
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
