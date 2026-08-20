@@ -4,7 +4,7 @@ from starlette.responses import Response
 from PIL import Image
 
 from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, CHAT_COMPLETIONS_DEBUG, UPSTREAMS
-from .settings import ARK_CODING_BASE_URL, ARK_CODING_API_KEY, OCGO_BASE_URL
+from .settings import ARK_CODING_BASE_URL, ARK_JIANGYJ_API_KEY, OCGO_BASE_URL
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
@@ -468,7 +468,7 @@ class ChatCompletions:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
             cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_CODING_API_KEY, "proxy": ""}
+        cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_JIANGYJ_API_KEY, "proxy": ""}
         cfg.update(params)
         return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
 

@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_CODING_API_KEY, ARK_CODING_PLAN_PRO_API_KEY, ARK_AGENT_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OCGO_API_KEY
 from .upstream import Upstream
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -36,25 +36,25 @@ UPSTREAMS: dict[str, Upstream] = {
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=1.0,  # 公司付费=免费，全天最高
     ),
-    "ark-coding-plan": Upstream(
-        id="ark-coding-plan", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_API_KEY,
+    "ark-jiangyj": Upstream(
+        id="ark-jiangyj", provider="openai-chat-completions",
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY,
         proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # ¥4.60/亿（Medium 折扣），工作时段划算
+        family="dsv4f", cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档），工作时段划算
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
-    "ark-coding-plan-pro": Upstream(
-        id="ark-coding-plan-pro", provider="openai-chat-completions",
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_CODING_PLAN_PRO_API_KEY,
+    "ark-feishu": Upstream(
+        id="ark-feishu", provider="openai-chat-completions",
+        base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY,
         proxy="", max_tokens=384000,
         family="dsv4f", cost_level=0.75,  # Coding Plan Pro（feishu，200元档→50元优惠），与 doubao AgentPlan 同档、配额更大
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
-    "ark-agent-plan": Upstream(
-        id="ark-agent-plan", provider="openai-responses",
-        base_url=ARK_AGENT_BASE_URL, api_key=ARK_AGENT_API_KEY,
+    "ark-doubao": Upstream(
+        id="ark-doubao", provider="openai-responses",
+        base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY,
         proxy="", max_tokens=384000,
-        family="dsv4f", cost_level=0.75,  # 同上（个人套餐）
+        family="dsv4f", cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
     "opencode-go": Upstream(
@@ -173,20 +173,20 @@ MODEL_CONFIGS = {
     "pro": {"model_name": "gemini-3.1-pro-preview", "provider": "gemini", "reasoning": {"enabled": True}, "pricing": _pricing_pro},
     "lite": {"model_name": "gemini-flash-lite-latest", "provider": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite},
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "upstreams": ["ark-zdht", "ark-coding-plan", "ark-coding-plan-pro", "ark-agent-plan", "opencode-go", "openrouter", "deepseek"],
+              "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode-go", "openrouter", "deepseek"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/flash": {"model_name": "deepseek-v4-flash-ga-260731",
-                  "upstreams": ["ark-coding-plan", "ark-agent-plan", "ark-zdht"],
+                  "upstreams": ["ark-jiangyj", "ark-doubao", "ark-zdht"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark/coding-plan": {"model_name": "deepseek-v4-flash-ga-260731",
-                        "upstreams": ["ark-coding-plan"],
-                        "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark/coding-plan-pro": {"model_name": "deepseek-v4-flash-ga-260731",
-                            "upstreams": ["ark-coding-plan-pro"],
-                            "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark/agent-plan": {"model_name": "deepseek-v4-flash-ga-260731",
-                       "upstreams": ["ark-agent-plan"],
-                       "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ark/jiangyj": {"model_name": "deepseek-v4-flash-ga-260731",
+                    "upstreams": ["ark-jiangyj"],
+                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ark/feishu": {"model_name": "deepseek-v4-flash-ga-260731",
+                   "upstreams": ["ark-feishu"],
+                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ark/doubao": {"model_name": "deepseek-v4-flash-ga-260731",
+                   "upstreams": ["ark-doubao"],
+                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/zdht": {"model_name": "deepseek-v4-flash-ga-260731",
                  "upstreams": ["ark-zdht"],
                  "max_tokens": 384000, "pricing": _pricing_dsv4f},

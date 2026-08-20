@@ -49,16 +49,16 @@ class TestRouting(unittest.TestCase):
     def test_personal_ark_boosted_worktime(self):
         """工作时段个人 ark 得分 > 闲时（时段偏好生效）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
-            work = self.routing.score("ark-coding-plan")
+            work = self.routing.score("ark-jiangyj")
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            off = self.routing.score("ark-coding-plan")
+            off = self.routing.score("ark-jiangyj")
         self.assertGreater(work, off)
 
     def test_oc_preferred_offpeak_over_personal_ark(self):
         """闲时 oc（¥2.90）> 个人 ark（¥4.60）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             self.assertGreater(self.routing.score("opencode-go"),
-                               self.routing.score("ark-coding-plan"))
+                               self.routing.score("ark-jiangyj"))
 
     # --- 健康 ---
 
