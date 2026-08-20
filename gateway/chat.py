@@ -189,8 +189,8 @@ class ChatCompletions:
                              response_content=full_assistant, response_reasoning=full_reasoning,
                              response_usage=normalize_usage(usage), response_tool_calls=tool_calls_list,
                              response_images=im, elapsed=elapsed, ttft=ttft, status="ok",
-                             provider=provider_name or None, preset=preset or None,
-                             user_id=self.log_user_id, generation_id=generation_id)
+                              provider=provider_name or None, preset=preset or None,
+                              user_id=self.log_user_id, generation_id=generation_id, leaf_model=leaf_model)
         if collected_images: save_images(request_id, collected_images)
 
     def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,

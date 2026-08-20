@@ -134,7 +134,7 @@ def _trim_request_body(request_body: dict, response_usage: dict | None) -> dict:
 
 def _write(request_id, model, request_body, response_content, response_reasoning, response_usage,
            response_tool_calls, response_images, elapsed, ttft, status,
-           provider, preset, user_id, error_message, generation_id):
+           provider, preset, user_id, error_message, generation_id, leaf_model=""):
     if not CHAT_COMPLETIONS_LOG_MONGO:
         return
     try:
@@ -142,7 +142,7 @@ def _write(request_id, model, request_body, response_content, response_reasoning
         col = db[MONGO_COL]
         _request_body = _trim_request_body(request_body, response_usage)
         doc = {
-            "request_id": request_id, "model": model,
+            "request_id": request_id, "model": model, "leaf_model": leaf_model or None,
             "request": _safe_serialize(_request_body),
             "response": {
                 "content": response_content,
@@ -169,9 +169,9 @@ def _write(request_id, model, request_body, response_content, response_reasoning
 def write_async(request_id="", model="", request_body=None, response_content="", response_reasoning="",
                 response_usage=None, response_tool_calls=None, response_images=None,
                 elapsed=0.0, ttft=None, status="ok", provider="", preset="",
-                user_id=None, error_message=None, generation_id=None):
+                user_id=None, error_message=None, generation_id=None, leaf_model=""):
     threading.Thread(target=_write, args=(request_id, model, request_body, response_content,
                                            response_reasoning, response_usage, response_tool_calls,
                                            response_images, elapsed, ttft, status,
-                                           provider, preset, user_id, error_message, generation_id),
+                                           provider, preset, user_id, error_message, generation_id, leaf_model),
                      daemon=True).start()
