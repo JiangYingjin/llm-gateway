@@ -192,6 +192,7 @@ MODEL_CONFIGS = {
                  "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "oc/flash": {"model_name": "deepseek-v4-flash",
                    "upstreams": ["opencode-go"],
+                   "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "pro:or": {"model_name": "google/gemini-3.1-pro-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini"},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "provider": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini"},
