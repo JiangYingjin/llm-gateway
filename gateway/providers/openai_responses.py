@@ -203,14 +203,16 @@ class OpenAIResponsesProvider:
         if not model_name:
             raise ValueError("model_name is required in config")
 
+        reasoning = config.get("reasoning")
+        thinking = bool(isinstance(reasoning, dict) and reasoning.get("effort")
+                        and str(reasoning.get("effort")).lower() != "none")
         payload: Dict[str, Any] = {
             "model": model_name,
-            "input": build_responses_input(_materialize_images(self.messages)),
+            "input": build_responses_input(_materialize_images(self.messages), thinking=thinking),
             "stream": True,
             "max_output_tokens": config.get("max_tokens") or 8192,
         }
-        reasoning = config.get("reasoning")
-        if isinstance(reasoning, dict) and reasoning.get("effort"):
+        if reasoning and thinking:
             payload["reasoning"] = {"effort": reasoning["effort"]}
         temp = config.get("temperature")
         if temp:

@@ -270,7 +270,7 @@ def _content_to_str(content) -> str:
     return str(content) if content else ""
 
 
-def build_responses_input(messages: list) -> list:
+def build_responses_input(messages: list, *, thinking: bool = False) -> list:
     """OpenAI Responses API 标准 items 数组格式输入。
 
     - user/system/developer/assistant 消息（文本/图像）→ message item
@@ -283,6 +283,9 @@ def build_responses_input(messages: list) -> list:
       DeepSeek Responses API 在 thinking 模式下，工具调用循环（input 以
       function_call_output 结尾、无后续 user 分隔）要求 assistant 的思考文本必须回传，
       否则 400 "The reasoning_text in the thinking mode must be passed back to the API."
+    - thinking 模式下带 tool_calls 但缺失 reasoning_content 的 assistant（上游某轮
+      未输出思考文本，客户端无从回传）：注入占位 reasoning item（text=" "），
+      规避 DeepSeek 的必回传校验（实测空字符串仍 400，空格/非空文本通过）。
     """
     known_call_ids = set()
     for msg in messages:
@@ -317,6 +320,11 @@ def build_responses_input(messages: list) -> list:
             if rc and rc.strip():
                 items.append({"type": "reasoning",
                               "content": [{"type": "reasoning_text", "text": rc}]})
+            elif thinking and msg.get("tool_calls"):
+                # 工具调用循环中上游某轮未输出思考文本 → 客户端无 reasoning_content 可回传；
+                # 缺失时 DeepSeek 会 400，注入占位 reasoning（空格文本即可通过校验）。
+                items.append({"type": "reasoning",
+                              "content": [{"type": "reasoning_text", "text": " "}]})
             if isinstance(content, str):
                 if content.strip():
                     parts.append({"type": "output_text", "text": content})
