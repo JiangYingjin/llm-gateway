@@ -61,6 +61,10 @@ class ChatResponse:
                         delta = {"choices": [{"delta": {"tool_calls": [value]}}]}
                     elif typ == CHUNK_IMAGES:
                         delta = {"choices": [{"delta": {"images": value}}]}
+                    elif typ == CHUNK_REASONING:
+                        # 兼容不同客户端：OpenAI 官方字段 reasoning_content（KiloCode/AI SDK 只认它），
+                        # 同时保留 reasoning（早期客户端/jchat 用）。双字段同值。
+                        delta = {"choices": [{"delta": {"reasoning_content": value, "reasoning": value}}]}
                     else:
                         delta = {"choices": [{"delta": {typ: value}}]}
                     if usage:
@@ -88,6 +92,7 @@ class ChatResponse:
             msg["images"] = images
         if reasoning:
             msg["reasoning"] = reasoning
+            msg["reasoning_content"] = reasoning  # OpenAI 官方兼容字段（KiloCode/AI SDK 认它）
         finish_reason = "tool_calls" if tool_calls else "stop"
         body = {"id": f"chatcmpl-{request_id}" if request_id else "chatcmpl-unknown", "object": "chat.completion",
                 "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason}],
