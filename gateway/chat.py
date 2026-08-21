@@ -115,6 +115,10 @@ def _sync_gen_to_async(sync_iter, *, maxsize=_STREAM_QUEUE_MAXSIZE):
                     except queue.Full:
                         if stop.is_set():
                             break
+                # 关键：每次放入后必须唤醒 pump。否则 pump 首次 get_nowait 为空时
+                # 已 clear+wait，producer 后续 put 不再唤醒 → pump 永远挂起 → queue
+                # 积满 → producer 阻塞在 put → 整条流死锁（上游首字越快越易触发）。
+                loop.call_soon_threadsafe(wakeup.set)
         except BaseException as e:
             logger.warning("[stream-bridge] producer 异常: %s", e)
             try:
