@@ -1,4 +1,5 @@
 import json
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response, JSONResponse
 
 from .settings import MODEL_ALIASES, MODEL_CONFIGS
@@ -34,7 +35,10 @@ async def chat_completions(request):
         if "授权" in str(e) or "密钥" in str(e):
             return Response(str(e), status_code=401, media_type="text/plain; charset=utf-8")
         raise
-    return cc.process()
+    # 同步阻塞的 LLM 调用（SDK/上游 HTTP，可能数秒至数十秒）移入线程池，
+    # 避免阻塞 event loop：非流式整个生成、流式仅构造 StreamingResponse（body 由
+    # Starlette 在 iterate_in_threadpool 中逐 chunk 迭代，同样走 default executor）。
+    return await run_in_threadpool(cc.process)
 
 
 from .token_counter import count_tokens
