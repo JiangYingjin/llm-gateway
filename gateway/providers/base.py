@@ -59,12 +59,27 @@ def emit_error(msg: str) -> Iterator[Tuple[str, str, dict]]:
     yield (f"\n\n{msg}", "content", {"completion_tokens": 0, "prompt_tokens": 0})
 
 
+def _force_close_resp(resp) -> None:
+    """强制中断 requests 流式响应：仅 resp.close() 不会让阻塞中的 iter_lines 退出，
+    必须同时关闭底层 raw io，使正在进行的 read 立即抛异常。"""
+    try:
+        resp.close()
+    except Exception:
+        pass
+    raw = getattr(resp, "raw", None)
+    if raw is not None:
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+
 def iter_sse_json(resp: requests.Response, *, cancel_check: Callable[[], bool] | None = None,
                   on_chunk: Callable[[dict], None] = None, on_done: Callable[[], None] = None) -> Iterator[dict]:
     try:
         for line_bytes in resp.iter_lines():
             if cancel_check and cancel_check():
-                resp.close()
+                _force_close_resp(resp)
                 return
             data = decode_sse_line(line_bytes)
             if data is None:

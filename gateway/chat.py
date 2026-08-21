@@ -1,4 +1,4 @@
-import base64, io, json, logging, sys, threading, time
+import asyncio, base64, io, json, logging, queue, sys, threading, time
 from typing import List, Dict, Iterator, Tuple, Any, NamedTuple
 from starlette.responses import Response
 from PIL import Image
@@ -63,7 +63,114 @@ class StreamWithClose:
         if resp is not None:
             try: resp.close()
             except Exception: pass
-        if hasattr(self._gen, "close"): self._gen.close()
+            # requests 坑：resp.close() 只释放连接，不会中断正在阻塞的 iter_lines；
+            # 必须同时关 raw（底层 io），iter_lines 才会立即抛异常让 producer 退出。
+            raw = getattr(resp, "raw", None)
+            if raw is not None:
+                try: raw.close()
+                except Exception: pass
+        # 注意：不调用 self._gen.close()——同步生成器若阻塞在 provider 的 SDK 迭代
+        # （如 httpx recv），close() 的 GeneratorExit 无法注入，会阻塞到上游产出下一
+        # chunk 才返回，导致在 pump 的 finally（event loop 上下文）里卡死整个 loop。
+        # 生成器终止交给 producer 线程内的 provider cancel_check（下一 chunk 时
+        # resp.close() 提前关流）与 stop 轮询兜底。
+
+
+_STREAM_QUEUE_MAXSIZE = 64
+_STREAM_DONE = object()
+
+
+class _StreamQueueError:
+    __slots__ = ("exc",)
+    def __init__(self, exc): self.exc = exc
+
+
+def _sync_gen_to_async(sync_iter, *, maxsize=_STREAM_QUEUE_MAXSIZE):
+    """把同步生成器搬到线程池持续产出，经 queue 桥接回 async 侧。
+
+    注意：这是普通函数（非 async def），调用直接返回 async 生成器对象；
+    loop 在 pump 首次迭代（event loop 上下文）时才获取。
+    - producer 线程跑在 loop 的 default executor（与 run_in_threadpool 同池，2 worker × N 线程）。
+    - queue 满时 producer 阻塞（背压），并以 0.1s 轮询 stop 事件，支持客户端断开快速退出。
+    - 客户端断开/正常结束：pump 的 finally set stop + 调 sync_iter.close()
+      （StreamWithClose → cancel event → provider cancel_check 提前关流），再限时 drain，
+      保证 producer 线程不会卡在 queue.put 上泄漏。
+    """
+    q = queue.Queue(maxsize=maxsize)
+    stop = threading.Event()
+
+    def producer(loop, wakeup):
+        try:
+            for chunk in sync_iter:
+                if stop.is_set():
+                    # drain 模式：客户端已断开，继续驱动生成器（丢弃 chunk），
+                    # 让 cancel/resp.close 生效后 provider 自然结束——绝不能直接 break
+                    # 丢弃生成器，否则 provider 内部线程（如 openai_chat 的 queue+thread）
+                    # 会因无人消费而卡死在 put 上（死锁残留线程）。
+                    continue
+                while True:
+                    try:
+                        q.put(chunk, timeout=0.1)
+                        break
+                    except queue.Full:
+                        if stop.is_set():
+                            break
+        except BaseException as e:
+            logger.warning("[stream-bridge] producer 异常: %s", e)
+            try:
+                q.put_nowait(_StreamQueueError(e))
+            except queue.Full:
+                pass
+        finally:
+            try:
+                q.put_nowait(_STREAM_DONE)
+            except queue.Full:
+                pass
+            loop.call_soon_threadsafe(wakeup.set)
+
+    async def pump():
+        loop = asyncio.get_running_loop()
+        wakeup = asyncio.Event()
+        loop.run_in_executor(None, producer, loop, wakeup)
+        try:
+            while True:
+                try:
+                    item = q.get_nowait()
+                except queue.Empty:
+                    wakeup.clear()
+                    if q.empty():
+                        await wakeup.wait()
+                    continue
+                if item is _STREAM_DONE:
+                    return
+                if isinstance(item, _StreamQueueError):
+                    raise item.exc
+                yield item
+        finally:
+            stop.set()
+            close = getattr(sync_iter, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:
+                    pass
+            # 限时 drain：抽空 queue 直到 producer 放 DONE（或超时），
+            # 保证 producer 不会卡在 q.put 上（背压时它轮询 stop 会退出）。
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    item = q.get_nowait()
+                except queue.Empty:
+                    if time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(0.01)
+                    continue
+                if item is _STREAM_DONE:
+                    break
+                if time.monotonic() > deadline:
+                    break
+
+    return pump()
 
 
 def _extract_images_metadata(images: list) -> list:
@@ -310,7 +417,10 @@ class ChatCompletions:
         if stream:
             ctx = {"cancel": threading.Event(), "resp": None}
             config["_stream_cancel_context"] = ctx
-            r = self.response.stream(StreamWithClose(gen(True), ctx))
+            # async 桥接：同步生成器在默认线程池持续产出，event loop 只 await queue，
+            # 客户端断开时经 StreamWithClose.close → cancel event → provider 提前关流，线程快速回收。
+            sync_iter = StreamWithClose(gen(True), ctx)
+            r = self.response.stream_async(_sync_gen_to_async(sync_iter))
             r.headers["X-Request-Id"] = rid
             return r
         # 非流式：若配置了候选上游列表，失败时自动 failover 到下一个健康候选
