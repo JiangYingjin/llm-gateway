@@ -1,13 +1,17 @@
-import json, logging, queue, requests, threading
-from typing import Any, Dict, Iterator, Tuple
+import asyncio, json, logging
+from typing import Any, AsyncIterator, Dict, Tuple
+import httpx
 from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, CLASH_PROXY_URL
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
-from .base import error_yield, stream_log, iter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
+from .base import stream_log, aiter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
+
+_UPSTREAM_CONNECT_RETRIES = 2
+_UPSTREAM_RETRY_BACKOFF = 0.5
 
 
 def _label(config: dict) -> str:
@@ -20,6 +24,9 @@ class OpenAIChatProtocol:
 
     通道（base_url/api_key/proxy）由 channel 层（channel.py resolve_channel）解析后
     注入 config；协议本身不内置默认通道（保留 or OPENROUTER_BASE_URL 作为安全网兜底）。
+
+    原生异步：httpx.AsyncClient 流式，async 生成器直接 yield；客户端断开 / TTFT
+    超时经 task 取消 → AsyncClient aclose 干净关流，无需 queue + thread 桥接。
     """
 
     def __init__(self, messages: list, tools: list, tool_choice: str, attribution_headers: dict | None = None):
@@ -28,7 +35,7 @@ class OpenAIChatProtocol:
         self.tool_choice = tool_choice
         self._attribution_headers = attribution_headers or {}
 
-    def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+    async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
         config = resolve_channel(config)   # PROP-070: 解析显式 channel（dict/注册表）并入
         base_url = (config.get("base_url") or OPENROUTER_BASE_URL).rstrip("/")
         api_key = config.get("api_key") or OPENROUTER_API_KEY
@@ -67,84 +74,54 @@ class OpenAIChatProtocol:
         upstream_url = f"{base_url}/chat/completions"
         _proxy = config.get("proxy")
         if _proxy == "":
-            proxies = {}
+            proxy = None
         elif _proxy:
-            proxies = {"http": _proxy, "https": _proxy}
+            proxy = _proxy
         else:
-            proxies = {"http": CLASH_PROXY_URL, "https": CLASH_PROXY_URL}
-        resp = requests.post(upstream_url, headers=headers, json=payload, stream=True, timeout=(10, 900), proxies=proxies)
+            proxy = CLASH_PROXY_URL
 
-        if resp.status_code != 200:
-            err = error_yield(_label(config), resp, config, model_name, upstream_url, payload)
-            yield err, CHUNK_UPSTREAM_ERROR, {}
-            return
-
-        tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
-        last_chunk: dict | None = None
-        raw_events: list[Any] = []
-        _generation_id = ""
-
-        def _write_log(err_msg: str = "") -> None:
-            stream_log(_label(config), config, model_name, upstream_url, payload,
-                       status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
-
-        context = config.get("_stream_cancel_context")
-        if context is not None:
-            _sentinel = object()
-            _queue: queue.Queue = queue.Queue(maxsize=128)
-
-            def _producer() -> None:
-                nonlocal last_chunk, _generation_id
-                context["resp"] = resp
-
-                def emit(v: Any, t: str, u: dict) -> None:
-                    _queue.put((v, t, u))
-
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0),
+                                     proxy=proxy, trust_env=False) as client:
+            for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
                 try:
-                    for chunk in iter_sse_json(resp, cancel_check=lambda: context["cancel"].is_set(),
-                                                on_chunk=lambda c: raw_events.append(c)):
-                        if not _generation_id:
-                            _generation_id = chunk.get("id", "")
-                        last_chunk = chunk
-                        usage = usage_from_chunk(chunk, config)
-                        choices = chunk.get("choices") or []
-                        if choices:
-                            parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage, emit)
-                except Exception as e:
-                    if not context["cancel"].is_set():
-                        logger.warning("%s 流式响应异常: %s", _label(config), e)
-                        usage = usage_from_chunk(last_chunk, config)
-                        try:
-                            emit("流式响应被远程中断，请重试。", "content", usage)
-                        except Exception:
-                            pass
-                        _write_log(str(e))
-                else:
-                    usage = usage_from_chunk(last_chunk, config)
-                    emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage, emit)
-                    if _generation_id:
-                        emit(_generation_id, CHUNK_GENERATION_ID, usage)
-                    emit("", "content", usage)
-                    _write_log()
-                finally:
-                    try:
-                        _queue.put(_sentinel)
-                    except Exception:
-                        pass
+                    request = client.build_request("POST", upstream_url, headers=headers, json=payload)
+                    resp = await client.send(request, stream=True)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
+                    if attempt >= _UPSTREAM_CONNECT_RETRIES:
+                        raise
+                    logger.warning("%s 上游连接失败，第 %s/%s 次重试: %s", _label(config), attempt + 1,
+                                   _UPSTREAM_CONNECT_RETRIES, e)
+                    await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
 
-            th = threading.Thread(target=_producer, daemon=True)
-            th.start()
-            while True:
-                item = _queue.get()
-                if item is _sentinel:
-                    return
-                yield item
-        else:
+            if resp.status_code != 200:
+                body = (await resp.aread()).decode(errors="replace")
+                err_msg = f"{_label(config)} API error ({resp.status_code}): "
+                try:
+                    err_obj = json.loads(body)
+                    err_msg += json.dumps(err_obj, ensure_ascii=False)
+                except Exception:
+                    err_msg += body[:500]
+                logger.error("%s", err_msg)
+                stream_log(_label(config), config, model_name, upstream_url, payload,
+                           status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
+                           error_message=err_msg)
+                yield err_msg, CHUNK_UPSTREAM_ERROR, {}
+                return
+
+            tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
+            last_chunk: dict | None = None
+            raw_events: list[Any] = []
+            _generation_id = ""
+
+            def _write_log(err_msg: str = "") -> None:
+                stream_log(_label(config), config, model_name, upstream_url, payload,
+                           status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
+
             try:
-                for chunk in iter_sse_json(resp):
+                async for chunk in aiter_sse_json(resp, on_chunk=lambda c: raw_events.append(c)):
                     if not _generation_id:
                         _generation_id = chunk.get("id", "")
-                    raw_events.append(chunk)
                     last_chunk = chunk
                     usage = usage_from_chunk(chunk, config)
                     choices = chunk.get("choices") or []
@@ -152,8 +129,11 @@ class OpenAIChatProtocol:
                         collected: list = []
                         parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
                                            lambda v, t, u: collected.append((v, t, u)))
-                        yield from collected
+                        for item in collected:
+                            yield item
             except Exception as e:
+                if isinstance(e, asyncio.CancelledError):
+                    raise
                 logger.warning("%s 流式响应异常: %s", _label(config), e)
                 usage = usage_from_chunk(last_chunk, config)
                 yield "流式响应被远程中断，请重试。", "content", usage
@@ -163,7 +143,8 @@ class OpenAIChatProtocol:
                 done: list = []
                 emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage,
                                      lambda v, t, u: done.append((v, t, u)))
-                yield from done
+                for item in done:
+                    yield item
                 if _generation_id:
                     yield _generation_id, CHUNK_GENERATION_ID, usage
                 yield "", "content", usage

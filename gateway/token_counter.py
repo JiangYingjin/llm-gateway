@@ -15,7 +15,7 @@ async def count_tokens(request):
         model = data.get("model", "gemini-2.5-flash")
         contents = build_gemini_contents(messages)
         client = genai.Client(api_key=GEMINI_API_KEY)
-        result = client.models.count_tokens(model=model, contents=contents)
+        result = await client.aio.models.count_tokens(model=model, contents=contents)
         return JSONResponse({"total_tokens": result.total_tokens, "model": model})
     except json.JSONDecodeError:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)

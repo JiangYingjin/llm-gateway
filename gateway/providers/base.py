@@ -1,5 +1,6 @@
 import json, logging
-from typing import Callable, Iterator, Tuple
+from typing import AsyncIterator, Callable, Iterator, Tuple
+import httpx
 import requests
 from ..logging.stream_log import write_async as write_raw_stream_log
 
@@ -100,6 +101,36 @@ def iter_sse_json(resp: requests.Response, *, cancel_check: Callable[[], bool] |
     except (AttributeError, ValueError, OSError) as e:
         # requests 底层流解析崩溃（如 self.fp 为 None 的 AttributeError、
         # JSON 解析失败、socket 已关闭等）→ 统一视为流被中断
+        raise StreamInterrupted(str(e)) from e
+
+
+async def aiter_sse_json(resp: httpx.Response, *, on_chunk: Callable[[dict], None] | None = None,
+                         on_done: Callable[[], None] | None = None) -> AsyncIterator[dict]:
+    """异步版 SSE 迭代器（httpx.AsyncClient 流式响应）。
+
+    httpx aiter_lines() 返回已解码 str（非 bytes），无需再 decode。
+    task 取消（客户端断开 / TTFT 超时）时 CancelledError 直接穿透传播，
+    async 生成器随之外层 aclose → AsyncClient 关闭底层连接，干净取消。
+    """
+    try:
+        async for line in resp.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            data = line[len("data: "):].strip()
+            if data == "[DONE]":
+                if on_done:
+                    on_done()
+                return
+            if not data:
+                continue
+            chunk = json.loads(data)
+            if on_chunk:
+                on_chunk(chunk)
+            yield chunk
+    except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout,
+            httpx.ConnectError, httpx.StreamConsumed) as e:
+        raise StreamInterrupted(str(e)) from e
+    except (AttributeError, ValueError, OSError) as e:
         raise StreamInterrupted(str(e)) from e
 
 

@@ -1,5 +1,5 @@
-import asyncio, base64, io, json, logging, queue, sys, threading, time
-from typing import List, Dict, Iterator, Tuple, Any, NamedTuple
+import asyncio, base64, io, json, logging, sys, threading, time
+from typing import Any, Dict, Tuple, NamedTuple
 from starlette.responses import Response
 from PIL import Image
 
@@ -49,132 +49,6 @@ class GenResult(NamedTuple):
     tool_calls: list = []
     images: list = []
     upstream_id: str = ""
-
-
-class StreamWithClose:
-    __slots__ = ("_gen", "_context")
-    def __init__(self, gen: Iterator, context: dict):
-        self._gen = gen; self._context = context
-    def __iter__(self): return self
-    def __next__(self): return next(self._gen)
-    def close(self) -> None:
-        self._context["cancel"].set()
-        resp = self._context.get("resp")
-        if resp is not None:
-            try: resp.close()
-            except Exception: pass
-            # requests 坑：resp.close() 只释放连接，不会中断正在阻塞的 iter_lines；
-            # 必须同时关 raw（底层 io），iter_lines 才会立即抛异常让 producer 退出。
-            raw = getattr(resp, "raw", None)
-            if raw is not None:
-                try: raw.close()
-                except Exception: pass
-        # 注意：不调用 self._gen.close()——同步生成器若阻塞在 provider 的 SDK 迭代
-        # （如 httpx recv），close() 的 GeneratorExit 无法注入，会阻塞到上游产出下一
-        # chunk 才返回，导致在 pump 的 finally（event loop 上下文）里卡死整个 loop。
-        # 生成器终止交给 producer 线程内的 provider cancel_check（下一 chunk 时
-        # resp.close() 提前关流）与 stop 轮询兜底。
-
-
-_STREAM_QUEUE_MAXSIZE = 64
-_STREAM_DONE = object()
-
-
-class _StreamQueueError:
-    __slots__ = ("exc",)
-    def __init__(self, exc): self.exc = exc
-
-
-def _sync_gen_to_async(sync_iter, *, maxsize=_STREAM_QUEUE_MAXSIZE):
-    """把同步生成器搬到线程池持续产出，经 queue 桥接回 async 侧。
-
-    注意：这是普通函数（非 async def），调用直接返回 async 生成器对象；
-    loop 在 pump 首次迭代（event loop 上下文）时才获取。
-    - producer 线程跑在 loop 的 default executor（与 run_in_threadpool 同池，2 worker × N 线程）。
-    - queue 满时 producer 阻塞（背压），并以 0.1s 轮询 stop 事件，支持客户端断开快速退出。
-    - 客户端断开/正常结束：pump 的 finally set stop + 调 sync_iter.close()
-      （StreamWithClose → cancel event → provider cancel_check 提前关流），再限时 drain，
-      保证 producer 线程不会卡在 queue.put 上泄漏。
-    """
-    q = queue.Queue(maxsize=maxsize)
-    stop = threading.Event()
-
-    def producer(loop, wakeup):
-        try:
-            for chunk in sync_iter:
-                if stop.is_set():
-                    # drain 模式：客户端已断开，继续驱动生成器（丢弃 chunk），
-                    # 让 cancel/resp.close 生效后 provider 自然结束——绝不能直接 break
-                    # 丢弃生成器，否则 provider 内部线程（如 openai_chat 的 queue+thread）
-                    # 会因无人消费而卡死在 put 上（死锁残留线程）。
-                    continue
-                while True:
-                    try:
-                        q.put(chunk, timeout=0.1)
-                        break
-                    except queue.Full:
-                        if stop.is_set():
-                            break
-                # 关键：每次放入后必须唤醒 pump。否则 pump 首次 get_nowait 为空时
-                # 已 clear+wait，producer 后续 put 不再唤醒 → pump 永远挂起 → queue
-                # 积满 → producer 阻塞在 put → 整条流死锁（上游首字越快越易触发）。
-                loop.call_soon_threadsafe(wakeup.set)
-        except BaseException as e:
-            logger.warning("[stream-bridge] producer 异常: %s", e)
-            try:
-                q.put_nowait(_StreamQueueError(e))
-            except queue.Full:
-                pass
-        finally:
-            try:
-                q.put_nowait(_STREAM_DONE)
-            except queue.Full:
-                pass
-            loop.call_soon_threadsafe(wakeup.set)
-
-    async def pump():
-        loop = asyncio.get_running_loop()
-        wakeup = asyncio.Event()
-        loop.run_in_executor(None, producer, loop, wakeup)
-        try:
-            while True:
-                try:
-                    item = q.get_nowait()
-                except queue.Empty:
-                    wakeup.clear()
-                    if q.empty():
-                        await wakeup.wait()
-                    continue
-                if item is _STREAM_DONE:
-                    return
-                if isinstance(item, _StreamQueueError):
-                    raise item.exc
-                yield item
-        finally:
-            stop.set()
-            close = getattr(sync_iter, "close", None)
-            if close:
-                try:
-                    close()
-                except Exception:
-                    pass
-            # 限时 drain：抽空 queue 直到 producer 放 DONE（或超时），
-            # 保证 producer 不会卡在 q.put 上（背压时它轮询 stop 会退出）。
-            deadline = time.monotonic() + 5.0
-            while True:
-                try:
-                    item = q.get_nowait()
-                except queue.Empty:
-                    if time.monotonic() > deadline:
-                        break
-                    await asyncio.sleep(0.01)
-                    continue
-                if item is _STREAM_DONE:
-                    break
-                if time.monotonic() > deadline:
-                    break
-
-    return pump()
 
 
 def _extract_images_metadata(images: list) -> list:
@@ -309,9 +183,9 @@ class ChatCompletions:
                               user_id=self.log_user_id, generation_id=generation_id, leaf_model=leaf_model)
         if collected_images: save_images(request_id, collected_images)
 
-    def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
-                          last_user_content=None, stream=True, *, provider_name="", preset="",
-                          msgs=None) -> Response:
+    async def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
+                                last_user_content=None, stream=True, *, provider_name="", preset="",
+                                msgs=None) -> Response:
         start = time.time(); rid = gen_request_id()
         try: config["_request_id"] = rid
         except Exception: pass
@@ -329,7 +203,7 @@ class ChatCompletions:
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]
 
-        def gen(ds, cfg=None, prov=None):
+        async def gen(ds, cfg=None, prov=None, result_box=None):
             nonlocal last_usage, ttft_s, _gid
             if cfg is None: cfg = config
             if prov is None: prov = provider
@@ -340,7 +214,7 @@ class ChatCompletions:
                 emitted = False; fo = False
                 _uid = cfg_cur.get("_upstream_id") or ""
                 try:
-                    for ch in prov_cur.generate(cfg_cur):
+                    async for ch in prov_cur.generate(cfg_cur):
                         if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
                         if len(ch) >= 3 and ch[2]: last_usage = ch[2]
                         if len(ch) >= 2:
@@ -415,16 +289,14 @@ class ChatCompletions:
                                              "upstream_id": _uid},
                                      daemon=False).start()
                 else:
-                    return GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, upstream_id=_uid)
+                    result_box["result"] = GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, upstream_id=_uid)
                 break
 
         if stream:
-            ctx = {"cancel": threading.Event(), "resp": None}
-            config["_stream_cancel_context"] = ctx
-            # async 桥接：同步生成器在默认线程池持续产出，event loop 只 await queue，
-            # 客户端断开时经 StreamWithClose.close → cancel event → provider 提前关流，线程快速回收。
-            sync_iter = StreamWithClose(gen(True), ctx)
-            r = self.response.stream_async(_sync_gen_to_async(sync_iter))
+            # 原生异步流式：provider async 生成器直接喂 StreamingResponse（stream_async），
+            # 无线程池/queue 桥接。客户端断开时 Starlette 取消 generate() task → async for
+            # 传播 CancelledError → provider async 生成器 aclose → AsyncClient 关流，干净回收。
+            r = self.response.stream_async(gen(True))
             r.headers["X-Request-Id"] = rid
             return r
         # 非流式：若配置了候选上游列表，失败时自动 failover 到下一个健康候选
@@ -433,13 +305,11 @@ class ChatCompletions:
         result = None
         last_err = ""
         while True:
+            result_box: dict = {}
             try:
-                it = gen(False, cfg_cur, pn_cur)
-                result = None
-                while True:
-                    next(it)
-            except StopIteration as e:
-                result = e.value
+                async for _ in gen(False, cfg_cur, pn_cur, result_box):
+                    pass
+                result = result_box.get("result")
                 break
             except FailoverError as e:
                 last_err = str(e)
@@ -464,10 +334,11 @@ class ChatCompletions:
         _comp = _u.get("completion_tokens", 0) or 0
         _gt = result.elapsed - result.ttft
         _tps = round(_comp / _gt, 3) if _gt >= 0.1 and _comp else None
-        self._finalize_and_log(rid, log_m, result.usage, result.elapsed, result.ttft, _tps, mem0_user_id,
-                               last_user_content, result.content, result.images, result.tool_calls,
-                               result.reasoning, provider_name=provider_name, preset=preset, generation_id=_gid or None,
-                               upstream_id=result.upstream_id)
+        # _finalize_and_log 内含同步 mem0/mongo 写入 → 丢线程池，避免阻塞 event loop
+        await asyncio.to_thread(self._finalize_and_log, rid, log_m, result.usage, result.elapsed, result.ttft, _tps,
+                                mem0_user_id, last_user_content, result.content, result.images, result.tool_calls,
+                                result.reasoning, provider_name=provider_name, preset=preset,
+                                generation_id=_gid or None, upstream_id=result.upstream_id)
         r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
                                          images=result.images, generation_id=_gid or None,
                                          reasoning=result.reasoning)
@@ -666,18 +537,18 @@ class ChatCompletions:
         if ws and pn == "ark": cfg["use_web_search"] = True
         return self._create_provider(pn, msgs, cfg), cfg, pn, mk
 
-    def process(self) -> Response:
+    async def process(self) -> Response:
         req = self._req_model; ws = self._requires_web_search(self.prompt)
         params = self._extract_request_params(); msgs = self.messages
         try:
             if self.mem0_user_id:
                 from .memory import build_messages_with_memory
-                msgs = build_messages_with_memory(self.messages, self.mem0_user_id, self.prompt)
+                msgs = await asyncio.to_thread(build_messages_with_memory, self.messages, self.mem0_user_id, self.prompt)
             luc = extract_prompt_from_messages(self.messages)
-            p, c, pn, preset = self._route_request(msgs, ws, params)
-            return self._generate_and_log(p, c, request_model=req, mem0_user_id=self.mem0_user_id,
-                                          last_user_content=luc, stream=self.stream,
-                                          provider_name=pn, preset=preset, msgs=msgs)
+            p, c, pn, preset = await asyncio.to_thread(self._route_request, msgs, ws, params)
+            return await self._generate_and_log(p, c, request_model=req, mem0_user_id=self.mem0_user_id,
+                                                last_user_content=luc, stream=self.stream,
+                                                provider_name=pn, preset=preset, msgs=msgs)
         except Exception as e:
             rid = gen_request_id()
             write_chat_log_mongo(request_id=rid, model=req, request_body=self.data, response_content="",

@@ -60,7 +60,7 @@ async def openai_responses(request):
         raise
 
     cc.stream = stream
-    result = cc.process()
+    result = await cc.process()
     if not stream:
         return _nonstream(result, data)
     return _stream(result)

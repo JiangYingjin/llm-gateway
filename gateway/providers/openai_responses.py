@@ -3,20 +3,19 @@
 与 OpenAIChatCompletionsProvider 的区别：上游走 `POST {base_url}/responses`（Responses 协议），
 而不是 `/chat/completions`。适用于 rawchat 等只开放 Responses API 的中转站。
 
-使用 httpx（同步流式）与现有 provider 的同步生成器架构兼容；支持客户端取消
-（_stream_cancel_context，与 OpenAIChatCompletionsProvider 相同的 queue + thread 模式）。
+使用 httpx.AsyncClient（原生异步流式）：async 生成器直接 yield，无线程池 / queue 桥接；
+客户端断开或 TTFT 超时经 task 取消 → AsyncClient aclose 干净关流。
 
 图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（rawchat 等服务端下载外部
 图片常被目标站拒绝），data URL 原样透传。
 """
 
+import asyncio
 import base64
 import json
 import logging
-import queue
-import threading
 import time
-from typing import Any, Dict, Iterator, Tuple
+from typing import Any, AsyncIterator, Dict, Tuple
 
 import httpx
 
@@ -152,41 +151,43 @@ def _openai_tool_calls(tool_calls: list) -> list:
             for tc in tool_calls if tc.get("id") and tc.get("name")]
 
 
-def _materialize_images(messages: list) -> list:
+async def _materialize_images(messages: list) -> list:
     """把 http(s) 图片 URL 预下载转为 data URL（rawchat 服务端下载外部图片不稳定）。
 
     data URL / 其它内容原样保留；下载失败保留原 URL（rawchat 会再尝试一次）。
     """
     out = []
-    for msg in messages:
-        msg = dict(msg)
-        content = msg.get("content")
-        if isinstance(content, list):
-            new_content = []
-            for item in content:
-                if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
-                    raw = item.get("image_url")
-                    url = raw.get("url", raw) if isinstance(raw, dict) else raw
-                    if isinstance(url, str) and url.startswith(("http://", "https://")):
-                        try:
-                            resp = httpx.get(url, timeout=15.0, follow_redirects=True, trust_env=False)
-                            if resp.status_code == 200 and resp.content:
-                                ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0]
-                                data_url = f"data:{ctype};base64,{base64.b64encode(resp.content).decode()}"
-                                item = dict(item)
-                                if isinstance(item.get("image_url"), dict):
-                                    item["image_url"] = {**item["image_url"], "url": data_url}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True,
+                                 trust_env=False) as client:
+        for msg in messages:
+            msg = dict(msg)
+            content = msg.get("content")
+            if isinstance(content, list):
+                new_content = []
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
+                        raw = item.get("image_url")
+                        url = raw.get("url", raw) if isinstance(raw, dict) else raw
+                        if isinstance(url, str) and url.startswith(("http://", "https://")):
+                            try:
+                                resp = await client.get(url)
+                                if resp.status_code == 200 and resp.content:
+                                    ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0]
+                                    data_url = f"data:{ctype};base64,{base64.b64encode(resp.content).decode()}"
+                                    item = dict(item)
+                                    if isinstance(item.get("image_url"), dict):
+                                        item["image_url"] = {**item["image_url"], "url": data_url}
+                                    else:
+                                        item["image_url"] = data_url
                                 else:
-                                    item["image_url"] = data_url
-                            else:
-                                logger.warning("图片下载失败 %s: HTTP %s", url, resp.status_code)
-                        except Exception as e:  # noqa: BLE001
-                            logger.warning("图片下载异常 %s: %s", url, e)
-                    new_content.append(item)
-                else:
-                    new_content.append(item)
-            msg["content"] = new_content
-        out.append(msg)
+                                    logger.warning("图片下载失败 %s: HTTP %s", url, resp.status_code)
+                            except Exception as e:  # noqa: BLE001
+                                logger.warning("图片下载异常 %s: %s", url, e)
+                        new_content.append(item)
+                    else:
+                        new_content.append(item)
+                msg["content"] = new_content
+            out.append(msg)
     return out
 
 
@@ -200,7 +201,7 @@ class OpenAIResponsesProtocol:
         self.tools = tools
         self.tool_choice = tool_choice
 
-    def generate(self, config: dict) -> Iterator[Tuple[str, str, dict]]:
+    async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
         config = resolve_channel(config)
         base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
         api_key = config.get("api_key") or RAWCHAT_API_KEY
@@ -213,7 +214,7 @@ class OpenAIResponsesProtocol:
                         and str(reasoning.get("effort")).lower() != "none")
         payload: Dict[str, Any] = {
             "model": model_name,
-            "input": build_responses_input(_materialize_images(self.messages), thinking=thinking),
+            "input": build_responses_input(await _materialize_images(self.messages), thinking=thinking),
             "stream": True,
             "max_output_tokens": config.get("max_tokens") or 8192,
         }
@@ -244,8 +245,8 @@ class OpenAIResponsesProtocol:
                        status_code=500 if err_msg else 200,
                        raw_events=raw_events, error_message=err_msg)
 
-        def _stream_chunks(_resp):
-            """同步解析 httpx SSE，产出 (value, type, usage) 三元组（不带终止哨兵）。"""
+        async def _stream_chunks(resp) -> AsyncIterator[Tuple[str, str, dict]]:
+            """异步解析 httpx SSE，产出 (value, type, usage) 三元组（不带终止哨兵）。"""
             nonlocal last_raw_usage, _generation_id
             tool_calls: list = []
             current_call: dict | None = None
@@ -253,7 +254,7 @@ class OpenAIResponsesProtocol:
             completed = False
             last_event_type = ""
 
-            for line in _resp.iter_lines():
+            async for line in resp.aiter_lines():
                 if not line or not line.startswith("data: "):
                     continue
                 data = line[6:].strip()
@@ -320,23 +321,24 @@ class OpenAIResponsesProtocol:
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
         ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
 
-        def _run_once() -> Iterator[Tuple[str, str, dict]]:
+        async def _run_once() -> AsyncIterator[Tuple[str, str, dict]]:
             """单次上游请求：建连 → 读流。首有效事件前超时抛 TTFTTimeoutError。"""
-            with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0), trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0),
+                                         trust_env=False) as client:
                 for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
                     try:
                         request = client.build_request("POST", upstream_url, headers=headers, json=payload)
-                        resp = client.send(request, stream=True)
+                        resp = await client.send(request, stream=True)
                         break
                     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
                         if attempt >= _UPSTREAM_CONNECT_RETRIES:
                             raise
                         logger.warning("OpenAIResponses 上游连接失败，第 %s/%s 次重试: %s", attempt + 1,
                                        _UPSTREAM_CONNECT_RETRIES, e)
-                        time.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
+                        await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
                 try:
                     if resp.status_code != 200:
-                        body = resp.read().decode(errors="replace")
+                        body = (await resp.aread()).decode(errors="replace")
                         err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
                         logger.error(err)
                         stream_log("openai-responses", config, model_name, upstream_url, payload,
@@ -345,46 +347,30 @@ class OpenAIResponsesProtocol:
                         yield err, CHUNK_UPSTREAM_ERROR, {}
                         return
 
-                    sentinel = object()
-                    _queue: queue.Queue = queue.Queue(maxsize=128)
+                    chunks_iter = _stream_chunks(resp)
                     got_first = {"ok": False}
-
-                    def _producer() -> None:
-                        try:
-                            for item in _stream_chunks(resp):
-                                _queue.put(item)
-                                got_first["ok"] = True
-                        except Exception as e:  # noqa: BLE001
-                            logger.warning("OpenAIResponses 流式解析异常: %s", e)
-                            _queue.put((f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR,
-                                        _attach_pricing(usage_from_responses(last_raw_usage), config)))
-                            _write_log(str(e))
-                        finally:
+                    try:
+                        while True:
                             try:
-                                _queue.put(sentinel)
-                            except Exception:
-                                pass
-
-                    th = threading.Thread(target=_producer, daemon=True)
-                    th.start()
-                    while True:
-                        try:
-                            item = _queue.get(timeout=ttft_timeout if not got_first["ok"] else None)
-                        except queue.Empty:
-                            raise TTFTTimeoutError(
-                                f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
-                        if item is sentinel:
-                            return
-                        got_first["ok"] = True
-                        yield item
+                                if not got_first["ok"]:
+                                    item = await asyncio.wait_for(anext(chunks_iter), timeout=ttft_timeout)
+                                else:
+                                    item = await anext(chunks_iter)
+                            except StopAsyncIteration:
+                                break
+                            got_first["ok"] = True
+                            yield item
+                    except TimeoutError:
+                        await chunks_iter.aclose()
+                        raise TTFTTimeoutError(f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
                 finally:
-                    resp.close()
+                    await resp.aclose()
 
         ttft_attempt = 0
         try:
             while True:
                 try:
-                    for item in _run_once():
+                    async for item in _run_once():
                         yield item
                     break
                 except TTFTTimeoutError as e:

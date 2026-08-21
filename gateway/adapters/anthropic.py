@@ -93,7 +93,7 @@ async def anthropic_messages(request):
         raise
 
     cc.stream = stream
-    result = cc.process()
+    result = await cc.process()
     if not stream:
         return _nonstream(result, data)
     return _stream(result)

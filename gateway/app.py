@@ -12,11 +12,11 @@ from .token_counter import count_tokens
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
 from .adapters.responses import openai_responses
 
-# 同步阻塞调用（LLM SDK、上游 HTTP）统一放入大线程池，避免堵住 event loop。
-# 每个 worker 一个 256 线程池，2 worker 提供 ≥512 并发位（128 并发目标留 4 倍余量，
-# 覆盖流式长连接长时间占用线程的场景）。anyio.to_thread / run_in_threadpool / StreamingResponse
-# 的 iterate_in_threadpool 均使用 loop 的 default executor，故在此统一设置。
-SYNC_POOL_MAX_WORKERS = 256
+# 原生异步架构：provider 层全部为 async 生成器（httpx.AsyncClient / genai aio），
+# event loop 直接承载高并发流式请求，不再需要大线程池桥接。
+# 仅保留一个小线程池供 asyncio.to_thread 使用（mem0 检索、路由期 Redis 读、
+# 非流式最终日志落库等少量同步 IO），避免每次 to_thread 新建线程的开销。
+SYNC_POOL_MAX_WORKERS = 32
 
 
 @asynccontextmanager

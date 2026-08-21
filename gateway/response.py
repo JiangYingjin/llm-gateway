@@ -84,11 +84,12 @@ class ChatResponse:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     def stream_async(self, _iter) -> StreamingResponse:
-        """async 生成器版流式响应（高并发路径）。
+        """async 生成器版流式响应（原生异步高并发路径）。
 
-        与 stream() 的区别：body 迭代用 async for（每 chunk 在 event loop await 一次 queue），
-        不占用线程池的逐 chunk 往返；配合 chat._sync_gen_to_async，客户端断开时 aclose
-        触发底层 StreamWithClose.close → cancel event → provider 提前关流、线程快速回收。
+        body 迭代用 async for（每 chunk 在 event loop await 一次），provider 为
+        原生 async 生成器，无线程池/queue 桥接。客户端断开时 Starlette 取消
+        generate() task，finally 里 shield(aclose()) 触发 async 生成器 aclose →
+        provider AsyncClient 关流，干净回收。
         """
         from .providers.base import (CHUNK_CONTENT, CHUNK_REASONING, CHUNK_IMAGES,
                                       CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_GENERATION_ID)
@@ -141,8 +142,8 @@ class ChatResponse:
                     try:
                         # 客户端断开时 Starlette 的 cancel_scope 会取消本 task，finally 里的
                         # 裸 await 会立即抛 CancelledError（except Exception 捕不到）。
-                        # 用 shield 保护 aclose 完整执行：pump 的 finally 才会 set stop +
-                        # StreamWithClose.close（cancel event），producer 线程才能及时回收。
+                        # 用 shield 保护 aclose 完整执行：触发 provider async 生成器
+                        # aclose → AsyncClient 关闭底层连接，及时回收。
                         await asyncio.shield(aclose())
                     except BaseException:
                         pass
