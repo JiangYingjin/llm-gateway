@@ -9,6 +9,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from . import chat_completions, list_models
 from .token_counter import count_tokens
+from .http_client import close_all
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
 from .adapters.responses import openai_responses
 
@@ -24,7 +25,11 @@ async def lifespan(app):
     loop = asyncio.get_running_loop()
     loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(
         max_workers=SYNC_POOL_MAX_WORKERS, thread_name_prefix="gw-sync"))
-    yield
+    try:
+        yield
+    finally:
+        # 关闭按 proxy 分组的共享 httpx 连接池，优雅释放 keep-alive 连接
+        await close_all()
 
 
 routes = [

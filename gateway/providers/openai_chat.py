@@ -4,6 +4,7 @@ import httpx
 from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, CLASH_PROXY_URL
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
+from ..http_client import get_client
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from .base import stream_log, aiter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
 from .channel import resolve_channel
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
+_UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 
 def _label(config: dict) -> str:
@@ -80,75 +82,75 @@ class OpenAIChatProtocol:
         else:
             proxy = CLASH_PROXY_URL
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0),
-                                     proxy=proxy, trust_env=False) as client:
-            for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
-                try:
-                    request = client.build_request("POST", upstream_url, headers=headers, json=payload)
-                    resp = await client.send(request, stream=True)
-                    break
-                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
-                    if attempt >= _UPSTREAM_CONNECT_RETRIES:
-                        raise
-                    logger.warning("%s 上游连接失败，第 %s/%s 次重试: %s", _label(config), attempt + 1,
-                                   _UPSTREAM_CONNECT_RETRIES, e)
-                    await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
-
-            if resp.status_code != 200:
-                body = (await resp.aread()).decode(errors="replace")
-                err_msg = f"{_label(config)} API error ({resp.status_code}): "
-                try:
-                    err_obj = json.loads(body)
-                    err_msg += json.dumps(err_obj, ensure_ascii=False)
-                except Exception:
-                    err_msg += body[:500]
-                logger.error("%s", err_msg)
-                stream_log(_label(config), config, model_name, upstream_url, payload,
-                           status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
-                           error_message=err_msg)
-                yield err_msg, CHUNK_UPSTREAM_ERROR, {}
-                return
-
-            tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
-            last_chunk: dict | None = None
-            raw_events: list[Any] = []
-            _generation_id = ""
-
-            def _write_log(err_msg: str = "") -> None:
-                stream_log(_label(config), config, model_name, upstream_url, payload,
-                           status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
-
+        client = get_client(proxy)
+        for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
             try:
-                async for chunk in aiter_sse_json(resp, on_chunk=lambda c: raw_events.append(c)):
-                    if not _generation_id:
-                        _generation_id = chunk.get("id", "")
-                    last_chunk = chunk
-                    usage = usage_from_chunk(chunk, config)
-                    choices = chunk.get("choices") or []
-                    if choices:
-                        collected: list = []
-                        parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
-                                           lambda v, t, u: collected.append((v, t, u)))
-                        for item in collected:
-                            yield item
-            except Exception as e:
-                if isinstance(e, asyncio.CancelledError):
+                request = client.build_request("POST", upstream_url, headers=headers, json=payload,
+                                               timeout=_UPSTREAM_TIMEOUT)
+                resp = await client.send(request, stream=True)
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
+                if attempt >= _UPSTREAM_CONNECT_RETRIES:
                     raise
-                logger.warning("%s 流式响应异常: %s", _label(config), e)
-                usage = usage_from_chunk(last_chunk, config)
-                yield "流式响应被远程中断，请重试。", "content", usage
-                _write_log(str(e))
-            else:
-                usage = usage_from_chunk(last_chunk, config)
-                done: list = []
-                emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage,
-                                     lambda v, t, u: done.append((v, t, u)))
-                for item in done:
-                    yield item
-                if _generation_id:
-                    yield _generation_id, CHUNK_GENERATION_ID, usage
-                yield "", "content", usage
-                _write_log()
+                logger.warning("%s 上游连接失败，第 %s/%s 次重试: %s", _label(config), attempt + 1,
+                               _UPSTREAM_CONNECT_RETRIES, e)
+                await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
+
+        if resp.status_code != 200:
+            body = (await resp.aread()).decode(errors="replace")
+            err_msg = f"{_label(config)} API error ({resp.status_code}): "
+            try:
+                err_obj = json.loads(body)
+                err_msg += json.dumps(err_obj, ensure_ascii=False)
+            except Exception:
+                err_msg += body[:500]
+            logger.error("%s", err_msg)
+            stream_log(_label(config), config, model_name, upstream_url, payload,
+                       status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
+                       error_message=err_msg)
+            yield err_msg, CHUNK_UPSTREAM_ERROR, {}
+            return
+
+        tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
+        last_chunk: dict | None = None
+        raw_events: list[Any] = []
+        _generation_id = ""
+
+        def _write_log(err_msg: str = "") -> None:
+            stream_log(_label(config), config, model_name, upstream_url, payload,
+                       status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
+
+        try:
+            async for chunk in aiter_sse_json(resp, on_chunk=lambda c: raw_events.append(c)):
+                if not _generation_id:
+                    _generation_id = chunk.get("id", "")
+                last_chunk = chunk
+                usage = usage_from_chunk(chunk, config)
+                choices = chunk.get("choices") or []
+                if choices:
+                    collected: list = []
+                    parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
+                                       lambda v, t, u: collected.append((v, t, u)))
+                    for item in collected:
+                        yield item
+        except Exception as e:
+            if isinstance(e, asyncio.CancelledError):
+                raise
+            logger.warning("%s 流式响应异常: %s", _label(config), e)
+            usage = usage_from_chunk(last_chunk, config)
+            yield "流式响应被远程中断，请重试。", "content", usage
+            _write_log(str(e))
+        else:
+            usage = usage_from_chunk(last_chunk, config)
+            done: list = []
+            emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage,
+                                 lambda v, t, u: done.append((v, t, u)))
+            for item in done:
+                yield item
+            if _generation_id:
+                yield _generation_id, CHUNK_GENERATION_ID, usage
+            yield "", "content", usage
+            _write_log()
 
 
 # 兼容别名（PROP-070）：旧类名保留，避免破坏既有引用

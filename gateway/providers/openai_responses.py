@@ -23,6 +23,7 @@ from ..messages import build_responses_input
 from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
+from ..http_client import get_client
 from .base import (
     CHUNK_CONTENT,
     CHUNK_REASONING,
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
+_UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 _TTFT_TIMEOUT = 8.0
 _TTFT_RETRIES = 8
@@ -157,37 +159,36 @@ async def _materialize_images(messages: list) -> list:
     data URL / 其它内容原样保留；下载失败保留原 URL（rawchat 会再尝试一次）。
     """
     out = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True,
-                                 trust_env=False) as client:
-        for msg in messages:
-            msg = dict(msg)
-            content = msg.get("content")
-            if isinstance(content, list):
-                new_content = []
-                for item in content:
-                    if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
-                        raw = item.get("image_url")
-                        url = raw.get("url", raw) if isinstance(raw, dict) else raw
-                        if isinstance(url, str) and url.startswith(("http://", "https://")):
-                            try:
-                                resp = await client.get(url)
-                                if resp.status_code == 200 and resp.content:
-                                    ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0]
-                                    data_url = f"data:{ctype};base64,{base64.b64encode(resp.content).decode()}"
-                                    item = dict(item)
-                                    if isinstance(item.get("image_url"), dict):
-                                        item["image_url"] = {**item["image_url"], "url": data_url}
-                                    else:
-                                        item["image_url"] = data_url
+    client = get_client(None)
+    for msg in messages:
+        msg = dict(msg)
+        content = msg.get("content")
+        if isinstance(content, list):
+            new_content = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
+                    raw = item.get("image_url")
+                    url = raw.get("url", raw) if isinstance(raw, dict) else raw
+                    if isinstance(url, str) and url.startswith(("http://", "https://")):
+                        try:
+                            resp = await client.get(url, timeout=httpx.Timeout(15.0), follow_redirects=True)
+                            if resp.status_code == 200 and resp.content:
+                                ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0]
+                                data_url = f"data:{ctype};base64,{base64.b64encode(resp.content).decode()}"
+                                item = dict(item)
+                                if isinstance(item.get("image_url"), dict):
+                                    item["image_url"] = {**item["image_url"], "url": data_url}
                                 else:
-                                    logger.warning("图片下载失败 %s: HTTP %s", url, resp.status_code)
-                            except Exception as e:  # noqa: BLE001
-                                logger.warning("图片下载异常 %s: %s", url, e)
-                        new_content.append(item)
-                    else:
-                        new_content.append(item)
-                msg["content"] = new_content
-            out.append(msg)
+                                    item["image_url"] = data_url
+                            else:
+                                logger.warning("图片下载失败 %s: HTTP %s", url, resp.status_code)
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning("图片下载异常 %s: %s", url, e)
+                    new_content.append(item)
+                else:
+                    new_content.append(item)
+            msg["content"] = new_content
+        out.append(msg)
     return out
 
 
@@ -322,49 +323,52 @@ class OpenAIResponsesProtocol:
         ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
 
         async def _run_once() -> AsyncIterator[Tuple[str, str, dict]]:
-            """单次上游请求：建连 → 读流。首有效事件前超时抛 TTFTTimeoutError。"""
-            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0),
-                                         trust_env=False) as client:
-                for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
-                    try:
-                        request = client.build_request("POST", upstream_url, headers=headers, json=payload)
-                        resp = await client.send(request, stream=True)
-                        break
-                    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
-                        if attempt >= _UPSTREAM_CONNECT_RETRIES:
-                            raise
-                        logger.warning("OpenAIResponses 上游连接失败，第 %s/%s 次重试: %s", attempt + 1,
-                                       _UPSTREAM_CONNECT_RETRIES, e)
-                        await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
-                try:
-                    if resp.status_code != 200:
-                        body = (await resp.aread()).decode(errors="replace")
-                        err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
-                        logger.error(err)
-                        stream_log("openai-responses", config, model_name, upstream_url, payload,
-                                   status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
-                                   error_message=err)
-                        yield err, CHUNK_UPSTREAM_ERROR, {}
-                        return
+            """单次上游请求：建连 → 读流。首有效事件前超时抛 TTFTTimeoutError。
 
-                    chunks_iter = _stream_chunks(resp)
-                    got_first = {"ok": False}
-                    try:
-                        while True:
-                            try:
-                                if not got_first["ok"]:
-                                    item = await asyncio.wait_for(anext(chunks_iter), timeout=ttft_timeout)
-                                else:
-                                    item = await anext(chunks_iter)
-                            except StopAsyncIteration:
-                                break
-                            got_first["ok"] = True
-                            yield item
-                    except TimeoutError:
-                        await chunks_iter.aclose()
-                        raise TTFTTimeoutError(f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
-                finally:
-                    await resp.aclose()
+            用共享连接池（get_client）复用 keep-alive 连接；超时 per-request 传入。
+            """
+            client = get_client(None)
+            for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
+                try:
+                    request = client.build_request("POST", upstream_url, headers=headers, json=payload,
+                                                   timeout=_UPSTREAM_TIMEOUT)
+                    resp = await client.send(request, stream=True)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
+                    if attempt >= _UPSTREAM_CONNECT_RETRIES:
+                        raise
+                    logger.warning("OpenAIResponses 上游连接失败，第 %s/%s 次重试: %s", attempt + 1,
+                                   _UPSTREAM_CONNECT_RETRIES, e)
+                    await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
+            try:
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode(errors="replace")
+                    err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
+                    logger.error(err)
+                    stream_log("openai-responses", config, model_name, upstream_url, payload,
+                               status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
+                               error_message=err)
+                    yield err, CHUNK_UPSTREAM_ERROR, {}
+                    return
+
+                chunks_iter = _stream_chunks(resp)
+                got_first = {"ok": False}
+                try:
+                    while True:
+                        try:
+                            if not got_first["ok"]:
+                                item = await asyncio.wait_for(anext(chunks_iter), timeout=ttft_timeout)
+                            else:
+                                item = await anext(chunks_iter)
+                        except StopAsyncIteration:
+                            break
+                        got_first["ok"] = True
+                        yield item
+                except TimeoutError:
+                    await chunks_iter.aclose()
+                    raise TTFTTimeoutError(f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
+            finally:
+                await resp.aclose()
 
         ttft_attempt = 0
         try:
