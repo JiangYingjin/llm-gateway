@@ -25,27 +25,40 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIMITS = httpx.Limits(max_connections=500, max_keepalive_connections=100)
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
-_clients: dict[str, httpx.AsyncClient] = {}
+# HTTP/2 开关（分通道，2026-08-21 生产实测）：
+# - 直连通道（proxy=None）开 h2：多路复用 1 条连接承载 64+ 并发流（连接数 64→1），
+#   64 并发 lite:or p50 -23%、直连 128 并发稳定 → 明确收益。
+# - 代理通道（走 mihomo，proxy=CLASH_PROXY_URL）**高并发(128)开 h2 显著变差**
+#   （p50 2.66→6.52s，mihomo 对 h2 隧道高并发流调度瓶颈）→ 保持 h1。
+HTTP2_DIRECT = True
+HTTP2_PROXY = False
+
+_clients: dict[tuple, httpx.AsyncClient] = {}
 
 
-def _key(proxy: Optional[str]) -> str:
-    return proxy if proxy is not None else "__direct__"
+def _key(proxy: Optional[str], http2: bool) -> tuple:
+    # 分组键含 http2 维度：httpx 的 http2 是 client 级设置，h1/h2 不能共用连接池
+    return (proxy if proxy is not None else "__direct__", "2" if http2 else "1")
 
 
 def get_client(proxy: Optional[str] = None, *, limits: Optional[httpx.Limits] = None,
-               http2: bool = False) -> httpx.AsyncClient:
+               http2: Optional[bool] = None) -> httpx.AsyncClient:
     """获取（懒建）指定 proxy 分组的共享 AsyncClient。
 
+    proxy 分组 + http1/http2 分池（httpx client 级设置不可混用连接）。
+    http2 默认按通道策略：直连开 h2 / 代理走 mihomo 保持 h1（实测见模块注释）。
     asyncio 单线程内 dict 读写天然安全；已关闭的 client 自动重建。
     超时请用 per-request 传入（如 send(request, timeout=...) / get(url, timeout=...)）。
     """
-    key = _key(proxy)
+    if http2 is None:
+        http2 = HTTP2_DIRECT if proxy in (None, "") else HTTP2_PROXY
+    key = _key(proxy, http2)
     c = _clients.get(key)
     if c is None or c.is_closed:
         c = httpx.AsyncClient(proxy=proxy, timeout=DEFAULT_TIMEOUT,
                               limits=limits or DEFAULT_LIMITS, trust_env=False, http2=http2)
         _clients[key] = c
-        logger.info("共享连接池初始化: proxy=%s (http2=%s)", key, http2)
+        logger.info("共享连接池初始化: proxy=%s http2=%s", key[0], key[1])
     return c
 
 
