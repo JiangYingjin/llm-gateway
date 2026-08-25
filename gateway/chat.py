@@ -237,7 +237,7 @@ class ChatCompletions:
                                 tried.add(_uid)
                                 nxt_cfg, nxt_pn = nxt
                                 logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
-                                               _uid, str(upstream_error)[:80], nxt_cfg.get("_upstream_id"))
+                                               _uid, str(upstream_error)[:500], nxt_cfg.get("_upstream_id"))
                                 notify_failover(log_m or request_model or "", _uid,
                                                 nxt_cfg.get("_upstream_id"), str(upstream_error))
                                 cfg_cur = nxt_cfg
@@ -319,7 +319,7 @@ class ChatCompletions:
                 if nxt is None:
                     break
                 nxt_cfg, nxt_pn_name = nxt
-                logger.warning("请求级 failover: %s 故障(%s)，切换到 %s", failed_uid, str(e)[:80], nxt_cfg.get("_upstream_id"))
+                logger.warning("请求级 failover: %s 故障(%s)，切换到 %s", failed_uid, str(e)[:500], nxt_cfg.get("_upstream_id"))
                 notify_failover(log_m or request_model or "", failed_uid, nxt_cfg.get("_upstream_id", ""), str(e))
                 cfg_cur = nxt_cfg
                 pn_cur = self._create_provider(nxt_pn_name, msgs or self.messages, nxt_cfg)
