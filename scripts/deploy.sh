@@ -24,7 +24,7 @@ detect_from_openresty() {
     grep -oP 'server\s+unix:\K[^;]+' /etc/openresty/conf/stream.d/llm.conf 2>/dev/null | head -1
 }
 ACTIVE_SOCK=$(detect_from_openresty)
-if [ -z "$ACTIVE_SOCK" ] || [ ! -e "${ACTIVE_SOCK}.sock" ]; then
+if [ -z "$ACTIVE_SOCK" ] || [ ! -S "$ACTIVE_SOCK" ]; then
     ACTIVE_SOCK=$(readlink /run/llm-gateway.sock 2>/dev/null || echo "/run/llm-gateway-blue.sock")
 fi
 
