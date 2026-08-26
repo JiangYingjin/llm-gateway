@@ -67,10 +67,18 @@ async def _forward(request, endpoint: str, default_model: str, log_type: str) ->
     body = resp.content
     try:
         usage = json.loads(body).get("usage") or {}
+        # 成本拆分：OpenRouter 返回 cost_details 时按 prompt/completion 拆；
+        # 无 cost_details（如 rerank）时整单归 prompt（向量无 completion 概念）
+        cd = usage.get("cost_details") or {}
+        cost_prompt = cd.get("upstream_inference_prompt_cost")
+        cost_completion = cd.get("upstream_inference_completions_cost")
+        if cost_prompt is None and cost_completion is None and usage.get("cost") is not None:
+            cost_prompt, cost_completion = usage.get("cost"), 0
         write_usage_log(model_name=model,
                         prompt_tokens=usage.get("total_tokens") or usage.get("prompt_tokens") or 0,
                         completion_tokens=0, ttft=None, elapsed_time=elapsed,
-                        cost_usd=usage.get("cost"), cost_prompt_usd=None, cost_completion_usd=None,
+                        cost_usd=usage.get("cost"), cost_prompt_usd=cost_prompt,
+                        cost_completion_usd=cost_completion,
                         request_id=rid, cache_read_tokens=0, log_type=log_type, leaf_model=model)
     except Exception as e:
         logger.warning("usage_log.write failed: %s", e)
