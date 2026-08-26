@@ -6,7 +6,8 @@
 #   2. 启动不 hijack symlink：start-*.sh 不再 ln -sf 浮动入口；/run/llm-gateway.sock 只由本脚本权威控制
 #   3. 原子切换：验收在 standby 完成 → 一次性完成 OpenResty upstream + symlink + reload + stop 旧实例
 #   4. 一致性守卫：切换后校验 symlink == openresty == pm2 状态，不一致自动回滚
-#   5. 独立自检模型：验收用 oc/flash（OC Go）而非依赖 OpenRouter 上游的 flash:or，避免上游网络问题误阻塞部署
+#   5. 独立自检模型：验收用 ds/flash:none（DeepSeek 官方直连）而非依赖 OpenRouter 上游的 flash:or，
+#      避免上游网络问题误阻塞部署；不再额外验证 oc/flash（OC Go 订阅）
 #
 # 用法：
 #   deploy.sh                交互式（默认）：部署 → 验收 → 询问是否切换
@@ -90,7 +91,7 @@ for i in $(seq 1 30); do
     if [ "$i" = "30" ]; then echo "    ❌ standby 30s 未就绪"; exit 1; fi
 done
 
-# --- 3. 验收（在 standby 上，用独立上游 oc/flash 与 ds/flash，避免 OpenRouter 上游问题误阻塞）---
+# --- 3. 验收（在 standby 上，用独立上游 ds/flash:none，避免 OpenRouter 上游问题误阻塞）---
 echo "=== 3. 验收 ==="
 check_chat() {
     local label="$1" model="$2"
@@ -100,7 +101,6 @@ check_chat() {
         -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"reply with exactly: OK\"}],\"stream\":false}" 2>/dev/null)
     echo "$resp" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['choices'][0]['message']['content'], 'empty'; print('  ✅')" 2>/dev/null || { echo "  ❌ 对话失败: $label"; return 1; }
 }
-check_chat "oc"  "oc/flash"      || exit 1
 check_chat "ds"  "ds/flash:none" || exit 1
 echo ""
 echo "✅ 验收全部通过 — active ($ACTIVE_NAME) 不受影响"
