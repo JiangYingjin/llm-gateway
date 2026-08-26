@@ -112,6 +112,13 @@ def _pricing_sol(in_toks, out_toks, cr=0):
             "input_usd": 5.0e-6 * i, "completion_usd": 30.0e-6 * out_toks, "cache_read_usd": 0.5e-6 * cr}
 
 
+def _pricing_spark(in_toks, out_toks, cr=0):
+    """Meta Muse Spark 1.2 Contributor（OpenRouter）：$0.10 输入 / $0.20 输出（每 M）。"""
+    i = in_toks - cr
+    return {"total_usd": 0.1e-6 * i + 0.2e-6 * out_toks + 0.01e-6 * cr,
+            "input_usd": 0.1e-6 * i, "completion_usd": 0.2e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
+
+
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
@@ -184,6 +191,9 @@ MODEL_CONFIGS = {
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}},
+    "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
+               "channel": "openrouter", "reasoning": {"enabled": True},
+               "max_tokens": 384000, "pricing": _pricing_spark},
     "ds/flash": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ds/flash:none": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ds/flash:max": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
