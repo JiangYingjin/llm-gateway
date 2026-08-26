@@ -257,6 +257,10 @@ MEM0_BASE = os.environ.get("MEM0_DIR", _DEFAULT_MEM0_BASE)
 MEM0_VECTOR_PATH = os.path.join(MEM0_BASE, "qdrant")
 MEM0_LLM_MODEL = "google/gemini-2.5-flash-lite"
 MEM0_EMBEDDER_MODEL = "openai/text-embedding-3-small"
+
+# 向量服务默认模型（/v1/embeddings 与 /v1/rerank，OpenRouter 侧模型 id）
+VECTOR_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+VECTOR_RERANK_MODEL = "qwen/qwen3-reranker-8b"
 MEM0_SEARCH_LIMIT = 5
 MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用户展开）
 以下信息仅供在必要时理解用户语境。回答时必须以「对当前问题的专业、详细论述」为主干，不要贴满个人标签，不要令回答变成对用户的介绍；若与当前对话冲突则以当前对话为准。
