@@ -60,6 +60,13 @@ class OpenAIChatProtocol:
             v = config.get(k)
             if v:
                 payload[k] = v
+        # 关闭推理（:none 变体）按上游做参数归一化：方舟 coding/plan 只认 thinking 不认 reasoning
+        # （reasoning.enabled=false / effort=none 对方舟均无效，实测 2026-09-01）；openrouter/opencode
+        # 等其余上游认 reasoning，保持原样发送。仅当「明确关闭推理 + 方舟通道」时追加，现有模型零影响。
+        _rsn = config.get("reasoning")
+        if _rsn and (_rsn.get("enabled") is False or str(_rsn.get("effort", "")).lower() == "none") \
+                and "volces.com" in (config.get("base_url") or ""):
+            payload["thinking"] = {"type": "disabled"}
         if config.get("modalities"):
             payload["service_tier"] = "flex"
         if self.tools:
