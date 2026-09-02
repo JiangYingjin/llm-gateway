@@ -239,6 +239,15 @@ MODEL_CONFIGS["terra"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_terra,
 }
+# aicodemirror 上游（OpenAI Responses 协议），与 rawchat 同族，按 effort 分档。
+# 通过 jyj.cx/aicm/terra 或 aicm/terra 使用（见 chat.py _route_request）。
+MODEL_CONFIGS["aicm/terra"] = {
+    "model_name": "gpt-5.6-terra",
+    "protocol": "openai-responses",
+    "channel": "aicodemirror",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_terra,
+}
 for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"sol:{_effort}"] = {
         "model_name": "gpt-5.6-sol",

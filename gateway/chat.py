@@ -440,6 +440,7 @@ class ChatCompletions:
         if "jyj.cx" in f.lower(): return self._route_jyjcx(s, msgs, web_search, params)
         if f.lower() in ("rawchat", "openai-responses"):
             return self._route_rawchat(s, msgs, params)
+        if f.lower() == "aicm": return self._route_aicm(s, msgs, params)
         if f.lower() == "ds": return self._route_ds(s, msgs, params)
         if f.lower() == "ark" or f.lower().startswith("ark-"):
             return self._route_ark(s, msgs, params, prefix=f)
@@ -451,6 +452,19 @@ class ChatCompletions:
     def _route_ds(self, mk, msgs, params) -> tuple:
         """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
         key = f"ds/{mk}"
+        ck = resolve_alias(key)
+        if ck not in MODEL_CONFIGS:
+            ck = key if key in MODEL_CONFIGS else None
+        if ck:
+            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            cfg, pn = self._resolve_and_merge(cfg)
+            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
+        cfg = {"model_name": mk}; cfg.update(params)
+        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
+
+    def _route_aicm(self, mk, msgs, params) -> tuple:
+        """aicm/ 前缀 = aicodemirror 上游（OpenAI Responses 协议，如 aicm/terra）。"""
+        key = f"aicm/{mk}"
         ck = resolve_alias(key)
         if ck not in MODEL_CONFIGS:
             ck = key if key in MODEL_CONFIGS else None

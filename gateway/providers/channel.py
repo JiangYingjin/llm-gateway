@@ -23,6 +23,7 @@ from ..settings import (
 from ..secrets import (
     ZDHT_API_KEY, ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,
     DEEPSEEK_API_KEY, OPENCODE_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
+    AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY,
 )
 
 
@@ -58,6 +59,10 @@ CHANNELS: dict[str, Channel] = {
     ),
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
+        provider="openai-responses",
+    ),
+    "aicodemirror": Channel(
+        base_url=AICODEMIRROR_BASE_URL, api_key=AICODEMIRROR_API_KEY,
         provider="openai-responses",
     ),
     "gemini": Channel(
