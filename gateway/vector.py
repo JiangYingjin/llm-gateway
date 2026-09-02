@@ -79,7 +79,8 @@ async def _forward(request, endpoint: str, default_model: str, log_type: str) ->
                         completion_tokens=0, ttft=None, elapsed_time=elapsed,
                         cost_usd=usage.get("cost"), cost_prompt_usd=cost_prompt,
                         cost_completion_usd=cost_completion,
-                        request_id=rid, cache_read_tokens=0, log_type=log_type, leaf_model=model)
+                        request_id=rid, cache_read_tokens=0, log_type=log_type, leaf_model=model,
+                        status="ok" if resp.status_code == 200 else "error")
     except Exception as e:
         logger.warning("usage_log.write failed: %s", e)
     if resp.status_code != 200:

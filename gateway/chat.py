@@ -159,7 +159,7 @@ class ChatCompletions:
                                 ttft=ttft, elapsed_time=elapsed, tps=tps, cost_usd=cb.get("total_usd", 0),
                                 cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
                                 request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt,
-                                leaf_model=leaf_model)
+                                leaf_model=leaf_model, status="ok")
             except Exception as e: logger.warning("usage_log.write failed: %s", e)
         if mem0_user_id and last_user_content and full_assistant:
             try:

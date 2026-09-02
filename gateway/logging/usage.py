@@ -24,29 +24,32 @@ def _to_decimal(value, precision=8) -> Decimal | None:
 
 
 def _write_row(model_name, prompt_tokens, completion_tokens, ttft, elapsed_time, tps,
-               cost_usd, cost_prompt_usd, cost_completion_usd, request_id, cache_read_tokens, log_type, leaf_model=""):
+               cost_usd, cost_prompt_usd, cost_completion_usd, request_id, cache_read_tokens, log_type,
+               leaf_model="", status="ok"):
     now = int(time.time())
     rate = _get_rate()
     cp = _to_decimal((cost_prompt_usd or 0) * rate)
     cc = _to_decimal((cost_completion_usd or 0) * rate)
     ct = _to_decimal((cost_usd or 0) * rate)
     sql = f"""INSERT INTO {TABLE}
-    (model_name, prompt_tokens, completion_tokens, ttft, elapsed_time, tps,
-     cost_prompt, cost_completion, cost, request_id, cache_read_tokens, type, created_at, leaf_model)
-    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
+     (model_name, prompt_tokens, completion_tokens, ttft, elapsed_time, tps,
+      cost_prompt, cost_completion, cost, request_id, cache_read_tokens, type, status, created_at, leaf_model)
+     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
+
     args = (model_name, prompt_tokens, completion_tokens,
             _to_decimal(ttft, 3), _to_decimal(elapsed_time, 3), _to_decimal(tps, 3),
-            cp, cc, ct, request_id, cache_read_tokens, log_type or None, now, leaf_model or None)
+            cp, cc, ct, request_id, cache_read_tokens, log_type or None, status or "ok", now,
+            leaf_model or None)
     mysql_exec(sql, args)
 
 
 def write_async(model_name="", prompt_tokens=0, completion_tokens=0, ttft=None, elapsed_time=None,
                 tps=None, cost_usd=None, cost_prompt_usd=None, cost_completion_usd=None,
-                request_id="", cache_read_tokens=0, log_type="", leaf_model=""):
+                request_id="", cache_read_tokens=0, log_type="", leaf_model="", status="ok"):
     threading.Thread(target=_write_row, args=(model_name, prompt_tokens, completion_tokens, ttft,
                                                elapsed_time, tps, cost_usd, cost_prompt_usd,
                                                cost_completion_usd, request_id, cache_read_tokens, log_type,
-                                               leaf_model),
+                                               leaf_model, status),
                      daemon=True).start()
 
 
