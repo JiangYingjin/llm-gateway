@@ -98,6 +98,12 @@ def _pricing_luna(in_toks, out_toks, cr=0):
             "input_usd": 0.2e-6 * i, "completion_usd": 1.2e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
 
 
+def _pricing_glm53f(in_toks, out_toks, cr=0):
+    i = in_toks - cr
+    return {"total_usd": 0.075e-6 * i + 0.25e-6 * out_toks + 0.015e-6 * cr,
+            "input_usd": 0.075e-6 * i, "completion_usd": 0.25e-6 * out_toks, "cache_read_usd": 0.015e-6 * cr}
+
+
 def _pricing_terra(in_toks, out_toks, cr=0):
     """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
     i = in_toks - cr
@@ -144,6 +150,7 @@ MODEL_ALIASES = {
     "ark/feishu": "ark-feishu/dsv4f",
     "ark/doubao": "ark-doubao/dsv4f",
     "ark/zdht": "ark-zdht/dsv4f",
+    "glmf": "glm53f",
 }
 for _effort in LUNA_EFFORTS:
     MODEL_ALIASES[f"luna:{_effort}"] = f"or/luna:{_effort}"
@@ -214,6 +221,7 @@ MODEL_CONFIGS = {
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}},
+    "glm53f": {"model_name": "z-ai/glm-5.3-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_glm53f},
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
                "max_tokens": 384000, "pricing": _pricing_spark},
