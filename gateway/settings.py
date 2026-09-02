@@ -106,10 +106,11 @@ def _pricing_terra(in_toks, out_toks, cr=0):
 
 
 def _pricing_sol(in_toks, out_toks, cr=0):
-    """GPT-5.6 Sol 官方价：$5.00 输入 / $30.00 输出 / $0.50 缓存读。"""
+    """GPT-5.6 Sol 官方促销价（2026-09 官方 API 文档）：$4.00 输入 / $20.00 输出 / $0.40 缓存读
+    （原 $5/$30，2026 秋季促销输入降 20%、输出降 33%，至少至 2026-11-21）。"""
     i = in_toks - cr
-    return {"total_usd": 5.0e-6 * i + 30.0e-6 * out_toks + 0.5e-6 * cr,
-            "input_usd": 5.0e-6 * i, "completion_usd": 30.0e-6 * out_toks, "cache_read_usd": 0.5e-6 * cr}
+    return {"total_usd": 4.0e-6 * i + 20.0e-6 * out_toks + 0.4e-6 * cr,
+            "input_usd": 4.0e-6 * i, "completion_usd": 20.0e-6 * out_toks, "cache_read_usd": 0.4e-6 * cr}
 
 
 def _pricing_spark(in_toks, out_toks, cr=0):
@@ -235,7 +236,7 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
 MODEL_CONFIGS["terra"] = {
     "model_name": "gpt-5.6-terra",
     "protocol": "openai-responses",
-    "channel": "rawchat",
+    "channel": "aicodemirror",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_terra,
 }
@@ -259,7 +260,15 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
 MODEL_CONFIGS["sol"] = {
     "model_name": "gpt-5.6-sol",
     "protocol": "openai-responses",
-    "channel": "rawchat",
+    "channel": "aicodemirror",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_sol,
+}
+# aicodemirror 上游的 Sol（默认档），与 aicm/terra 同族。
+MODEL_CONFIGS["aicm/sol"] = {
+    "model_name": "gpt-5.6-sol",
+    "protocol": "openai-responses",
+    "channel": "aicodemirror",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_sol,
 }

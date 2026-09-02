@@ -523,6 +523,10 @@ class ChatCompletions:
         ck = a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
         if ck:
             cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
+            # rawchat/ 前缀显式声明 rawchat 上游：命中配置若指向其它通道则强制切回 rawchat
+            # （如 terra/sol 默认已切到 aicodemirror，rawchat/terra 仍应走 rawchat）
+            if isinstance(cfg.get("channel"), str) and cfg.get("channel") != "rawchat":
+                cfg["channel"] = "rawchat"
             cfg, pn = self._resolve_and_merge(cfg)
             return self._create_provider(pn, msgs, cfg), cfg, pn, ck
         cfg = {"model_name": mk}; cfg.update(params)
