@@ -114,9 +114,24 @@ if ! confirm "是否切换流量到 $STANDBY_NAME？"; then echo "放弃切换";
 
 # --- 4. 原子切换：OpenResty upstream + symlink + reload + stop 旧实例 ---
 echo "=== 4. 切换流量到 $STANDBY_NAME ==="
+# 预检：reload 前先 openresty -t（会做启动期强解析）。任意外部 hosts/DNS 解析失败（如
+# 某下游机别名缺失/下线）都在此处暴露，绝不带着脏配置执行 sed/ln，从根上避免
+# 「磁盘已切 standby、运行仍 active」的半切换状态（2026-09-02 iadgx 缺别名事故）。
+if ! openresty -t >/dev/null 2>&1; then
+    echo "  ❌ OpenResty 配置预检失败（openresty -t），可能其它站点引用了解析不了的 upstream 主机名。"
+    echo "     active 未受影响，流量仍走 $ACTIVE_NAME；standby 已就绪。修复后重跑 deploy.sh 即可。"
+    openresty -t 2>&1 | tail -5
+    exit 1
+fi
 sed -i "s|$(echo "$ACTIVE_SOCK" | sed 's|/|\\/|g')|$(echo "$STANDBY_SOCK" | sed 's|/|\\/|g')|" /etc/openresty/conf/stream.d/llm.conf
 ln -sf "$STANDBY_SOCK" /run/llm-gateway.sock
-openresty -s reload
+if ! openresty -s reload; then
+    echo "  ❌ reload 失败，自动回滚到 $ACTIVE_NAME"
+    sed -i "s|$(echo "$STANDBY_SOCK" | sed 's|/|\\/|g')|$(echo "$ACTIVE_SOCK" | sed 's|/|\\/|g')|" /etc/openresty/conf/stream.d/llm.conf
+    ln -sf "$ACTIVE_SOCK" /run/llm-gateway.sock
+    openresty -s reload || true
+    exit 1
+fi
 
 # --- 5. 一致性守卫：切换后立即校验三处一致，不一致自动回滚 ---
 echo "=== 5. 一致性守卫 ==="

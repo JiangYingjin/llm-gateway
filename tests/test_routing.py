@@ -12,6 +12,7 @@ from gateway import affinity as aff
 
 
 DSV4F_UPSTREAMS = MODEL_CONFIGS["dsv4f"]["upstreams"]
+ARK_ONLY = {"ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao"}
 
 
 def _clear_health():
@@ -59,6 +60,27 @@ class TestRouting(unittest.TestCase):
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             self.assertGreater(self.routing.score("opencode"),
                                self.routing.score("ark-jiangyj"))
+
+    # --- ark/dsv4f：仅 4 个 ark 账号候选 ---
+
+    def test_ark_dsv4f_upstreams_are_ark_only(self):
+        """ark/dsv4f 与 dsv4f 相似（策略路由），但候选仅限 4 个 ark 账号。"""
+        self.assertEqual(set(MODEL_CONFIGS["ark/dsv4f"]["upstreams"]), ARK_ONLY)
+        self.assertEqual(MODEL_CONFIGS["ark/dsv4f"]["max_tokens"],
+                         MODEL_CONFIGS["dsv4f"]["max_tokens"])
+
+    def test_ark_dsv4f_chooses_healthy_ark(self):
+        """健康时 ark/dsv4f 必选中 4 个 ark 账号之一，不会越界到 oc/or/ds。"""
+        uid, reason = self.routing.choose(MODEL_CONFIGS["ark/dsv4f"]["upstreams"], "ark/dsv4f", None)
+        self.assertIn(uid, ARK_ONLY)
+        self.assertEqual(reason, "score=1.000")
+
+    def test_ark_dsv4f_affinity_only_ark(self):
+        """亲和固定到非 ark 上游时不生效（不在候选内），仍从 ark 里选。"""
+        aff.set("ark/dsv4f", "sess-ark", "deepseek")
+        uid, _ = self.routing.choose(MODEL_CONFIGS["ark/dsv4f"]["upstreams"], "ark/dsv4f", "sess-ark")
+        self.assertIn(uid, ARK_ONLY)
+        aff.clear("ark/dsv4f", "sess-ark")
 
     # --- 健康 ---
 
