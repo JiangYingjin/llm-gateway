@@ -122,6 +122,7 @@ def _pricing_spark(in_toks, out_toks, cr=0):
 
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
+    "luna": "or/luna",  # 默认 luna 走 OpenRouter 通道（2026-09-02 起，原 rawchat 通道降级为 effort 变体专用）
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
     "ark/jiangyj": "ark-jiangyj/dsv4f",
@@ -223,6 +224,17 @@ MODEL_CONFIGS["luna"] = {
     "protocol": "openai-responses",
     "channel": "rawchat",
     "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
+MODEL_CONFIGS["or/luna"] = {
+    # OpenRouter 通道版 luna。model_name 与 pricing 来自 OpenRouter /api/v1/models
+    # （2026-09-02 查询）：openai/gpt-5.6-luna，prompt $0.20/M、completion $1.20/M、
+    # cache_read $0.02/M（≥272k tokens 的升档价日常不触发，故不建模），与官方价一致。
+    "model_name": "openai/gpt-5.6-luna",
+    "protocol": "openai-chat-completions",
+    "channel": "openrouter",
+    "reasoning": {"effort": "medium"},
+    "max_tokens": 128000,
     "pricing": _pricing_luna,
 }
 for _effort in ("none", "minimal", "low", "medium", "high"):
