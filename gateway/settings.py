@@ -120,14 +120,24 @@ def _pricing_spark(in_toks, out_toks, cr=0):
             "input_usd": 0.1e-6 * i, "completion_usd": 0.2e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
+LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high")
+
+
+def _luna_config(channel, effort, protocol):
+    config = {
+        "model_name": "openai/gpt-5.6-luna" if channel == "openrouter" else "gpt-5.6-luna",
+        "protocol": protocol,
+        "channel": channel,
+        "reasoning": {"effort": effort},
+        "pricing": _pricing_luna,
+    }
+    if channel == "openrouter":
+        config["max_tokens"] = 128000
+    return config
+
+
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
-    "luna": "or/luna",  # 默认 luna 走 OpenRouter 通道（2026-09-02 起，原 rawchat 通道降级为 effort 变体专用）
-    "luna:none": "or/luna:none",  # luna 各 effort 变体统一指 OpenRouter（rawchat 定义保留，供 rawchat/ 前缀显式使用）
-    "luna:minimal": "or/luna:minimal",
-    "luna:low": "or/luna:low",
-    "luna:medium": "or/luna:medium",
-    "luna:high": "or/luna:high",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
     "ark/jiangyj": "ark-jiangyj/dsv4f",
@@ -135,6 +145,9 @@ MODEL_ALIASES = {
     "ark/doubao": "ark-doubao/dsv4f",
     "ark/zdht": "ark-zdht/dsv4f",
 }
+for _effort in LUNA_EFFORTS:
+    MODEL_ALIASES[f"luna:{_effort}"] = f"or/luna:{_effort}"
+MODEL_ALIASES["luna"] = "or/luna"
 
 
 def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
@@ -214,46 +227,13 @@ MODEL_CONFIGS = {
     "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
 }
 
-# GPT-5.6 系列（rawchat / OpenAI Responses API），按 reasoning effort 分档。
-# 通过 jyj.cx/luna:none 或 rawchat/luna:none 使用（见 chat.py _route_request）。
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"luna:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
-        "protocol": "openai-responses",
-        "channel": "rawchat",
-        "reasoning": {"effort": _effort},
-        "pricing": _pricing_luna,
-    }
-MODEL_CONFIGS["luna"] = {
-    "model_name": "gpt-5.6-luna",
-    "protocol": "openai-responses",
-    "channel": "rawchat",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_luna,
-}
-# OpenAI GPT-5.6 Luna 走 OpenRouter 通道（openai-chat-completions），按 reasoning effort 分档。
-# model_name 与 pricing 来自 OpenRouter /api/v1/models（2026-09-02 查询）：openai/gpt-5.6-luna，
-# prompt $0.20/M、completion $1.20/M、cache_read $0.02/M（≥272k tokens 升档价日常不触发，故不建模），
-# max_completion_tokens=128000。effort 五档均直连验证可用（none/minimal/low/medium/high，
-# 推理题 reasoning_tokens 实测 0/56/47/46/62）；minimal 虽不在 supported_efforts 官方列表但被接受。
-# 通过 luna / or/luna:<effort> 或 jyj.cx/luna:<effort> 使用（裸名经 MODEL_ALIASES 指到此系列）。
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"or/luna:{_effort}"] = {
-        "model_name": "openai/gpt-5.6-luna",
-        "protocol": "openai-chat-completions",
-        "channel": "openrouter",
-        "reasoning": {"effort": _effort},
-        "max_tokens": 128000,
-        "pricing": _pricing_luna,
-    }
-MODEL_CONFIGS["or/luna"] = {
-    "model_name": "openai/gpt-5.6-luna",
-    "protocol": "openai-chat-completions",
-    "channel": "openrouter",
-    "reasoning": {"effort": "medium"},
-    "max_tokens": 128000,
-    "pricing": _pricing_luna,
-}
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"luna:{_effort}"] = _luna_config("rawchat", _effort, "openai-responses")
+MODEL_CONFIGS["luna"] = _luna_config("rawchat", "medium", "openai-responses")
+
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"or/luna:{_effort}"] = _luna_config("openrouter", _effort, "openai-chat-completions")
+MODEL_CONFIGS["or/luna"] = _luna_config("openrouter", "medium", "openai-chat-completions")
 for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"terra:{_effort}"] = {
         "model_name": "gpt-5.6-terra",
