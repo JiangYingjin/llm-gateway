@@ -123,6 +123,7 @@ def _pricing_spark(in_toks, out_toks, cr=0):
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
     "luna": "or/luna",  # 默认 luna 走 OpenRouter 通道（2026-09-02 起，原 rawchat 通道降级为 effort 变体专用）
+    "luna:none": "or/luna:none",  # 无推理变体走 OpenRouter（原 rawchat luna:none 保留定义但不再被别名命中）
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
     "ark/jiangyj": "ark-jiangyj/dsv4f",
@@ -234,6 +235,16 @@ MODEL_CONFIGS["or/luna"] = {
     "protocol": "openai-chat-completions",
     "channel": "openrouter",
     "reasoning": {"effort": "medium"},
+    "max_tokens": 128000,
+    "pricing": _pricing_luna,
+}
+MODEL_CONFIGS["or/luna:none"] = {
+    # OpenRouter 通道无推理变体：effort=none（直连 OpenRouter 验证 reasoning_tokens=0，
+    # 2026-09-02）；配置与 or/luna 同源（openai/gpt-5.6-luna + openrouter 通道）。
+    "model_name": "openai/gpt-5.6-luna",
+    "protocol": "openai-chat-completions",
+    "channel": "openrouter",
+    "reasoning": {"enabled": False, "effort": "none"},
     "max_tokens": 128000,
     "pricing": _pricing_luna,
 }
