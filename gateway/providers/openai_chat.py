@@ -1,7 +1,9 @@
 import asyncio, json, logging
 from typing import Any, AsyncIterator, Dict, Tuple
 import httpx
-from ..settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE, CLASH_PROXY_URL
+from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
+                        CLASH_PROXY_URL, OPENCODE_BASE_URL)
+from ..affinity import weak_affinity_key
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
@@ -36,6 +38,7 @@ class OpenAIChatProtocol:
         self.tools = ctx.tools
         self.tool_choice = ctx.tool_choice
         self._attribution_headers = ctx.attribution_headers or {}
+        self.session = ctx.session  # OpenCode Go 的 x-opencode-session：每对话稳定 ID
 
     async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
         config = resolve_channel(config)   # PROP-070: 解析显式 channel（dict/注册表）并入
@@ -48,6 +51,9 @@ class OpenAIChatProtocol:
         if base_url == OPENROUTER_BASE_URL:
             headers["HTTP-Referer"] = OPENROUTER_REFERER
             headers["X-OpenRouter-Title"] = OPENROUTER_TITLE
+        if base_url == OPENCODE_BASE_URL:
+            # OpenCode Go 要求 x-opencode-session（每对话一个稳定 ID，缺失可能报错/无法优化服务）
+            headers["x-opencode-session"] = (self.session or weak_affinity_key(self.messages) or "unknown")
         headers.update(self._attribution_headers)
         model_name = config.get("openrouter_model_name") or config.get("model_name")
         if not model_name:
