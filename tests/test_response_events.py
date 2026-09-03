@@ -68,11 +68,19 @@ def main():
     check("reasoning 双字段", evs[1]["choices"][0]["delta"].get("reasoning_content") == "思考"
           and evs[1]["choices"][0]["delta"].get("reasoning") == "思考")
 
-    # tool_call_delta 首帧（TOOL_CALL_START 经 gen 不 yield，此处直接喂 START 应被忽略→跳过；
-    # 但为兼容，response 对 START 无分支→continue。检查后续 DELTA 帧）
-    # 找到 tool_call_delta 帧（index 1/2/3 中除 reasoning 外）
-    tc_deltas = [e for e in evs if isinstance(e, dict) and e["choices"][0]["delta"].get("tool_calls")]
-    check("tool_call_delta 帧", len(tc_deltas) >= 2 and tc_deltas[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == '{"city":', str(tc_deltas[0])[:100])
+    # tool_call 首帧（TOOL_CALL_START）必须带 function.name（KiloCode/AI SDK 强校验），
+    # 否则客户端首帧只见 arguments 增量 → 抛 "Expected 'function.name' to be a string."
+    tc_frames = [e for e in evs if isinstance(e, dict) and e["choices"][0]["delta"].get("tool_calls")]
+    first_tc = tc_frames[0]["choices"][0]["delta"]["tool_calls"][0]
+    check("tool_call 首帧带 function.name",
+          first_tc.get("function", {}).get("name") == "get_weather"
+          and first_tc.get("id") == "c1" and first_tc.get("type") == "function",
+          str(tc_frames[0])[:120])
+
+    # 后续 delta 帧含 arguments 增量
+    check("tool_call_delta 帧", len(tc_frames) >= 2
+          and tc_frames[1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == '{"city":',
+          str(tc_frames[1])[:100])
 
     # tool_call_end 组装为 tool_calls 帧
     tc_end = [e for e in evs if isinstance(e, dict) and "tool_calls" in e["choices"][0]["delta"] and e["choices"][0]["delta"]["tool_calls"] and "arguments" in e["choices"][0]["delta"]["tool_calls"][0].get("function", {}) and "北京" in e["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]]

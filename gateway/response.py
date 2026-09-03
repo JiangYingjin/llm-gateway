@@ -42,7 +42,16 @@ class ChatResponse:
             try:
                 for ev in _iter:
                     k = ev.kind
-                    if k is EventKind.TOOL_CALL_DELTA:
+                    if k is EventKind.TOOL_CALL_START:
+                        # tool_call 首帧必须带 function.name（KiloCode/AI SDK 强校验），
+                        # 否则客户端首帧只见 arguments 增量 → 抛 "Expected 'function.name' to be a string."
+                        p = ev.payload or {}
+                        has_tool_calls = True
+                        delta = {"choices": [{"delta": {"tool_calls": [{
+                            "index": p.get("index", 0), "id": p.get("id"), "type": "function",
+                            "function": {"name": p.get("name", ""), "arguments": ""},
+                        }]}}]}
+                    elif k is EventKind.TOOL_CALL_DELTA:
                         has_tool_calls = True
                         delta = {"choices": [{"delta": {"tool_calls": [ev.payload]}}]}
                     elif k is EventKind.TOOL_CALL_END:
@@ -91,7 +100,16 @@ class ChatResponse:
             try:
                 async for ev in _iter:
                     k = ev.kind
-                    if k is EventKind.TOOL_CALL_DELTA:
+                    if k is EventKind.TOOL_CALL_START:
+                        # tool_call 首帧必须带 function.name（KiloCode/AI SDK 强校验），
+                        # 否则客户端首帧只见 arguments 增量 → 抛 "Expected 'function.name' to be a string."
+                        p = ev.payload or {}
+                        has_tool_calls = True
+                        delta = {"choices": [{"delta": {"tool_calls": [{
+                            "index": p.get("index", 0), "id": p.get("id"), "type": "function",
+                            "function": {"name": p.get("name", ""), "arguments": ""},
+                        }]}}]}
+                    elif k is EventKind.TOOL_CALL_DELTA:
                         has_tool_calls = True
                         delta = {"choices": [{"delta": {"tool_calls": [ev.payload]}}]}
                     elif k is EventKind.TOOL_CALL_END:

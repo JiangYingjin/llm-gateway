@@ -246,6 +246,11 @@ class ChatCompletions:
                         elif k is EventKind.TOOL_CALL_END and ev.payload:
                             tcl.append(ev.payload); emitted = True
                             if ds and not _std: yield ev
+                        elif k is EventKind.TOOL_CALL_START and ev.payload:
+                            # tool_call 首帧（带 name）须透传，供 response 组装出符合
+                            # OpenAI 流式协议的首帧（KiloCode/AI SDK 强校验 function.name）
+                            emitted = True
+                            if ds: yield ev
                         elif k is EventKind.TOOL_CALL_DELTA and ev.payload:
                             _std = True; emitted = True
                             if ds: yield ev
