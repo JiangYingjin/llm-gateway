@@ -188,12 +188,24 @@ def _extract_instructions(messages: list) -> str:
 
 
 def _codex_normalize_input(items: list) -> list:
-    """对齐 Pi convertResponsesMessages 的 input 形态：user/system/developer 消息省略
-    `type:"message"`（role 足够）；assistant 消息保留 type（Pi 一致）。供增量续聊前缀匹配自洽。"""
+    """对齐 Codex Responses input schema 与 Pi 的消息形态。"""
     out = []
-    for it in items:
+    for item in items:
+        it = dict(item)
         if it.get("type") == "message" and it.get("role") in ("user", "system", "developer"):
-            it = {k: v for k, v in it.items() if k != "type"}
+            it.pop("type", None)
+        elif it.get("type") == "reasoning":
+            content = it.pop("content", None)
+            summary = it.get("summary")
+            if not summary and isinstance(content, list):
+                summary = []
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    text = part.get("text") or part.get("summary_text")
+                    if text:
+                        summary.append({"type": "summary_text", "text": str(text)})
+            it["summary"] = summary or [{"type": "summary_text", "text": " "}]
         out.append(it)
     return out
 
@@ -277,7 +289,8 @@ def _output_to_input_items(text: str, tool_calls: list, reasoning: str) -> list:
     assistant 表示逐字节一致，供增量续聊前缀匹配）。"""
     items = []
     if reasoning and reasoning.strip():
-        items.append({"type": "reasoning", "content": [{"type": "reasoning_text", "text": reasoning}]})
+        items.append({"type": "reasoning",
+                      "summary": [{"type": "summary_text", "text": reasoning}]})
     if text and text.strip():
         items.append({"type": "message", "role": "assistant",
                       "content": [{"type": "output_text", "text": text}]})

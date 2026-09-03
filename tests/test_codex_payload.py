@@ -41,7 +41,22 @@ def test_codex_body_fields():
     assert "system" not in roles and "developer" not in roles
     user_items = [it for it in payload["input"] if it.get("role") == "user"]
     assert user_items and "type" not in user_items[0], "user 消息应省略 type:message（复刻 Pi）"
+    assert "summary" in payload["reasoning"]
+    assert payload["reasoning"]["summary"] == "auto"
     print("PASS test_codex_body_fields")
+
+
+def test_codex_reasoning_input_uses_summary():
+    msgs = [
+        {"role": "assistant", "content": "answer", "reasoning_content": "private thought"},
+        {"role": "user", "content": "next"},
+    ]
+    payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
+                                         msgs, [], "auto", session="sess_1"))
+    reasoning_items = [item for item in payload["input"] if item.get("type") == "reasoning"]
+    assert reasoning_items == [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "private thought"}]}]
+    assert "content" not in reasoning_items[0]
+    print("PASS test_codex_reasoning_input_uses_summary")
 
 
 def test_prompt_cache_key_raw_session():

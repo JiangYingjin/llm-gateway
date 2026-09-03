@@ -88,7 +88,7 @@ def test_output_to_input_items():
         "Hello",
         [{"index": 0, "id": "call_1", "function": {"name": "f", "arguments": '{"a":1}'}}],
         "thinking...")
-    assert items[0] == {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "thinking..."}]}
+    assert items[0] == {"type": "reasoning", "summary": [{"type": "summary_text", "text": "thinking..."}]}
     assert items[1] == {"type": "message", "role": "assistant",
                         "content": [{"type": "output_text", "text": "Hello"}]}
     assert items[2] == {"type": "function_call", "call_id": "call_1", "name": "f",
