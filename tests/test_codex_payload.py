@@ -99,6 +99,21 @@ def test_non_codex_unchanged():
     print("PASS test_non_codex_unchanged")
 
 
+def test_service_tier_injected():
+    """Codex Fast mode：config.service_tier=priority → payload 注入 service_tier；缺省不注入。"""
+    msgs = [{"role": "user", "content": "hi"}]
+    with_tier = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex", service_tier="priority"),
+                                           "gpt-5.6-luna", msgs, [], "auto"))
+    assert with_tier["service_tier"] == "priority"
+    no_tier = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"),
+                                         "gpt-5.6-luna", msgs, [], "auto"))
+    assert "service_tier" not in no_tier, "未配置 service_tier 时不应注入"
+    # 非 Codex 路径也不应注入
+    non_codex = asyncio.run(_build_payload(_cfg(), "deepseek-v4-flash", msgs, [], "auto"))
+    assert "service_tier" not in non_codex
+    print("PASS test_service_tier_injected")
+
+
 def test_pi_user_agent():
     """UA 为动态 pi (<platform> <release>; <arch>)，非硬编码简版。"""
     ua = _pi_user_agent()

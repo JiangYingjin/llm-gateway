@@ -340,6 +340,10 @@ async def _build_payload(config: dict, model_name: str, messages: list,
         payload["include"] = ["reasoning.encrypted_content"]
         payload["tool_choice"] = tool_choice or "auto"
         payload["parallel_tool_calls"] = True
+        tier = config.get("service_tier")
+        if tier:
+            # Codex Fast mode = priority 服务层级（mjakl/pi-openai-fast 同实现；实测 200）
+            payload["service_tier"] = tier
         if session:
             # Pi 实测（劫持）：prompt_cache_key = session id 原值（含非 UUID），不派生
             payload["prompt_cache_key"] = session

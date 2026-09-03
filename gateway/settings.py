@@ -306,6 +306,16 @@ MODEL_CONFIGS["codex-jyjcx/luna"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
+# Codex Fast mode（2026-09）：不是独立模型，而是 gpt-5.6-luna + service_tier=priority
+# （官方 priority 服务层级，社区 pi-openai-fast 同实现；响应更快、耗 credits 更高）。
+MODEL_CONFIGS["codex-jyjcx/luna-fast"] = {
+    "model_name": "gpt-5.6-luna",
+    "protocol": "openai-responses",
+    "channel": "codex",
+    "reasoning": {"effort": "medium"},
+    "service_tier": "priority",
+    "pricing": _pricing_luna,
+}
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
         "model_name": "gpt-5.6-luna",
@@ -315,7 +325,7 @@ for _effort in LUNA_EFFORTS:
     }
 MODEL_CONFIGS["codex/luna"] = {
     "model_name": "gpt-5.6-luna",
-    "candidates": ["codex-jyjcx/luna"],
+    "candidates": ["codex-jyjcx/luna-fast"],
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
