@@ -4,7 +4,6 @@ from starlette.responses import Response
 from PIL import Image
 
 from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
-from .providers.channel import CHANNELS
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
@@ -12,14 +11,14 @@ from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
 from .providers import GeminiProtocol
 from .events import Event, EventKind
-from .affinity import set as affinity_set, weak_affinity_key
-from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
+from .affinity import weak_affinity_key
+from .upstream_health import mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success
-from .routing import score
 from .failover import notify_failover, notify_all_down
 from .secrets import USERNAME, JYJ_API_KEY
 from .router import ModelRouter, resolve_and_merge as _resolve_merge
 from .providers.registry import create_provider
+from .request_executor import RequestExecutor
 
 
 class FailoverError(RuntimeError):
@@ -192,12 +191,20 @@ class ChatCompletions:
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]
 
-        async def gen(ds, cfg=None, prov=None, result_box=None):
+        async def gen(ds, cfg=None, prov=None, result_box=None, executor=None):
             nonlocal last_usage, ttft_s, _gid
             if cfg is None: cfg = config
             if prov is None: prov = provider
-            cfg_cur, prov_cur = cfg, prov
-            tried: set = set()
+            if executor is None:
+                # 流式：gen 内自建 RequestExecutor，首次候选即当前 cfg/prov（不重建）
+                executor = RequestExecutor(prov, cfg, config, self._create_provider, self._affinity_key)
+                cand = executor.next()
+                if cand is None:
+                    raise FailoverError("无可用候选上游")
+                prov_cur, cfg_cur, _pn0 = cand
+            else:
+                # 非流式：共享外层 executor（首次已消费），当前候选已传入
+                prov_cur, cfg_cur = prov, cfg
             while True:
                 cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
                 emitted = False; fo = False
@@ -217,20 +224,19 @@ class ChatCompletions:
                                 if ds:
                                     yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
                                 break
-                            # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游
-                            nxt = self._next_failover(config, tried) if _uid else None
+                            # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游（P4 executor 收口）
+                            nxt = executor.next() if _uid else None
                             if nxt is None:
                                 if ds:
                                     yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
                                 break
-                            tried.add(_uid)
-                            nxt_cfg, nxt_pn = nxt
+                            nxt_prov, nxt_cfg, _nxt_pn = nxt
                             logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
                                            _uid, str(upstream_error)[:500], nxt_cfg.get("_upstream_id"))
                             notify_failover(log_m or request_model or "", _uid,
                                             nxt_cfg.get("_upstream_id"), str(upstream_error))
                             cfg_cur = nxt_cfg
-                            prov_cur = self._create_provider(nxt_pn, msgs or self.messages, nxt_cfg)
+                            prov_cur = nxt_prov
                             _gid = ""  # 重置 generation id，新上游会有新 id
                             fo = True
                             break
@@ -301,31 +307,22 @@ class ChatCompletions:
             r = self.response.stream_async(gen(True))
             r.headers["X-Request-Id"] = rid
             return r
-        # 非流式：若配置了候选上游列表，失败时自动 failover 到下一个健康候选
+        # 非流式：failover 由 RequestExecutor 统一管理（P4），gen 内试全部候选
+        executor = RequestExecutor(provider, config, config, self._create_provider, self._affinity_key)
+        executor.next()  # 消费首次（= 当前 config/provider，已尝试）
         cfg_cur, pn_cur = config, provider
-        tried = set()
         result = None
         last_err = ""
         while True:
             result_box: dict = {}
             try:
-                async for _ in gen(False, cfg_cur, pn_cur, result_box):
+                async for _ in gen(False, cfg_cur, pn_cur, result_box, executor=executor):
                     pass
                 result = result_box.get("result")
                 break
             except FailoverError as e:
                 last_err = str(e)
-                failed_uid = cfg_cur.get("_upstream_id") or ""
-                tried.add(failed_uid)
-                nxt = self._next_failover(config, tried)
-                if nxt is None:
-                    break
-                nxt_cfg, nxt_pn_name = nxt
-                logger.warning("请求级 failover: %s 故障(%s)，切换到 %s", failed_uid, str(e)[:500], nxt_cfg.get("_upstream_id"))
-                notify_failover(log_m or request_model or "", failed_uid, nxt_cfg.get("_upstream_id", ""), str(e))
-                cfg_cur = nxt_cfg
-                pn_cur = self._create_provider(nxt_pn_name, msgs or self.messages, nxt_cfg)
-                continue
+                break  # gen 内已尝试所有候选（executor 耗尽）
         if result is None:
             if last_err:
                 candidates = config.get("upstreams") or []
@@ -368,41 +365,6 @@ class ChatCompletions:
     def _resolve_and_merge(self, cfg: dict) -> tuple:
         """按 PROP-010/020/030/060 选活跃上游并合入 config（委托 ModelRouter 共用实现）。"""
         return _resolve_merge(cfg, self._affinity_key)
-
-    def _next_failover(self, base_cfg: dict, tried: set) -> tuple | None:
-        """failover：按 PROP-060 得分序，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。
-
-        与 _resolve_and_merge 同源：首选失败（429/5xx）后，按「成本×时段×配额」序切下一个。
-        """
-        upstreams = base_cfg.get("upstreams") or []
-        # 按得分降序排列（同 choose 的排序），跳过已尝试与不健康
-        ordered = sorted(((score(uid), uid) for uid in upstreams if uid not in tried),
-                         key=lambda x: -x[0])
-        for _, uid in ordered:
-            if uid not in CHANNELS:
-                continue
-            if not up_is_healthy(uid):
-                continue
-            ch = CHANNELS[uid]
-            cfg = dict(base_cfg)
-            cfg["_upstream_id"] = uid
-            cfg["model_name"] = base_cfg.get("model_name") or uid
-            cfg["base_url"] = ch.base_url
-            cfg["api_key"] = ch.api_key
-            if ch.proxy is not None:
-                cfg["proxy"] = ch.proxy
-            if ch.extra:
-                cfg["extra_body"] = ch.extra
-            if ch.max_tokens and not cfg.get("max_tokens"):
-                cfg["max_tokens"] = ch.max_tokens
-            if ch.reasoning and not cfg.get("reasoning"):
-                cfg["reasoning"] = ch.reasoning
-            # 打破旧亲和，指向新通道
-            ak = self._affinity_key()
-            if ak:
-                affinity_set(base_cfg.get("model_name") or "", ak, uid)
-            return cfg, ch.provider
-        return None
 
     def _route_request(self, msgs, web_search, params) -> tuple:
         """声明式路由（PROP-083 P1）：模型名 → (provider, cfg, provider_name, preset)。

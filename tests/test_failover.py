@@ -141,6 +141,8 @@ def main():
         okB = has_partial and not has_mockb  # 有部分内容、但没切成 mock-b（不重跑）
         results.append(("B: 中途断流→不重跑(已emit)", okB, f"http={r.status_code} hasPartial={has_partial} hasMockB={has_mockb} body={body[:60]}"))
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         results.append(("B: 中途断流→不重跑", False, f"异常 {e}"))
 
     # 场景 C：两个都 429 → 返回错误

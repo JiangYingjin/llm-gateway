@@ -22,15 +22,15 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, AsyncIterator, Optional
 
-from .providers.base import (
-    CHUNK_CONTENT,
-    CHUNK_GENERATION_ID,
-    CHUNK_IMAGES,
-    CHUNK_REASONING,
-    CHUNK_TOOL_CALLS,
-    CHUNK_TOOL_CALL_DELTA,
-    CHUNK_UPSTREAM_ERROR,
-)
+# 三元组 type 常量（与 providers/base.CHUNK_* 同值；此处本地定义，使 events 不依赖协议层
+# 包，避免顶层循环 import：response/chat → events → providers.base → providers/__init__ → 协议 → events）
+CHUNK_CONTENT = "content"
+CHUNK_REASONING = "reasoning"
+CHUNK_IMAGES = "images"
+CHUNK_TOOL_CALLS = "tool_calls"
+CHUNK_TOOL_CALL_DELTA = "tool_call_delta"
+CHUNK_GENERATION_ID = "generation_id"
+CHUNK_UPSTREAM_ERROR = "upstream_error"
 
 
 class EventKind(StrEnum):
