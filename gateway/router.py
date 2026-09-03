@@ -94,6 +94,7 @@ class ModelRouter:
         "jyj.cx": RouteRule(join_key=False, preset_model="flash", web_search=True),
         "rawchat": RouteRule(default_protocol="openai-responses", join_key=False, force_channel="rawchat"),
         "aicm": RouteRule(default_protocol="openai-responses"),
+        "codex": RouteRule(default_protocol="openai-responses", join_key=True),  # PROP-081/084：ChatGPT 订阅（codex/luna 等独立配置）
         "ds": RouteRule(default_protocol="openai-responses"),
         "ark": RouteRule(
             default_protocol="openai-chat-completions",
@@ -117,6 +118,7 @@ class ModelRouter:
         web_search: bool = False,
         attribution_headers: Optional[dict] = None,
         affinity_key: Callable[[], Optional[str]] = lambda: None,
+        session: Optional[str] = None,
     ):
         self.req = req
         self.msgs = msgs
@@ -129,7 +131,8 @@ class ModelRouter:
         self._affinity_key = affinity_key
         # P2c：统一 ProtocolContext，供 create_provider 构造任何协议
         self._ctx = ProtocolContext(messages=msgs, tools=tools, tool_choice=tool_choice,
-                                    prompt=prompt, attribution_headers=attribution_headers)
+                                    prompt=prompt, attribution_headers=attribution_headers,
+                                    session=session)
 
     # ---- 前缀分发 ----
     def _match(self, low: str) -> RouteRule | None:
@@ -139,6 +142,8 @@ class ModelRouter:
             return self.RULES["rawchat"]
         if low == "aicm":
             return self.RULES["aicm"]
+        if low == "codex":
+            return self.RULES["codex"]
         if low == "ds":
             return self.RULES["ds"]
         if low == "ark" or low.startswith("ark-"):

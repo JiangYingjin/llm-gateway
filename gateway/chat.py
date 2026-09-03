@@ -363,6 +363,7 @@ class ChatCompletions:
         return create_provider(pn, ProtocolContext(
             messages=msgs, tools=self.tools, tool_choice=self.tool_choice,
             prompt=self.prompt, attribution_headers=self._openrouter_attribution_headers,
+            session=self.jchat_session_id,
         ))
 
     def _affinity_key(self) -> str | None:
@@ -390,6 +391,7 @@ class ChatCompletions:
             prompt=self.prompt, params=params, web_search=web_search,
             attribution_headers=self._openrouter_attribution_headers,
             affinity_key=self._affinity_key,
+            session=self.jchat_session_id,
         )
         provider, cfg, pn, preset, _rule = router.route()
         return provider, cfg, pn, preset

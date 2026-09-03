@@ -304,11 +304,30 @@ MODEL_CONFIGS["sol"] = {
 for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"aicm/sol:{_effort}"] = {
         "model_name": "gpt-5.6-sol",
+    "protocol": "openai-responses",
+    "channel": "aicodemirror",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_sol,
+}
+
+# ChatGPT Codex 订阅上游（PROP-081/084）：OpenAI OAuth 凭证（~/.pi/agent/auth.json），
+# 经 codex 通道（chatgpt.com/backend-api + /codex/responses + OAuth 自动刷新）。
+# 通过 codex/luna 等使用（ModelRouter codex 前缀 join_key=True）。
+for _effort in ("none", "minimal", "low", "medium", "high"):
+    MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
         "protocol": "openai-responses",
-        "channel": "aicodemirror",
+        "channel": "codex",
         "reasoning": {"effort": _effort},
-        "pricing": _pricing_sol,
+        "pricing": _pricing_luna,
     }
+MODEL_CONFIGS["codex/luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "protocol": "openai-responses",
+    "channel": "codex",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
 MODEL_CONFIGS["aicm/sol"] = {
     "model_name": "gpt-5.6-sol",
     "protocol": "openai-responses",

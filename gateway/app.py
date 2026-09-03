@@ -35,6 +35,9 @@ async def lifespan(app):
     finally:
         # 关闭按 proxy 分组的共享 httpx 连接池，优雅释放 keep-alive 连接
         await close_all()
+        # 关闭 WS 连接池（PROP-082/084）：进程退出时清理 Codex WS 长连接
+        from .providers.ws_transport import WS_POOL
+        WS_POOL.clear()
 
 
 routes = [

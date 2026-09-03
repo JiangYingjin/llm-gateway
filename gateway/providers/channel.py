@@ -35,6 +35,12 @@ class Channel:
     proxy: Optional[str] = None        # ""=直连；None=默认走 CLASH_PROXY_URL
     headers: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
+    # PROP-082/084 Codex WS：传输 / 上游路径 / OAuth 凭证提供器（credentials.py）
+    transport: str = "sse"             # sse / websocket / auto（WS 增量续聊时启用）
+    path: Optional[str] = None         # 覆盖上游路径（如 /codex/responses，默认协议端点）
+    oauth_provider: Optional[str] = None  # 命名 OAuth 账号（如 openai-codex → OAuthRefreshProvider）
+    credential_path: Optional[str] = None # OAuth 凭证文件路径（默认 ~/.pi/agent/auth.json）
+    use_zstd: bool = False             # 请求体 zstd 压缩（Codex 可选优化）
     # 路由决策元数据（PROP-060 策略路由，原 Upstream 承载）
     cost_level: float = 0.5             # 成本优先级（0~1，越高越优先）
     time_windows: dict = field(default_factory=dict)   # 时段偏好 {"HH:MM-HH:MM": factor, "_default": f}
@@ -95,6 +101,13 @@ CHANNELS: dict[str, Channel] = {
         base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
         cost_level=1.0,  # 公司付费=免费，全天最高
     ),
+    # PROP-081/084：OpenAI Codex 订阅（ChatGPT OAuth），走 backend-api /codex/responses
+    # OAuth 凭证由 credentials.OAuthRefreshProvider 自动刷新（~/.pi/agent/auth.json）
+    "codex": Channel(
+        base_url="https://chatgpt.com/backend-api", api_key="",
+        provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
+        path="/codex/responses", oauth_provider="openai-codex",
+    ),
 }
 
 
@@ -110,6 +123,16 @@ def _chan_to_cfg(ch: Channel) -> dict:
         out["_channel_headers"] = ch.headers
     if ch.extra:
         out.setdefault("extra_body", {}).update(ch.extra)
+    if ch.transport != "sse":
+        out["transport"] = ch.transport
+    if ch.path:
+        out["path"] = ch.path
+    if ch.oauth_provider:
+        out["oauth_provider"] = ch.oauth_provider
+    if ch.credential_path:
+        out["credential_path"] = ch.credential_path
+    if ch.use_zstd:
+        out["use_zstd"] = True
     return out
 
 

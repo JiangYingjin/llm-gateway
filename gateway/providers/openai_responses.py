@@ -8,6 +8,9 @@
 
 图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（rawchat 等服务端下载外部
 图片常被目标站拒绝），data URL 原样透传。
+
+传输（PROP-082/084）：默认 SSETransport；Codex 订阅（oauth_provider + transport=websocket/auto）
+走 WebSocketTransport（连接池 + previous_response_id 增量续聊 + auto 降级），两者产同一事件流。
 """
 
 import asyncio
@@ -15,7 +18,8 @@ import base64
 import json
 import logging
 import time
-from typing import Any, AsyncIterator, Dict, Tuple
+import uuid
+from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 import httpx
 
@@ -25,16 +29,25 @@ from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from ..http_client import get_client
 from ..events import Event, EventKind
+from ..credentials import build_credential_provider
 from .base import (
     stream_log,
 )
 from .channel import resolve_channel
 from .transport import SSETransport, UpstreamHTTPError
+from .ws_transport import (
+    WS_POOL, aiter_ws_json, is_ws_fallback, record_ws_fallback,
+)
 
 logger = logging.getLogger(__name__)
 
 _TTFT_TIMEOUT = 8.0
 _TTFT_RETRIES = 8
+_WS_IDLE_TIMEOUT = 300.0  # WS 事件间空闲上限（秒）
+
+# WS 传输观测（PROP-082 §8）：增量/全量请求、连接复用/新建、降级计数
+WS_STATS = {"requests": 0, "delta_requests": 0, "full_requests": 0,
+            "connections_reused": 0, "connections_created": 0, "fallbacks": 0}
 
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
@@ -176,137 +189,240 @@ async def _materialize_images(messages: list) -> list:
     return out
 
 
+# ---- 增量续聊（复刻 Pi getCachedWebSocketInputDelta / buildCachedWebSocketRequestBody）----
+
+def _request_body_without_input(body: dict) -> dict:
+    return {k: v for k, v in body.items() if k not in ("input", "previous_response_id")}
+
+
+def _json_eq(a, b) -> bool:
+    return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
+
+
+def _get_input_delta(body: dict, cont: dict) -> list | None:
+    """body 相对 continuation 的增量 input。失配返回 None（回退全量）。"""
+    if not _json_eq(_request_body_without_input(body), _request_body_without_input(cont["last_request_body"])):
+        return None
+    current = body.get("input") or []
+    baseline = list((cont["last_request_body"].get("input") or [])) + list(cont.get("last_response_items") or [])
+    if len(current) < len(baseline):
+        return None
+    if not _json_eq(current[:len(baseline)], baseline):
+        return None
+    return current[len(baseline):]
+
+
+def _build_cached_body(conn, body: dict) -> dict:
+    """增量请求体：仅新增 input + previous_response_id。失配清 continuation 回退全量。"""
+    cont = conn.continuation
+    if not cont:
+        return body
+    delta = _get_input_delta(body, cont)
+    if not delta or not cont.get("last_response_id"):
+        conn.continuation = None
+        return body
+    return {**body, "previous_response_id": cont["last_response_id"], "input": delta}
+
+
+def _output_to_input_items(text: str, tool_calls: list, reasoning: str) -> list:
+    """本轮输出（text/tool_calls/reasoning）→ ResponseInput items（与 build_responses_input 的
+    assistant 表示逐字节一致，供增量续聊前缀匹配）。"""
+    items = []
+    if reasoning and reasoning.strip():
+        items.append({"type": "reasoning", "content": [{"type": "reasoning_text", "text": reasoning}]})
+    if text and text.strip():
+        items.append({"type": "message", "role": "assistant",
+                      "content": [{"type": "output_text", "text": text}]})
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") or {}
+        items.append({"type": "function_call", "call_id": tc.get("id", ""),
+                      "name": fn.get("name", ""),
+                      "arguments": fn.get("arguments", "{}")})
+    return items
+
+
+# ---- 公共 payload / 事件流（SSE 与 WS 共用）----
+
+async def _build_payload(config: dict, model_name: str, messages: list,
+                         tools: list, tool_choice: str) -> dict:
+    reasoning = config.get("reasoning")
+    thinking = bool(isinstance(reasoning, dict) and reasoning.get("effort")
+                    and str(reasoning.get("effort")).lower() != "none")
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "input": build_responses_input(await _materialize_images(messages), thinking=thinking),
+        "stream": True,
+    }
+    if not config.get("oauth_provider"):
+        # Codex 订阅后端不支持 max_output_tokens（400 Unsupported parameter，PROP-081 实测）
+        payload["max_output_tokens"] = config.get("max_tokens") or 8192
+    if config.get("oauth_provider"):
+        # Codex 订阅后端拒绝 store:true（PROP-081 复刻 Pi）
+        payload["store"] = False
+    if reasoning and reasoning.get("effort"):
+        # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
+        payload["reasoning"] = {"effort": reasoning["effort"]}
+    temp = config.get("temperature")
+    if temp:
+        payload["temperature"] = temp
+    for k in ("stop", "extra_body", "modalities"):
+        v = config.get(k)
+        if v:
+            payload[k] = v
+    if tools:
+        payload["tools"] = _tools_to_responses(tools)
+        if tool_choice and tool_choice != "auto":
+            payload["tool_choice"] = tool_choice
+    return payload
+
+
+async def _iter_responses_events(chunks, *, config: dict, model_name: str,
+                                 upstream_url: str, payload: dict) -> AsyncIterator[Event]:
+    """上游 JSON chunk 流 → 内部事件流（PROP-080/082；SSE 与 WS 共用同一分派）。"""
+    raw_events: list = []
+    last_raw_usage: dict | None = None
+    _generation_id = ""
+
+    def _write_log(err_msg: str = "") -> None:
+        stream_log("openai-responses", config, model_name, upstream_url, payload,
+                   status_code=500 if err_msg else 200,
+                   raw_events=raw_events, error_message=err_msg)
+
+    tool_calls: list = []
+    current_call: dict | None = None
+    completed = False
+    last_event_type = ""
+
+    async for chunk in chunks:
+        raw_events.append(chunk)
+        if not _generation_id:
+            _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
+            if _generation_id:
+                yield Event(EventKind.GENERATION_ID, _generation_id)
+        typ = chunk.get("type", "")
+        last_event_type = typ
+        error_message = _sse_error_message(chunk)
+        if error_message:
+            raise UpstreamResponsesError(error_message)
+        if typ == "response.completed":
+            completed = True
+            last_raw_usage = (chunk.get("response") or {}).get("usage")
+            yield Event(EventKind.USAGE, usage_from_responses(last_raw_usage))
+        elif typ == "response.output_item.added":
+            item = chunk.get("item") or {}
+            if item.get("type") == "function_call":
+                current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
+                tool_calls.append(current_call)
+                yield Event(EventKind.TOOL_CALL_START,
+                            {"index": len(tool_calls) - 1, "id": current_call["id"],
+                             "name": current_call["name"]})
+        elif typ == "response.function_call_arguments.delta":
+            if current_call is not None:
+                current_call["arguments"] += chunk.get("delta", "")
+                yield Event(EventKind.TOOL_CALL_DELTA,
+                            {"index": len(tool_calls) - 1, "id": current_call["id"],
+                             "function": {"arguments": chunk.get("delta", "")}})
+        elif typ == "response.output_text.delta":
+            delta = chunk.get("delta", "")
+            if delta:
+                yield Event(EventKind.TEXT_DELTA, delta)
+        elif typ in _REASONING_TYPES:
+            delta = chunk.get("delta", "")
+            if delta:
+                yield Event(EventKind.REASONING_DELTA, delta)
+        elif typ in ("response.output_image.delta", "response.output_image.done"):
+            item = chunk.get("item") or chunk.get("part") or {}
+            img_url = (item.get("image_url") or {}).get("url", "") if isinstance(item.get("image_url"), dict) else item.get("image_url", "")
+            b64 = item.get("image_bytes") or item.get("b64_json")
+            if img_url or b64:
+                yield Event(EventKind.IMAGE_PART,
+                            {"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
+
+    if not completed:
+        suffix = f" (last event: {last_event_type})" if last_event_type else ""
+        raise UpstreamResponsesError(f"Responses stream ended without response.completed{suffix}")
+
+    final_usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+    # 完整工具调用以 TOOL_CALL_END 发出（消费端 gen 的 tcl 累积依赖它）
+    for i, tc in enumerate(tool_calls):
+        yield Event(EventKind.TOOL_CALL_END,
+                    {"index": i, "id": tc["id"],
+                     "function": {"name": tc["name"], "arguments": tc["arguments"]}})
+    # 空 content 哨兵帧带 final usage（与 openai_chat 一致，供 response 组装 usage 帧）
+    yield Event(EventKind.TEXT_DELTA, "", final_usage)
+    yield Event(EventKind.USAGE, final_usage)
+    yield Event(EventKind.DONE, None, final_usage)
+    _write_log()
+
+
 class OpenAIResponsesProtocol:
-    """OpenAI Responses 协议（PROP-070）：构造 responses payload + httpx SSE 解析 + CHUNK。
+    """OpenAI Responses 协议（PROP-070）：构造 responses payload + 事件流 + CHUNK。
     通道由 channel 层解析并入 config；协议不内置默认通道（保留 RAWCHAT 默认作安全网）。
+    transport：sse（默认）/ websocket / auto（PROP-082，Codex 增量续聊）。
     """
 
     def __init__(self, ctx):
         self.messages = ctx.messages
         self.tools = ctx.tools
         self.tool_choice = ctx.tool_choice
+        self.session = ctx.session  # WS 连接池 session 键 + 增量续聊键（PROP-020/082）
 
-    async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
+    async def generate(self, config: dict) -> AsyncIterator[Event]:
         config = resolve_channel(config)
         base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
-        api_key = config.get("api_key") or RAWCHAT_API_KEY
         model_name = config.get("model_name")
         if not model_name:
             raise ValueError("model_name is required in config")
 
-        reasoning = config.get("reasoning")
-        thinking = bool(isinstance(reasoning, dict) and reasoning.get("effort")
-                        and str(reasoning.get("effort")).lower() != "none")
-        payload: Dict[str, Any] = {
-            "model": model_name,
-            "input": build_responses_input(await _materialize_images(self.messages), thinking=thinking),
-            "stream": True,
-            "max_output_tokens": config.get("max_tokens") or 8192,
-        }
-        if reasoning and reasoning.get("effort"):
-            # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
-            payload["reasoning"] = {"effort": reasoning["effort"]}
-        temp = config.get("temperature")
-        if temp:
-            payload["temperature"] = temp
-        for k in ("stop", "extra_body", "modalities"):
-            v = config.get(k)
-            if v:
-                payload[k] = v
-        if self.tools:
-            payload["tools"] = _tools_to_responses(self.tools)
-            if self.tool_choice and self.tool_choice != "auto":
-                payload["tool_choice"] = self.tool_choice
+        transport = config.get("transport") or "sse"
+        is_codex = bool(config.get("oauth_provider"))
+        use_ws = is_codex and transport in ("websocket", "auto")
+        if use_ws and transport == "auto" and self.session and is_ws_fallback(self.session):
+            # session 级降级：该 session WS 已失败 → 直接走 SSE
+            logger.info("Codex WS 已降级（session=%s），走 SSE", self.session)
+            use_ws = False
+        if use_ws:
+            async for ev in self._generate_ws(config, base_url, model_name):
+                yield ev
+            return
+        async for ev in self._generate_sse(config, base_url, model_name):
+            yield ev
 
-        upstream_url = f"{base_url}/responses"
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    # ---- SSE 路径（P3 起经 SSETransport，行为与历史一致）----
 
-        raw_events: list = []
-        last_raw_usage: dict | None = None
-        _generation_id = ""
+    async def _generate_sse(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
+        api_key = config.get("api_key") or RAWCHAT_API_KEY
+        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice)
 
-        def _write_log(err_msg: str = "") -> None:
-            stream_log("openai-responses", config, model_name, upstream_url, payload,
-                       status_code=500 if err_msg else 200,
-                       raw_events=raw_events, error_message=err_msg)
-
-        async def _iter_events(chunks) -> AsyncIterator[Any]:
-            """SSE chunk 流 → 内部事件流（PROP-080/082）。chunk 由 transport 产出。"""
-            nonlocal last_raw_usage, _generation_id
-            tool_calls: list = []
-            current_call: dict | None = None
-            completed = False
-            last_event_type = ""
-
-            async for chunk in chunks:
-                if not _generation_id:
-                    _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
-                    if _generation_id:
-                        yield Event(EventKind.GENERATION_ID, _generation_id)
-                typ = chunk.get("type", "")
-                last_event_type = typ
-                error_message = _sse_error_message(chunk)
-                if error_message:
-                    raise UpstreamResponsesError(error_message)
-                if typ == "response.completed":
-                    completed = True
-                    last_raw_usage = (chunk.get("response") or {}).get("usage")
-                    yield Event(EventKind.USAGE, usage_from_responses(last_raw_usage))
-                elif typ == "response.output_item.added":
-                    item = chunk.get("item") or {}
-                    if item.get("type") == "function_call":
-                        current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
-                        tool_calls.append(current_call)
-                        yield Event(EventKind.TOOL_CALL_START,
-                                    {"index": len(tool_calls) - 1, "id": current_call["id"],
-                                     "name": current_call["name"]})
-                elif typ == "response.function_call_arguments.delta":
-                    if current_call is not None:
-                        current_call["arguments"] += chunk.get("delta", "")
-                        yield Event(EventKind.TOOL_CALL_DELTA,
-                                    {"index": len(tool_calls) - 1, "id": current_call["id"],
-                                     "function": {"arguments": chunk.get("delta", "")}})
-                elif typ == "response.output_text.delta":
-                    delta = chunk.get("delta", "")
-                    if delta:
-                        yield Event(EventKind.TEXT_DELTA, delta)
-                elif typ in _REASONING_TYPES:
-                    delta = chunk.get("delta", "")
-                    if delta:
-                        yield Event(EventKind.REASONING_DELTA, delta)
-                elif typ in ("response.output_image.delta", "response.output_image.done"):
-                    item = chunk.get("item") or chunk.get("part") or {}
-                    img_url = (item.get("image_url") or {}).get("url", "") if isinstance(item.get("image_url"), dict) else item.get("image_url", "")
-                    b64 = item.get("image_bytes") or item.get("b64_json")
-                    if img_url or b64:
-                        yield Event(EventKind.IMAGE_PART,
-                                    {"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
-
-            if not completed:
-                suffix = f" (last event: {last_event_type})" if last_event_type else ""
-                raise UpstreamResponsesError(f"Responses stream ended without response.completed{suffix}")
-
-            final_usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
-            # 完整工具调用以 TOOL_CALL_END 发出（消费端 gen 的 tcl 累积依赖它）
-            for i, tc in enumerate(tool_calls):
-                yield Event(EventKind.TOOL_CALL_END,
-                            {"index": i, "id": tc["id"],
-                             "function": {"name": tc["name"], "arguments": tc["arguments"]}})
-            # 空 content 哨兵帧带 final usage（与 openai_chat 一致，供 response 组装 usage 帧）
-            yield Event(EventKind.TEXT_DELTA, "", final_usage)
-            yield Event(EventKind.USAGE, final_usage)
-            yield Event(EventKind.DONE, None, final_usage)
-            _write_log()
+        upstream_path = config.get("path") or "/responses"
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
+        upstream_url = f"{base_url}{upstream_path}"
+        headers = {"Content-Type": "application/json"}
+        if config.get("oauth_provider"):
+            # Codex 等 OAuth 订阅上游（PROP-081/084）：CredentialProvider 动态取认证头（过期自动刷新）
+            provider = build_credential_provider(config)
+            headers.update(provider.auth_headers(config))
+            headers["OpenAI-Beta"] = "responses=experimental"
+            headers["Accept"] = "text/event-stream"
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
 
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
         ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
 
         async def _run_once() -> AsyncIterator[Event]:
             """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
-            transport = SSETransport(proxy=None)
+            _proxy = config.get("proxy")
+            if _proxy == "":
+                _proxy = None  # ""=直连（resolve_channel 保留）；None 或缺省=保持历史默认直连
+            transport = SSETransport(proxy=_proxy)
             try:
-                chunks = _iter_events(transport.stream(
-                    upstream_url, headers, payload, on_raw_chunk=lambda c: raw_events.append(c)))
+                chunks = _iter_responses_events(
+                    transport.stream(upstream_url, headers, payload),
+                    config=config, model_name=model_name, upstream_url=upstream_url, payload=payload)
                 got_first = {"ok": False}
                 try:
                     while True:
@@ -348,17 +464,137 @@ class OpenAIResponsesProtocol:
                         logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", ttft_retries, e)
                         yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
                                     {"phase": "before_emit"})
-                        _write_log(str(e))
+                        stream_log("openai-responses", config, model_name, upstream_url, payload,
+                                   status_code=500, error_message=str(e))
                         return
                     logger.warning("OpenAIResponses TTFT 超时，取消旧请求重新发起（%s/%s）: %s",
                                    ttft_attempt, ttft_retries, e)
-                    _write_log(f"TTFT 超时重试 {ttft_attempt}/{ttft_retries}: {e}")
+                    stream_log("openai-responses", config, model_name, upstream_url, payload,
+                               status_code=500, error_message=f"TTFT 超时重试 {ttft_attempt}/{ttft_retries}: {e}")
         except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
-            usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
-            yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", usage,
+            yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
                         {"phase": "before_emit"})
-            _write_log(str(e))
+            stream_log("openai-responses", config, model_name, upstream_url, payload,
+                       status_code=500, error_message=str(e))
+
+    # ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
+
+    async def _generate_ws(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
+        auth_provider = build_credential_provider(config)
+        auth_headers = auth_provider.auth_headers(config)
+        account_id = auth_headers.get("chatgpt-account-id") or ""
+        request_id = str(uuid.uuid4())
+        ws_headers = {
+            **auth_headers,
+            "OpenAI-Beta": "responses_websockets=2026-02-06",
+            "x-client-request-id": request_id,
+            "session-id": request_id,
+            "User-Agent": "pi (linux; x86_64)",
+        }
+        upstream_path = config.get("path") or "/codex/responses"
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
+        ws_url = (base_url.replace("https://", "wss://").replace("http://", "ws://") + upstream_path)
+        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice)
+        _proxy = config.get("proxy")
+        if _proxy == "":
+            _proxy = None
+
+        transport = config.get("transport") or "auto"
+        ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
+
+        try:
+            conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Codex WS 建连失败（%s）: %s", self.session, e)
+            if transport == "auto":
+                record_ws_fallback(self.session)
+                WS_STATS["fallbacks"] += 1
+            yield Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 建连失败：{e}", None,
+                        {"phase": "before_emit"})
+            return
+
+        keep = True
+        released = {"v": False}
+
+        def _do_release(_keep: bool) -> None:
+            """幂等 release：避免 async gen 在消费端 break 后 finally 延迟导致连接 busy 残留。"""
+            if released["v"]:
+                return
+            released["v"] = True
+            WS_POOL.release(self.session, account_id, conn, keep=_keep)
+
+        try:
+            send_body = _build_cached_body(conn, payload) if self.session else payload
+            logger.info("Codex WS [%s] reuse=%s cont_before=%s prev=%s", self.session,
+                        _reused, bool(conn.continuation), bool(send_body.get("previous_response_id")))
+            WS_STATS["requests"] += 1
+            if send_body.get("previous_response_id"):
+                WS_STATS["delta_requests"] += 1
+            else:
+                WS_STATS["full_requests"] += 1
+            if _reused:
+                WS_STATS["connections_reused"] += 1
+            else:
+                WS_STATS["connections_created"] += 1
+            await conn.socket.send(json.dumps({"type": "response.create", **send_body}))
+
+            chunks = aiter_ws_json(conn.socket, idle_timeout=_WS_IDLE_TIMEOUT)
+            it = _iter_responses_events(chunks, config=config, model_name=model_name,
+                                        upstream_url=ws_url, payload=payload)
+            got_first = {"ok": False}
+            text_parts: list = []
+            tool_calls: list = []
+            reasoning_parts: list = []
+            gen_id = ""
+            try:
+                while True:
+                    try:
+                        if not got_first["ok"]:
+                            ev = await asyncio.wait_for(anext(it), timeout=ttft_timeout)
+                        else:
+                            ev = await anext(it)
+                    except StopAsyncIteration:
+                        break
+                    got_first["ok"] = True
+                    # 收集增量续聊所需信息（text/tool_calls/reasoning/generation_id）
+                    if ev.kind is EventKind.TEXT_DELTA and ev.payload:
+                        text_parts.append(str(ev.payload))
+                    elif ev.kind is EventKind.TOOL_CALL_END and ev.payload:
+                        tool_calls.append(ev.payload)
+                    elif ev.kind is EventKind.REASONING_DELTA and ev.payload:
+                        reasoning_parts.append(str(ev.payload))
+                    elif ev.kind is EventKind.GENERATION_ID and ev.payload:
+                        gen_id = str(ev.payload)
+                    if ev.kind is EventKind.DONE:
+                        # ⚠️ 消费端可能在 DONE 后 break，async gen 停在 yield 处、finally
+                        # 延迟执行（连接 busy 残留）。故 continuation 更新与 release 都必须在
+                        # yield DONE 之前完成（幂等 release，finally 兜底）。
+                        if self.session and gen_id:
+                            conn.continuation = {
+                                "last_request_body": payload,
+                                "last_response_id": gen_id,
+                                "last_response_items": _output_to_input_items(
+                                    "".join(text_parts), tool_calls, "".join(reasoning_parts)),
+                            }
+                        _do_release(True)
+                    yield ev
+            except TimeoutError:
+                await it.aclose()
+                raise TTFTTimeoutError(f"Codex WS {ttft_timeout:g}s 内未收到首个输出事件")
+        except Exception as e:  # noqa: BLE001
+            if conn.continuation:
+                conn.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）
+            keep = False
+            if transport == "auto":
+                record_ws_fallback(self.session)
+                WS_STATS["fallbacks"] += 1
+            logger.warning("Codex WS 流失败（%s）: %s", self.session, e)
+            yield Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 请求失败：{e}", None,
+                        {"phase": "before_emit"})
+        finally:
+            _do_release(keep)
 
 
 # 兼容别名（PROP-070）
