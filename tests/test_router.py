@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""ModelRouter 路由单测（PROP-083 P1）：验证声明式路由表对代表性模型名的路由结果。
+
+覆盖：命中/未命中、各前缀默认协议与回退通道、rawchat force_channel、
+jyjcx preset_model + web_search、simple gemini_fallback、未知前缀兜底。
+
+用法: python3 tests/test_router.py
+"""
+import sys
+
+sys.path.insert(0, "/opt/llm-gateway")
+
+from gateway.router import ModelRouter
+
+
+def route(model, ws=False):
+    return ModelRouter(
+        model, msgs=[{"role": "user", "content": "hi"}], tools=[], tool_choice="auto",
+        prompt="", params={}, web_search=ws, attribution_headers=None,
+        affinity_key=lambda: None,
+    ).route()
+
+
+def check(name, cond, detail=""):
+    print(f"{'✅' if cond else '❌'} {name}" + (f"  {detail}" if detail else ""))
+    if not cond:
+        raise SystemExit(f"断言失败: {name}")
+
+
+# ---- 无前缀，命中 MODEL_CONFIGS（注意 luna 经 MODEL_ALIASES → or/luna）----
+provider, cfg, pn, preset, _ = route("luna")
+check("luna 别名→or/luna 命中 → openai-chat", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "openrouter",
+      f"provider={type(provider).__name__} channel={cfg.get('channel')}")
+check("luna preset", preset == "or/luna", f"preset={preset}")
+
+provider, cfg, pn, preset, _ = route("sol:high")
+check("sol:high 命中 → openai-responses + rawchat", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "rawchat",
+      f"provider={type(provider).__name__} channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("flash")
+check("flash 命中 → gemini", type(provider).__name__ == "GeminiProtocol", f"provider={type(provider).__name__}")
+
+# ---- 前缀命中 ----
+provider, cfg, pn, preset, _ = route("ds/flash")
+check("ds/flash 命中 → openai-responses + deepseek", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "deepseek", f"channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("aicm/terra")
+check("aicm/terra 命中 → openai-responses + aicodemirror", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "aicodemirror", f"channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("or/dsv4f")
+check("or/dsv4f 命中 → openai-chat + openrouter", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "openrouter", f"channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("oc/dsv4f")
+check("oc/dsv4f 命中 → openai-chat + opencode", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "opencode", f"channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("ark-jiangyj/dsv4f")
+check("ark-jiangyj/dsv4f 命中内联", cfg.get("channel") == "ark-jiangyj", f"channel={cfg.get('channel')}")
+
+# ---- 策略路由（upstreams）----
+provider, cfg, pn, preset, _ = route("ark/dsv4f")
+check("ark/dsv4f 策略路由选中候选", bool(cfg.get("_upstream_id")) and bool(cfg.get("base_url")), f"upstream={cfg.get('_upstream_id')}")
+
+# ---- rawchat force_channel / join_key=False ----
+provider, cfg, pn, preset, _ = route("rawchat/luna")
+check("rawchat/luna 命中 or/luna 且强制 channel=rawchat", cfg.get("channel") == "rawchat" and preset == "or/luna",
+      f"channel={cfg.get('channel')} preset={preset}")
+
+provider, cfg, pn, preset, _ = route("rawchat/terra")
+check("rawchat/terra 命中 terra 且强制 channel=rawchat", cfg.get("channel") == "rawchat" and cfg.get("model_name") == "gpt-5.6-terra",
+      f"channel={cfg.get('channel')} model={cfg.get('model_name')}")
+
+provider, cfg, pn, preset, _ = route("rawchat/xxx")
+check("rawchat/xxx 未命中 → 回退 openai-responses", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("model_name") == "xxx",
+      f"model={cfg.get('model_name')}")
+
+# ---- simple：未知前缀兜底 / gemini 探测 ----
+provider, cfg, pn, preset, _ = route("foo/bar")
+check("foo/bar 未知前缀 → openai-chat 兜底", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("model_name") == "foo/bar", f"model={cfg.get('model_name')}")
+
+provider, cfg, pn, preset, _ = route("gemini-flash-x")
+check("gemini-* 无命中 → GeminiProtocol 探测", type(provider).__name__ == "GeminiProtocol", f"provider={type(provider).__name__}")
+
+# ---- jyjcx：preset_model + web_search ----
+provider, cfg, pn, preset, _ = route("jyj.cx/flash")
+check("jyj.cx/flash → gemini", type(provider).__name__ == "GeminiProtocol", f"provider={type(provider).__name__}")
+
+provider, cfg, pn, preset, _ = route("jyj.cx/unknown", ws=True)
+check("jyj.cx/unknown ws → preset flash gemini", type(provider).__name__ == "GeminiProtocol" and preset == "flash", f"provider={type(provider).__name__} preset={preset}")
+
+# ---- 兜底 protocol 值 ----
+provider, cfg, pn, preset, _ = route("ds/nonexist")
+check("ds/nonexist 未命中 → 回退 openai-responses", type(provider).__name__ == "OpenAIResponsesProtocol", f"provider={type(provider).__name__}")
+
+provider, cfg, pn, preset, _ = route("or/nonexist")
+check("or/nonexist 未命中 → 回退 openai-chat", type(provider).__name__ == "OpenAIChatProtocol", f"provider={type(provider).__name__}")
+
+print("\n✅ 全部路由断言通过")

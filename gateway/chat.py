@@ -3,15 +3,14 @@ from typing import Any, Dict, Tuple, NamedTuple
 from starlette.responses import Response
 from PIL import Image
 
-from .settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
+from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
 from .providers.channel import CHANNELS
-from .settings import ARK_CODING_BASE_URL, ARK_JIANGYJ_API_KEY, OPENCODE_BASE_URL
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
-from .providers import GeminiProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
+from .providers import GeminiProtocol
 from .providers.base import (
     CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
@@ -19,24 +18,17 @@ from .providers.base import (
 from .affinity import set as affinity_set, weak_affinity_key
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success
-from .routing import choose, score
+from .routing import score
 from .failover import notify_failover, notify_all_down
-from .secrets import USERNAME, JYJ_API_KEY, OPENCODE_API_KEY
+from .secrets import USERNAME, JYJ_API_KEY
+from .router import ModelRouter, resolve_and_merge as _resolve_merge
+from .providers.registry import create_provider
 
 
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
-_PROVIDER_CLASSES = {
-    "openai-chat": OpenAIChatProtocol,          # PROP-070 协议名
-    "openai-chat-completions": OpenAIChatProtocol,   # 旧 provider 名兼容
-    "gemini": GeminiProtocol,
-    "openai-responses": OpenAIResponsesProtocol,
-}
-# 兜底 provider：模型配置既无 upstreams 候选、又未显式写 provider 时使用。
-# openai-chat-completions = 通用 OpenAI chat/completions 实现（默认连 OpenRouter 端点），
-# 覆盖旧 openrouter 兜底的全部行为。
-DEFAULT_PROVIDER = "openai-chat-completions"
+
 logger = logging.getLogger(__name__)
 
 
@@ -346,12 +338,9 @@ class ChatCompletions:
         return r
 
     def _create_provider(self, pn, msgs, config):
-        cls = _PROVIDER_CLASSES.get(pn)
-        if not cls: raise ValueError(f"Invalid provider: {pn}")
-        if pn == "openai-chat-completions":
-            return cls(msgs, self.tools, self.tool_choice, attribution_headers=self._openrouter_attribution_headers)
-        if pn == "gemini": return cls(msgs, self.tools, self.prompt)
-        return cls(msgs, self.tools, self.tool_choice)
+        """构造 provider（经 registry.create_provider，含 openai-chat/gemini 特判）。"""
+        return create_provider(pn, msgs, self.tools, self.tool_choice,
+                               prompt=self.prompt, attribution_headers=self._openrouter_attribution_headers)
 
     def _affinity_key(self) -> str | None:
         """会话亲和键（PROP-020）：session_id > user_id > mem0_user_id > 弱哈希。"""
@@ -364,39 +353,8 @@ class ChatCompletions:
         return weak_affinity_key(self.messages)
 
     def _resolve_and_merge(self, cfg: dict) -> tuple:
-        """按 PROP-010/020/030/060 选择活跃上游并合入 config。返回 (cfg, provider_name)。
-
-        - 候选列表优先取亲和命中的健康上游（PROP-020）；
-        - 否则按 PROP-060 动态得分（成本×时段×配额×健康）选最高分；
-        - 全部不可用时取最近到期的（尽力而为）。
-        """
-        upstreams = cfg.get("upstreams")
-        if not upstreams:
-            # 无候选上游：用显式 protocol/provider，缺省回落到 DEFAULT_PROVIDER
-            pn = cfg.get("protocol") or cfg.get("provider") or DEFAULT_PROVIDER
-            return cfg, pn
-        model = cfg.get("model_name") or ""
-        ak = self._affinity_key()
-        chosen, reason = choose(upstreams, model, ak)
-        ch = CHANNELS[chosen]
-        cfg = dict(cfg)
-        cfg["_upstream_id"] = chosen
-        cfg["_provider_label"] = chosen
-        cfg["routing_reason"] = reason
-        cfg["model_name"] = cfg.get("model_name") or chosen
-        cfg["base_url"] = ch.base_url
-        cfg["api_key"] = ch.api_key
-        if ch.proxy is not None:
-            cfg["proxy"] = ch.proxy
-        if ch.extra:
-            cfg["extra_body"] = ch.extra
-        if ch.max_tokens and not cfg.get("max_tokens"):
-            cfg["max_tokens"] = ch.max_tokens
-        if ch.reasoning and not cfg.get("reasoning"):
-            cfg["reasoning"] = ch.reasoning
-        if ak:
-            affinity_set(model, ak, chosen)
-        return cfg, ch.provider
+        """按 PROP-010/020/030/060 选活跃上游并合入 config（委托 ModelRouter 共用实现）。"""
+        return _resolve_merge(cfg, self._affinity_key)
 
     def _next_failover(self, base_cfg: dict, tried: set) -> tuple | None:
         """failover：按 PROP-060 得分序，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。
@@ -434,126 +392,19 @@ class ChatCompletions:
         return None
 
     def _route_request(self, msgs, web_search, params) -> tuple:
-        req = self._req_model
-        if "/" not in req: return self._route_simple(req, msgs, web_search, params)
-        f, s = req.split("/", 1)
-        if "jyj.cx" in f.lower(): return self._route_jyjcx(s, msgs, web_search, params)
-        if f.lower() in ("rawchat", "openai-responses"):
-            return self._route_rawchat(s, msgs, params)
-        if f.lower() == "aicm": return self._route_aicm(s, msgs, params)
-        if f.lower() == "ds": return self._route_ds(s, msgs, params)
-        if f.lower() == "ark" or f.lower().startswith("ark-"):
-            return self._route_ark(s, msgs, params, prefix=f)
-        if f.lower() == "oc": return self._route_oc(s, msgs, params)
-        if f.lower() == "or": return self._route_or(s, msgs, params)
-        cfg = {"model_name": req}; cfg.update(params)
-        return OpenAIChatProtocol(msgs, self.tools, self.tool_choice), cfg, "openai-chat-completions", ""
+        """声明式路由（PROP-083 P1）：模型名 → (provider, cfg, provider_name, preset)。
 
-    def _route_ds(self, mk, msgs, params) -> tuple:
-        """ds/ 前缀 = DeepSeek 官方直连（Responses 协议，如 ds/flash:none）。"""
-        key = f"ds/{mk}"
-        ck = resolve_alias(key)
-        if ck not in MODEL_CONFIGS:
-            ck = key if key in MODEL_CONFIGS else None
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk}; cfg.update(params)
-        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
-
-    def _route_aicm(self, mk, msgs, params) -> tuple:
-        """aicm/ 前缀 = aicodemirror 上游（OpenAI Responses 协议，如 aicm/terra）。"""
-        key = f"aicm/{mk}"
-        ck = resolve_alias(key)
-        if ck not in MODEL_CONFIGS:
-            ck = key if key in MODEL_CONFIGS else None
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk}; cfg.update(params)
-        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
-
-    def _route_ark(self, mk, msgs, params, prefix="ark") -> tuple:
-        """ark 系路由：ark/xxx（旧名）与 ark-<账号>/dsv4f（新名，如 ark-jiangyj/dsv4f）。
-
-        形如 ark-jiangyj/dsv4f 时 key=f"{prefix}/{mk}"，直接命中 MODEL_CONFIGS 新条目
-        （内联模型，无 upstreams）；ark/jiangyj 等旧名经 MODEL_ALIASES 解析到新名。
+        由 ModelRouter 规则表驱动（见 gateway/router.py），取代原 9 个 _route_* 方法；
+        新增上游 = 加 RouteRule + MODEL_CONFIGS 条目，不写路由方法。
         """
-        key = f"{prefix}/{mk}"
-        a = resolve_alias(key)
-        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk, "base_url": ARK_CODING_BASE_URL, "api_key": ARK_JIANGYJ_API_KEY, "proxy": ""}
-        cfg.update(params)
-        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
-
-    def _route_oc(self, mk, msgs, params) -> tuple:
-        """oc/ 前缀 = OpenCode Go 订阅上游（如 oc/flash → deepseek-v4-flash 走订阅额度）。"""
-        key = f"oc/{mk}"
-        a = resolve_alias(key)
-        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk, "base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""}
-        cfg.update(params)
-        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
-
-    def _route_or(self, mk, msgs, params) -> tuple:
-        """or/ 前缀 = OpenRouter 通道（如 or/dsv4f → deepseek/deepseek-v4-flash-0731 走储值额度）。"""
-        key = f"or/{mk}"
-        a = resolve_alias(key)
-        ck = a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk}
-        cfg.update(params)
-        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
-
-    def _route_rawchat(self, mk, msgs, params) -> tuple:
-        a = resolve_alias(mk)
-        ck = a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            # rawchat/ 前缀显式声明 rawchat 上游：命中配置若指向其它通道则强制切回 rawchat
-            # （如 terra/sol 默认已切到 aicodemirror，rawchat/terra 仍应走 rawchat）
-            if isinstance(cfg.get("channel"), str) and cfg.get("channel") != "rawchat":
-                cfg["channel"] = "rawchat"
-            cfg, pn = self._resolve_and_merge(cfg)
-            return self._create_provider(pn, msgs, cfg), cfg, pn, ck
-        cfg = {"model_name": mk}; cfg.update(params)
-        return self._create_provider("openai-responses", msgs, cfg), cfg, "openai-responses", ""
-
-    def _route_simple(self, raw, msgs, ws, params) -> tuple:
-        a = resolve_alias(raw)
-        ck = a if a in MODEL_CONFIGS else (raw if raw in MODEL_CONFIGS else None)
-        if ck:
-            cfg = MODEL_CONFIGS[ck].copy(); cfg.update(params)
-            cfg, pn = self._resolve_and_merge(cfg)
-            preset = ck
-            return self._create_provider(pn, msgs, cfg), cfg, pn, preset
-        if "gemini" in raw.lower():
-            cfg = {"model_name": raw}; cfg.update(params)
-            return GeminiProtocol(msgs, self.tools, self.prompt), cfg, "gemini", ""
-        cfg = {"model_name": raw}; cfg.update(params)
-        return self._create_provider("openai-chat-completions", msgs, cfg), cfg, "openai-chat-completions", ""
-
-    def _route_jyjcx(self, mk, msgs, ws, params) -> tuple:
-        mk = resolve_alias(mk) or mk
-        if mk not in MODEL_CONFIGS: mk = "flash"
-        cfg = MODEL_CONFIGS[mk].copy(); cfg.update(params)
-        cfg, pn = self._resolve_and_merge(cfg)
-        if ws and pn != "ark": return GeminiProtocol(msgs, self.tools, self.prompt), cfg, pn, mk
-        if ws and pn == "ark": cfg["use_web_search"] = True
-        return self._create_provider(pn, msgs, cfg), cfg, pn, mk
+        router = ModelRouter(
+            self._req_model, msgs, self.tools, self.tool_choice,
+            prompt=self.prompt, params=params, web_search=web_search,
+            attribution_headers=self._openrouter_attribution_headers,
+            affinity_key=self._affinity_key,
+        )
+        provider, cfg, pn, preset, _rule = router.route()
+        return provider, cfg, pn, preset
 
     async def process(self) -> Response:
         req = self._req_model; ws = self._requires_web_search(self.prompt)
