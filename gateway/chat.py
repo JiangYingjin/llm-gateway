@@ -37,7 +37,7 @@ class GenResult(NamedTuple):
     ttft: float = 0.0
     tool_calls: list = []
     images: list = []
-    upstream_id: str = ""
+    leaf_model: str = ""
 
 
 def _extract_images_metadata(images: list) -> list:
@@ -159,8 +159,8 @@ class ChatCompletions:
 
     def _finalize_and_log(self, request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
                           last_user_content, full_assistant, collected_images, tool_calls_list,
-                          full_reasoning="", *, provider_name="", preset="", generation_id=None, upstream_id=""):
-        leaf_model = resolve_leaf_model(log_model, upstream_id)
+                          full_reasoning="", *, provider_name="", preset="", generation_id=None, leaf_model=""):
+        leaf_model = resolve_leaf_model(log_model, leaf_model)
         self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
                                last_user_content, full_assistant, leaf_model=leaf_model)
         im = _extract_images_metadata(collected_images)
@@ -209,7 +209,8 @@ class ChatCompletions:
             while True:
                 cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
                 emitted = False; fo = False
-                _uid = cfg_cur.get("_upstream_id") or ""
+                _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
+                _channel = cfg_cur.get("channel") or ""
                 try:
                     # P2 消费端直消费事件流（PROP-083）：协议统一产出 Event
                     async for ev in prov_cur.generate(cfg_cur):
@@ -219,23 +220,23 @@ class ChatCompletions:
                         if k is EventKind.UPSTREAM_ERROR:
                             upstream_error = str(ev.payload)
                             cc.append(upstream_error)
-                            if _uid: up_mark_failure(_uid, upstream_error)
+                            if _channel: up_mark_failure(_channel, upstream_error)
                             if emitted or ev.meta.get("phase") == "after_emit":
                                 # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
                                 if ds:
                                     yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
                                 break
                             # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游（P4 executor 收口）
-                            nxt = executor.next() if _uid else None
+                            nxt = executor.next() if _leaf else None
                             if nxt is None:
                                 if ds:
                                     yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
                                 break
                             nxt_prov, nxt_cfg, _nxt_pn = nxt
                             logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
-                                           _uid, str(upstream_error)[:500], nxt_cfg.get("_upstream_id"))
-                            notify_failover(log_m or request_model or "", _uid,
-                                            nxt_cfg.get("_upstream_id"), str(upstream_error))
+                                           _leaf, str(upstream_error)[:500], nxt_cfg.get("_leaf_model"))
+                            notify_failover(log_m or request_model or "", _leaf,
+                                           nxt_cfg.get("_leaf_model"), str(upstream_error))
                             cfg_cur = nxt_cfg
                             prov_cur = nxt_prov
                             _gid = ""  # 重置 generation id，新上游会有新 id
@@ -270,9 +271,9 @@ class ChatCompletions:
                             _gid = ev.payload
                 except Exception as e:
                     ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
-                    if _uid: up_mark_failure(_uid, str(e))
+                    if _channel: up_mark_failure(_channel, str(e))
                     record_metric(RequestContext(request_id=rid, model=log_m,
-                                                 leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                                 leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
                                                  protocol=provider_name or "", elapsed=ee, ttft=te,
                                                  status="error", error=str(e)))
                     write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
@@ -286,7 +287,7 @@ class ChatCompletions:
                 tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
                 if upstream_error:
                     record_metric(RequestContext(request_id=rid, model=log_m,
-                                                 leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                                 leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
                                                  protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
                                                  status="error", error=upstream_error, generation_id=_gid or None))
                     write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
@@ -296,9 +297,9 @@ class ChatCompletions:
                     if ds:
                         break
                     raise FailoverError(upstream_error)
-                if _uid: up_mark_success(_uid)
+                if _channel: up_mark_success(_channel)
                 record_metric(RequestContext(request_id=rid, model=log_m,
-                                             leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                             leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
                                              protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
                                              status="ok", generation_id=_gid or None))
                 if ds:
@@ -307,10 +308,10 @@ class ChatCompletions:
                     threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
                                      mem0_user_id, last_user_content, fc, cim, tcl, fr),
                                      kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None,
-                                             "upstream_id": _uid},
+                                             "leaf_model": _leaf},
                                      daemon=False).start()
                 else:
-                    result_box["result"] = GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, upstream_id=_uid)
+                    result_box["result"] = GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, leaf_model=_leaf)
                 break
 
         if stream:
@@ -338,7 +339,7 @@ class ChatCompletions:
                 break  # gen 内已尝试所有候选（executor 耗尽）
         if result is None:
             if last_err:
-                candidates = config.get("upstreams") or []
+                candidates = config.get("candidates") or []
                 notify_all_down(log_m or request_model or "", candidates, last_err)
                 raise FailoverError(f"所有候选上游均失败: {last_err}")
             result = GenResult()
@@ -350,18 +351,18 @@ class ChatCompletions:
         await asyncio.to_thread(self._finalize_and_log, rid, log_m, result.usage, result.elapsed, result.ttft, _tps,
                                 mem0_user_id, last_user_content, result.content, result.images, result.tool_calls,
                                 result.reasoning, provider_name=provider_name, preset=preset,
-                                generation_id=_gid or None, upstream_id=result.upstream_id)
+                                generation_id=_gid or None, leaf_model=result.leaf_model)
         r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
                                          images=result.images, generation_id=_gid or None,
                                          reasoning=result.reasoning)
         r.headers["X-Request-Id"] = rid
         return r
 
-    def _create_provider(self, pn, msgs, config):
+    def _create_provider(self, pn, cfg):
         """构造 provider（经 registry.create_provider + ProtocolContext，P2c 统一）。"""
         from .providers.context import ProtocolContext
         return create_provider(pn, ProtocolContext(
-            messages=msgs, tools=self.tools, tool_choice=self.tool_choice,
+            messages=self.messages, tools=self.tools, tool_choice=self.tool_choice,
             prompt=self.prompt, attribution_headers=self._openrouter_attribution_headers,
             session=self.jchat_session_id,
         ))

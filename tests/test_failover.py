@@ -101,10 +101,16 @@ def main():
         "mock-c": mk_ch("mock-c", ppart),
         "mock-d": mk_ch("mock-d", p429b),
     })
+    for _leaf, _ch in (("mock-a/leaf", "mock-a"), ("mock-b/leaf", "mock-b"),
+                       ("mock-c/leaf", "mock-c"), ("mock-d/leaf", "mock-d")):
+        MODEL_CONFIGS_DICT[_leaf] = {
+            "model_name": "m", "protocol": "openai-chat-completions",
+            "channel": _ch, "max_tokens": 100,
+        }
     MODEL_CONFIGS_DICT.update({
-        "ark/failover": {"model_name": "m", "upstreams": ["mock-a", "mock-b"], "max_tokens": 100},
-        "ark/drop":     {"model_name": "m", "upstreams": ["mock-a", "mock-c"], "max_tokens": 100},
-        "ark/allfail":  {"model_name": "m", "upstreams": ["mock-a", "mock-d"], "max_tokens": 100},
+        "ark/failover": {"model_name": "m", "candidates": ["mock-a/leaf", "mock-b/leaf"], "max_tokens": 100},
+        "ark/drop":     {"model_name": "m", "candidates": ["mock-a/leaf", "mock-c/leaf"], "max_tokens": 100},
+        "ark/allfail":  {"model_name": "m", "candidates": ["mock-a/leaf", "mock-d/leaf"], "max_tokens": 100},
     })
     # 起独立测试实例
     import uvicorn
@@ -155,7 +161,7 @@ def main():
 
     # 场景 D：回归——单上游正常流式（直接 provider，不经候选）? 用真实 ark/flash 在生产验证过了；这里验证 mock-b 单独 OK
     try:
-        MODEL_CONFIGS_DICT["ark/onlyok"] = {"model_name": "m", "upstreams": ["mock-b"], "max_tokens": 100}
+        MODEL_CONFIGS_DICT["ark/onlyok"] = {"model_name": "m", "candidates": ["mock-b/leaf"], "max_tokens": 100}
         r = req("ark/onlyok")
         okD = r.status_code == 200 and "MockB" in r.text
         results.append(("D: 正常单上游流式回归", okD, f"http={r.status_code}"))

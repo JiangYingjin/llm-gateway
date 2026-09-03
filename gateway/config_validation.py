@@ -1,6 +1,6 @@
 """配置 schema 校验（PROP-083 P6）：启动时捕获 MODEL_CONFIGS/CHANNELS 结构错误。
 
-宽松校验：只查明显错误（未知 protocol / channel / upstreams 不在 CHANNELS / 配置非 dict）。
+宽松校验：只查明显错误（未知 protocol / channel / candidates 不是叶子模型 / 配置非 dict）。
 不阻塞启动（logging.warning 告警），供部署预校验与启动期发现配置漂移。
 """
 
@@ -25,14 +25,15 @@ def validate_model_configs(model_configs: dict, channels: dict) -> list:
         proto = cfg.get("protocol") or cfg.get("provider")
         if proto and proto not in _KNOWN_PROTOCOLS:
             errors.append(f"模型 {name}: 未知 protocol/provider {proto}")
-        if "upstreams" in cfg:
-            ups = cfg["upstreams"]
-            if not isinstance(ups, list) or not ups:
-                errors.append(f"模型 {name}: upstreams 应为非空 list")
+        if "candidates" in cfg:
+            candidates = cfg["candidates"]
+            if not isinstance(candidates, list) or not candidates:
+                errors.append(f"模型 {name}: candidates 应为非空 list")
                 continue
-            for u in ups:
-                if u not in channels:
-                    errors.append(f"模型 {name}: 候选通道 {u} 不在 CHANNELS")
+            for leaf in candidates:
+                leaf_cfg = model_configs.get(leaf)
+                if not isinstance(leaf_cfg, dict) or "candidates" in leaf_cfg or not leaf_cfg.get("channel"):
+                    errors.append(f"模型 {name}: 候选叶子 {leaf} 无效")
         else:
             ch = cfg.get("channel")
             if isinstance(ch, str) and ch not in channels:

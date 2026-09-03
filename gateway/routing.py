@@ -1,12 +1,12 @@
-"""策略路由（PROP-060）：动态得分选择通道。
+"""策略路由（PROP-060）：在叶子模型候选中动态选择。
 
-score(uid) = cost_factor × time_factor × quota_factor × health
+score(leaf_model) = cost_factor × time_factor × quota_factor × health
 - health：PROP-030（冷却=0 直接排除）
 - 会话亲和（PROP-020）优先：健康且可用的亲和通道直接复用（避免缓存 miss）
 - 全部不可用时尽力而为（选最近到期）
 
 得分因子全部来自 Channel 配置（CHANNELS 注册表，PROP-070），改配置不改代码。
-候选列表（如 dsv4f 的 upstreams）即 CHANNELS 的 key。
+候选列表是 MODEL_CONFIGS 中的叶子模型名；选择评分读取叶子的 channel。
 """
 
 from __future__ import annotations
@@ -40,9 +40,21 @@ def _time_factor(ch) -> float:
     return float(windows.get("_default", 1.0))
 
 
-def _quota_factor(uid: str) -> float:
-    """配额余量因子（PROP-060）：读 Redis channel:<uid>:quota 的剩余比例，低于阈值降权。"""
-    ch = CHANNELS.get(uid)
+def _leaf_channel(leaf_model: str):
+    from .settings import MODEL_CONFIGS
+    cfg = MODEL_CONFIGS.get(leaf_model) or {}
+    return CHANNELS.get(cfg.get("channel"))
+
+
+def _leaf_channel_id(leaf_model: str) -> str:
+    from .settings import MODEL_CONFIGS
+    return str((MODEL_CONFIGS.get(leaf_model) or {}).get("channel") or "")
+
+
+def _quota_factor(leaf_model: str) -> float:
+    """按叶子模型的 channel 读取配额余量因子。"""
+    uid = _leaf_channel_id(leaf_model)
+    ch = _leaf_channel(leaf_model)
     threshold = getattr(ch, "quota_threshold", 0.0) if ch else 0.0
     if not threshold:
         return 1.0
@@ -62,48 +74,35 @@ def _quota_factor(uid: str) -> float:
         return 1.0
 
 
-def score(uid: str) -> float:
-    """通道当前得分。健康是硬门槛（冷却=0），其余因子相乘。"""
-    ch = CHANNELS.get(uid)
-    if ch is None:
+def score(leaf_model: str) -> float:
+    """叶子模型当前得分；健康、配额状态按其 channel 共享。"""
+    channel_id = _leaf_channel_id(leaf_model)
+    ch = _leaf_channel(leaf_model)
+    if ch is None or not up_is_healthy(channel_id):
         return 0.0
-    if not up_is_healthy(uid):
-        return 0.0
-    # getattr 兜底：兼容测试用 SimpleNamespace 或旧对象（无策略字段）
     cost = getattr(ch, "cost_level", 0.5)
-    return cost * _time_factor(ch) * _quota_factor(uid)
+    return cost * _time_factor(ch) * _quota_factor(leaf_model)
 
 
-def choose(upstreams: list[str], affinity_model: str, affinity_key: Optional[str]) -> tuple[str, str]:
-    """从候选列表选出上游。返回 (uid, reason)。
-
-    - 亲和优先：pinned 且得分>0 → 直接复用（避免缓存 miss）
-    - 否则 argmax(score)，且 score>0
-    - 全部 score<=0（都冷却/无配额）→ 尽力而为选最近到期
-    """
-    # 1. 亲和优先
+def choose(candidates: list[str], affinity_model: str, affinity_key: Optional[str]) -> tuple[str, str]:
+    """从叶子候选中选出一个，返回 (leaf_model, reason)。"""
     if affinity_key:
         pinned = aff.get(affinity_model, affinity_key)
-        if pinned in upstreams and score(pinned) > 0:
+        if pinned in candidates and score(pinned) > 0:
             return pinned, "affinity"
-
-    # 2. 得分排序
-    scored = sorted(((score(uid), uid) for uid in upstreams), key=lambda x: -x[0])
+    scored = sorted(((score(leaf), leaf) for leaf in candidates), key=lambda x: -x[0])
     if scored and scored[0][0] > 0:
         return scored[0][1], f"score={scored[0][0]:.3f}"
-
-    # 3. 全部不可用 → 最近到期（尽力而为）
-    if upstreams:
-        return min(upstreams, key=up_cooldown_until), "all-cooled-fallback"
-    raise ValueError("no upstreams")
+    if candidates:
+        return min(candidates, key=lambda leaf: up_cooldown_until(_leaf_channel_id(leaf))), "all-cooled-fallback"
+    raise ValueError("no candidates")
 
 
-# 启动校验（PROP-010/070）：MODEL_CONFIGS 引用的路由候选必须是已注册的 CHANNELS 通道
-from .settings import MODEL_CONFIGS  # noqa: E402  (延迟 import 避免与 providers.channel 的循环)
+# 启动校验：路由候选必须是已注册叶子模型，且叶子必须声明有效 channel。
+from .settings import MODEL_CONFIGS  # noqa: E402
 
 for _mk, _cfg in MODEL_CONFIGS.items():
-    for _uid in _cfg.get("upstreams", []):
-        if _uid not in CHANNELS:
-            raise ValueError(
-                f"MODEL_CONFIGS[{_mk}] 引用了未注册的通道候选: {_uid}（应在 CHANNELS 注册表定义）"
-            )
+    for _leaf in _cfg.get("candidates", []):
+        _leaf_cfg = MODEL_CONFIGS.get(_leaf)
+        if not _leaf_cfg or "candidates" in _leaf_cfg or _leaf_cfg.get("channel") not in CHANNELS:
+            raise ValueError(f"MODEL_CONFIGS[{_mk}] 引用了无效叶子候选: {_leaf}")

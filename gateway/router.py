@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from .providers.registry import DEFAULT_PROTOCOL, create_provider
 from .providers.context import ProtocolContext
@@ -21,10 +21,9 @@ from .settings import (
     ARK_JIANGYJ_API_KEY,
     OPENCODE_BASE_URL,
 )
-from .providers.channel import CHANNELS
-from .routing import choose, score
+from .providers.channel import resolve_channel
+from .routing import choose
 from .affinity import set as affinity_set
-from .upstream_health import is_healthy as up_is_healthy
 from .secrets import OPENCODE_API_KEY
 
 
@@ -50,39 +49,25 @@ class RouteRule:
 
 
 def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]]) -> tuple:
-    """按 PROP-010/020/030/060 选择活跃上游并合入 config。返回 (cfg, provider_name)。
-
-    - 候选列表优先取亲和命中的健康上游（PROP-020）；
-    - 否则按 PROP-060 动态得分（成本×时段×配额×健康）选最高分；
-    - 全部不可用时取最近到期的（尽力而为）。
-    """
-    upstreams = cfg.get("upstreams")
-    if not upstreams:
-        # 无候选上游：用显式 protocol/provider，缺省回落到 DEFAULT_PROTOCOL
+    """从叶子候选选择一个叶子并返回其可执行配置。"""
+    candidates = cfg.get("candidates")
+    if not candidates:
         pn = cfg.get("protocol") or cfg.get("provider") or DEFAULT_PROTOCOL
         return cfg, pn
     model = cfg.get("model_name") or ""
     ak = affinity_key()
-    chosen, reason = choose(upstreams, model, ak)
-    ch = CHANNELS[chosen]
-    cfg = dict(cfg)
-    cfg["_upstream_id"] = chosen
-    cfg["_provider_label"] = chosen
-    cfg["routing_reason"] = reason
-    cfg["model_name"] = cfg.get("model_name") or chosen
-    cfg["base_url"] = ch.base_url
-    cfg["api_key"] = ch.api_key
-    if ch.proxy is not None:
-        cfg["proxy"] = ch.proxy
-    if ch.extra:
-        cfg["extra_body"] = ch.extra
-    if ch.max_tokens and not cfg.get("max_tokens"):
-        cfg["max_tokens"] = ch.max_tokens
-    if ch.reasoning and not cfg.get("reasoning"):
-        cfg["reasoning"] = ch.reasoning
+    chosen, reason = choose(candidates, model, ak)
+    leaf_cfg = dict(MODEL_CONFIGS[chosen])
+    for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
+        if key in cfg:
+            leaf_cfg[key] = cfg[key]
+    leaf_cfg["_leaf_model"] = chosen
+    leaf_cfg["candidates"] = list(candidates)
+    leaf_cfg["routing_reason"] = reason
     if ak:
         affinity_set(model, ak, chosen)
-    return cfg, ch.provider
+    leaf_cfg = resolve_channel(leaf_cfg)
+    return leaf_cfg, leaf_cfg.get("protocol") or leaf_cfg.get("provider") or DEFAULT_PROTOCOL
 
 
 class ModelRouter:
@@ -160,6 +145,9 @@ class ModelRouter:
             key = f"{key_prefix}/{mk}"
             a = resolve_alias(key)
             return a if a in MODEL_CONFIGS else (key if key in MODEL_CONFIGS else None)
+        scoped = resolve_alias(f"{key_prefix}/{mk}") if key_prefix else ""
+        if scoped in MODEL_CONFIGS:
+            return scoped
         a = resolve_alias(mk)
         return a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
 
@@ -170,6 +158,7 @@ class ModelRouter:
     def _route_config(self, ck: str, key_prefix: str, rule: RouteRule):
         """命中 MODEL_CONFIGS：合入 params → resolve_and_merge → 构造 provider。"""
         cfg = dict(MODEL_CONFIGS[ck])
+        cfg["_leaf_model"] = ck
         cfg.update(self.params)
         if rule.force_channel and isinstance(cfg.get("channel"), str) and cfg.get("channel") != rule.force_channel:
             cfg["channel"] = rule.force_channel

@@ -1,8 +1,8 @@
 """请求观测（PROP-083 P5）：RequestContext + 轻量指标。
 
-- RequestContext：一次请求的统一上下文（request_id/session/leaf_model/upstream/ttft/elapsed/
+- RequestContext：一次请求的统一上下文（request_id/session/leaf_model/channel/ttft/elapsed/
   usage/status/error），为未来「统一观测」收口现有散落日志（stream_log/write_chat_log_mongo）打底。
-- record_metric()：按 (leaf_model, upstream_id) 累计轻量指标（Redis hash），供容量规划/数据洞察。
+- record_metric()：按 (leaf_model, channel) 累计轻量指标（Redis hash），供容量规划/数据洞察。
   纯新增能力，不改动现有日志路径（行为零变化）。
 """
 
@@ -20,7 +20,7 @@ class RequestContext:
     request_id: str = ""
     model: str = ""            # 请求模型名（叶子）
     leaf_model: str = ""       # 对外日志叶子模型名（resolve_leaf_model）
-    upstream_id: str = ""
+    channel: str = ""
     protocol: str = ""
     session_id: str = ""
     user_id: str = ""
@@ -33,10 +33,10 @@ class RequestContext:
 
 
 def record_metric(ctx: RequestContext) -> None:
-    """按 (leaf_model, upstream_id) 累计轻量指标（Redis hash）。失败/异常静默（观测不阻塞业务）。"""
+    """按 (leaf_model, channel) 累计轻量指标（Redis hash）。失败/异常静默（观测不阻塞业务）。"""
     if not ctx.leaf_model:
         return
-    key = f"metrics:chat:{ctx.leaf_model}:{ctx.upstream_id or 'default'}"
+    key = f"metrics:chat:{ctx.leaf_model}:{ctx.channel or 'default'}"
     try:
         u = ctx.usage or {}
         input_tokens = int(u.get("input_tokens") or u.get("prompt_tokens") or 0)

@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.router import ModelRouter
+from gateway.settings import MODEL_CONFIGS
 
 
 def route(model, ws=False):
@@ -27,11 +28,12 @@ def check(name, cond, detail=""):
         raise SystemExit(f"断言失败: {name}")
 
 
-# ---- 无前缀，命中 MODEL_CONFIGS（注意 luna 经 MODEL_ALIASES → or/luna）----
+# ---- luna：直接候选叶子模型 ----
 provider, cfg, pn, preset, _ = route("luna")
-check("luna 别名→or/luna 命中 → openai-chat", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "openrouter",
-      f"provider={type(provider).__name__} channel={cfg.get('channel')}")
-check("luna preset", preset == "or/luna", f"preset={preset}")
+check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna", "or/luna"],
+      f"candidates={cfg.get('candidates')}")
+check("luna 默认叶子配置", cfg.get("_leaf_model") == "codex-jyjcx/luna",
+      f"preset={preset} leaf={cfg.get('_leaf_model')}")
 
 provider, cfg, pn, preset, _ = route("sol:high")
 check("sol:high 命中 → openai-responses + rawchat", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "rawchat",
@@ -56,9 +58,9 @@ check("oc/dsv4f 命中 → openai-chat + opencode", type(provider).__name__ == "
 provider, cfg, pn, preset, _ = route("ark-jiangyj/dsv4f")
 check("ark-jiangyj/dsv4f 命中内联", cfg.get("channel") == "ark-jiangyj", f"channel={cfg.get('channel')}")
 
-# ---- 策略路由（upstreams）----
+# ---- 策略路由（candidates）----
 provider, cfg, pn, preset, _ = route("ark/dsv4f")
-check("ark/dsv4f 策略路由选中候选", bool(cfg.get("_upstream_id")) and bool(cfg.get("base_url")), f"upstream={cfg.get('_upstream_id')}")
+check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONFIGS["ark/dsv4f"]["candidates"] and bool(cfg.get("base_url")), f"leaf={cfg.get('_leaf_model')}")
 
 # ---- rawchat force_channel / join_key=False ----
 provider, cfg, pn, preset, _ = route("rawchat/luna")

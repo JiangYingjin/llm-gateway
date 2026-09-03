@@ -9,44 +9,30 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from .providers.channel import CHANNELS
+from .providers.channel import CHANNELS, resolve_channel
 from .routing import score
 from .affinity import set as affinity_set
-from .upstream_health import is_healthy as up_is_healthy
-from .router import resolve_and_merge
+from .upstream_health import is_healthy as channel_is_healthy
+from .settings import MODEL_CONFIGS
 
 
 def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optional[str]]) -> Optional[tuple]:
-    """按 PROP-060 得分序，找下一个未尝试且健康的候选。返回 (cfg, provider_name) 或 None。
-
-    与 resolve_and_merge 同源：首选失败（429/5xx）后，按「成本×时段×配额」序切下一个。
-    """
-    upstreams = base_cfg.get("upstreams") or []
-    ordered = sorted(((score(uid), uid) for uid in upstreams if uid not in tried), key=lambda x: -x[0])
-    for _, uid in ordered:
-        if uid not in CHANNELS:
+    """按得分顺序寻找下一个未尝试且健康的叶子候选。"""
+    candidates = base_cfg.get("candidates") or []
+    ordered = sorted(((score(leaf), leaf) for leaf in candidates if leaf not in tried), key=lambda x: -x[0])
+    for _, leaf in ordered:
+        leaf_cfg = MODEL_CONFIGS.get(leaf)
+        if not leaf_cfg:
             continue
-        if not up_is_healthy(uid):
+        channel_id = leaf_cfg.get("channel")
+        if not channel_id or channel_id not in CHANNELS or not channel_is_healthy(channel_id):
             continue
-        ch = CHANNELS[uid]
-        cfg = dict(base_cfg)
-        cfg["_upstream_id"] = uid
-        cfg["model_name"] = base_cfg.get("model_name") or uid
-        cfg["base_url"] = ch.base_url
-        cfg["api_key"] = ch.api_key
-        if ch.proxy is not None:
-            cfg["proxy"] = ch.proxy
-        if ch.extra:
-            cfg["extra_body"] = ch.extra
-        if ch.max_tokens and not cfg.get("max_tokens"):
-            cfg["max_tokens"] = ch.max_tokens
-        if ch.reasoning and not cfg.get("reasoning"):
-            cfg["reasoning"] = ch.reasoning
-        # 打破旧亲和，指向新通道
+        cfg = resolve_channel(dict(leaf_cfg))
+        cfg["_leaf_model"] = leaf
         ak = affinity_key()
         if ak:
-            affinity_set(base_cfg.get("model_name") or "", ak, uid)
-        return cfg, ch.provider
+            affinity_set(base_cfg.get("model_name") or "", ak, leaf)
+        return cfg, cfg.get("protocol") or cfg.get("provider")
     return None
 
 
@@ -99,7 +85,7 @@ class RequestExecutor:
                 return None
             cfg, pn = nxt
             prov = self.create_provider(pn, cfg)
-        uid = cfg.get("_upstream_id") or ""
-        if uid:
-            self.tried.add(uid)
+        leaf = cfg.get("_leaf_model") or ""
+        if leaf:
+            self.tried.add(leaf)
         return prov, cfg, pn

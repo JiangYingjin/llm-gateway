@@ -1,7 +1,7 @@
 """协议注册表（PROP-083 P1/P2）：协议类注册 + provider 工厂，从 chat.py 抽出。
 
 - PROTOCOL_CLASSES：协议名 → 协议类（原 chat.py 的 _PROVIDER_CLASSES）
-- DEFAULT_PROTOCOL：兜底协议（模型配置无 upstreams 候选、又未显式写 provider 时）
+- DEFAULT_PROTOCOL：兜底协议（模型配置无 candidates 候选、又未显式写 provider 时）
 - create_provider()：按协议构造 provider（统一接收 ProtocolContext，消除构造特判）
 """
 
@@ -19,7 +19,7 @@ PROTOCOL_CLASSES = {
     "openai-responses": OpenAIResponsesProtocol,
 }
 
-# 兜底协议：模型配置既无 upstreams 候选、又未显式写 provider 时使用。
+# 兜底协议：模型配置既无 candidates 候选、又未显式写 provider 时使用。
 DEFAULT_PROTOCOL = "openai-chat-completions"
 
 

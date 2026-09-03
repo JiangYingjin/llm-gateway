@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, ".")
 
-from gateway.settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias, UPSTREAM_TO_LEAF  # noqa: E402
+from gateway.settings import MODEL_CONFIGS, MODEL_ALIASES, resolve_alias  # noqa: E402
 from gateway.db import mysql_exec  # noqa: E402
 
 _TABLE = "llm_usage_logs"
@@ -34,18 +34,18 @@ def leaf_from_fields(model_name: str, upstream_id: str) -> str | None:
     """按字段推断叶子；无法确定返回 None（不改动）。"""
     # 1. 有通道 id → 精确映射（当前 + 历史命名）
     if upstream_id:
-        leaf = UPSTREAM_TO_LEAF.get(upstream_id) or _HIST_UPSTREAM_TO_LEAF.get(upstream_id)
+        leaf = _HIST_UPSTREAM_TO_LEAF.get(upstream_id)
         if leaf:
             return leaf
     # 2. 别名 → 正式名
     resolved = resolve_alias(model_name or "")
     if resolved != (model_name or ""):
         cfg = MODEL_CONFIGS.get(resolved)
-        if cfg and "upstreams" not in cfg:
+        if cfg and "candidates" not in cfg:
             return resolved
     # 3. 本身就是内联叶子
     cfg = MODEL_CONFIGS.get(resolved)
-    if cfg and "upstreams" not in cfg:
+    if cfg and "candidates" not in cfg:
         return resolved
     # 4. 无法确定 → None
     return None
@@ -59,7 +59,7 @@ def fetch_candidates(limit: int | None) -> list[dict]:
     B. model_name 本身就是某一「当前内联叶子」（MODEL_CONFIGS 无 upstreams 的 key）
     其余历史直连模型（deepseek-chat、gpt-4o-mini 等，无叶子语义）一律跳过。
     """
-    leaves = [k for k, cfg in MODEL_CONFIGS.items() if "upstreams" not in cfg]
+    leaves = [k for k, cfg in MODEL_CONFIGS.items() if "candidates" not in cfg]
     ph = ",".join(["%s"] * len(leaves))
     where = (
         "leaf_model IS NULL AND (upstream_id IS NOT NULL "

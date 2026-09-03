@@ -1,6 +1,6 @@
 """会话亲和（PROP-020）：同一会话尽量固定同一上游，复用上游前缀缓存。
 
-Redis 存储（key: aff:<model>:<affinity_key> → upstream_id，TTL 可配），
+Redis 存储（key: aff:<model>:<affinity_key> → leaf_model，TTL 可配），
 跨蓝绿双实例共享；冷却/故障时允许打破亲和（由 chat.py 路由逻辑更新）。
 """
 
@@ -31,11 +31,11 @@ def get(model: str, affinity_key: str) -> str | None:
         return None
 
 
-def set(model: str, affinity_key: str, upstream_id: str, ttl: int | None = None) -> None:
+def set(model: str, affinity_key: str, leaf_model: str, ttl: int | None = None) -> None:
     if not AFFINITY_ENABLED:
         return
     try:
-        rd.setex(_key(model, affinity_key), ttl or AFFINITY_TTL, upstream_id)
+        rd.setex(_key(model, affinity_key), ttl or AFFINITY_TTL, leaf_model)
     except Exception as e:
         logger.warning("affinity.set 失败: %s", e)
 

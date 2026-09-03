@@ -35,21 +35,21 @@ def leaf_from_preset_model(preset: str, model: str) -> str | None:
         if not c:
             continue
         cfg = MODEL_CONFIGS.get(c)
-        if cfg and "upstreams" not in cfg:
+        if cfg and "candidates" not in cfg:
             return c
     # 2. :or 后缀，前段是内联叶子
     for c in candidates:
         if c and c.endswith(":or"):
             base = c[:-3]
             cfg = MODEL_CONFIGS.get(base)
-            if cfg and "upstreams" not in cfg:
+            if cfg and "candidates" not in cfg:
                 return base
     # 3. resolve_alias 后是内联叶子
     for c in candidates:
         r = resolve_alias(c or "")
         if r and r != c:
             cfg = MODEL_CONFIGS.get(r)
-            if cfg and "upstreams" not in cfg:
+            if cfg and "candidates" not in cfg:
                 return r
     return None
 

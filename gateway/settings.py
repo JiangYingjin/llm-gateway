@@ -22,27 +22,12 @@ OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
 
-# 上游注册表（PROP-010）：一个模型名可引用一个或多个上游（候选列表）。
-# 策略路由模型（dsv4f）引用候选列表，由路由按优先级/健康选择（PROP-020/030/060）。
+# 模型图：策略模型通过 candidates 直接引用叶子模型名，由路由按优先级/健康选择。
 # cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
 #   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > openrouter ¥14.45（储值已付）> 官方 ¥14.45
 #   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
 
-# 「一切皆模型」（docs/llm-gateway/philosophy-everything-is-a-model.md）的日志落地映射：
-# 路由机制内部仍以通道名（CHANNELS key）做选择/健康/成本——状态物理上属于通道；
-# 对外日志则用「叶子模型名」（MODEL_CONFIGS 里的内联模型 key）表达，例：通道 opencode → 叶子 oc/dsv4f。
-# 本映射供 resolve_leaf_model 使用：把实际路由到的通道名翻译成叶子模型名，写入 llm_usage_logs.leaf_model。
-# opencode-go 为旧通道名（PROP-070 改名 opencode），保留映射兼容历史日志。
-UPSTREAM_TO_LEAF: dict[str, str] = {
-    "opencode": "oc/dsv4f",
-    "opencode-go": "oc/dsv4f",
-    "openrouter": "or/dsv4f",
-    "deepseek": "ds/flash",
-    "ark-jiangyj": "ark-jiangyj/dsv4f",
-    "ark-feishu": "ark-feishu/dsv4f",
-    "ark-doubao": "ark-doubao/dsv4f",
-    "ark-zdht": "ark-zdht/dsv4f",
-}
+# 「一切皆模型」：日志直接记录请求入口或最终叶子模型名，不再通过通道反推叶子。
 
 # 会话亲和（PROP-020）
 AFFINITY_TTL = 3600              # 亲和有效期（秒）
@@ -160,8 +145,8 @@ MODEL_ALIASES = {
     "qwenf": "qwen38f",
 }
 for _effort in LUNA_EFFORTS:
-    MODEL_ALIASES[f"luna:{_effort}"] = f"or/luna:{_effort}"
-MODEL_ALIASES["luna"] = "or/luna"
+    MODEL_ALIASES[f"rawchat/luna:{_effort}"] = f"or/luna:{_effort}"
+MODEL_ALIASES["rawchat/luna"] = "or/luna"
 
 
 def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
@@ -171,24 +156,9 @@ def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
     return key
 
 
-def resolve_leaf_model(initial_model: str, upstream_id: str = "") -> str:
-    """把「初始模型名 + 实际路由通道 id」解析成叶子模型名（一切皆模型日志字段）。
-
-    优先级：
-    1. 初始名经别名解析后在 MODEL_CONFIGS 且为内联（无 upstreams）→ 它本身就是叶子，返回它。
-    2. 否则若给了通道 id（upstream_id），用 UPSTREAM_TO_LEAF 映射到叶子模型名。
-    3. 兜底返回解析后的初始名（尽力而为）。
-    路由模型（如 dsv4f）走 2：初始名不是叶子，靠 upstream_id 映射到真实叶子。
-    """
-    resolved = resolve_alias(initial_model or "")
-    cfg = MODEL_CONFIGS.get(resolved)
-    if cfg and "upstreams" not in cfg:
-        return resolved
-    if upstream_id:
-        leaf = UPSTREAM_TO_LEAF.get(upstream_id)
-        if leaf:
-            return leaf
-    return resolved or initial_model
+def resolve_leaf_model(initial_model: str, leaf_model: str = "") -> str:
+    """返回请求实际使用的叶子模型名。"""
+    return leaf_model or resolve_alias(initial_model or "") or initial_model
 
 
 MODEL_CONFIGS = {
@@ -196,10 +166,10 @@ MODEL_CONFIGS = {
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode", "openrouter", "deepseek"],
+              "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
-                  "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao"],
+                  "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
                            "channel": "ark-jiangyj",
@@ -225,7 +195,7 @@ MODEL_CONFIGS = {
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter"},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "dsv4f:none": {"model_name": "deepseek-v4-flash",
-                   "upstreams": ["ark-zdht", "ark-jiangyj", "ark-feishu", "ark-doubao", "opencode", "openrouter", "deepseek"],
+                   "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
@@ -247,8 +217,18 @@ MODEL_CONFIGS = {
 }
 
 for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"luna:{_effort}"] = _luna_config("rawchat", _effort, "openai-responses")
-MODEL_CONFIGS["luna"] = _luna_config("rawchat", "medium", "openai-responses")
+    MODEL_CONFIGS[f"luna:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "candidates": [f"codex-jyjcx/luna:{_effort}", f"or/luna:{_effort}"],
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_luna,
+    }
+MODEL_CONFIGS["luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "candidates": ["codex-jyjcx/luna", "or/luna"],
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
 
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"or/luna:{_effort}"] = _luna_config("openrouter", _effort, "openai-chat-completions")
@@ -310,21 +290,32 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
     "pricing": _pricing_sol,
 }
 
-# ChatGPT Codex 订阅上游（PROP-081/084）：OpenAI OAuth 凭证（~/.pi/agent/auth.json），
-# 经 codex 通道（chatgpt.com/backend-api + /codex/responses + OAuth 自动刷新）。
-# 通过 codex/luna 等使用（ModelRouter codex 前缀 join_key=True）。
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
+# ChatGPT Codex 订阅叶子（PROP-081/084）：模型名直接携带账号标识。
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"codex-jyjcx/luna:{_effort}"] = {
         "model_name": "gpt-5.6-luna",
         "protocol": "openai-responses",
         "channel": "codex",
         "reasoning": {"effort": _effort},
         "pricing": _pricing_luna,
     }
-MODEL_CONFIGS["codex/luna"] = {
+MODEL_CONFIGS["codex-jyjcx/luna"] = {
     "model_name": "gpt-5.6-luna",
     "protocol": "openai-responses",
     "channel": "codex",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "candidates": [f"codex-jyjcx/luna:{_effort}"],
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_luna,
+    }
+MODEL_CONFIGS["codex/luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "candidates": ["codex-jyjcx/luna"],
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
@@ -356,15 +347,17 @@ MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用
 MEM0_MAX_RETRIES = 3
 MEM0_RETRY_BACKOFF_BASE = 1.0
 
-# 启动校验（PROP-010/070）：MODEL_CONFIGS 引用的路由候选（upstreams）必须是已注册的 CHANNELS 通道。
-# 该校验需访问 CHANNELS（providers.channel），settings 反向 import 会循环，故放在 routing.py 模块级。
-# （叶子显式通道校验见下方，settings 自身可做。）
+# 启动校验：模型路由候选必须是已注册叶子模型；叶子必须显式声明通道。
 
-# 启动校验（PROP-070）：叶子（无 upstreams）必须显式通道——channel 引用、内联 base_url/api_key，二选一，
+# 启动校验（PROP-070）：叶子（无 candidates）必须显式通道——channel 引用、内联 base_url/api_key，二选一，
 # 否则靠协议默认兜底。显式化原则：不依赖兜底（新增模型若漏写会在此启动即报错，而非默默打错目标）。
 for _mk, _cfg in MODEL_CONFIGS.items():
-    if "upstreams" in _cfg:
-        continue  # 路由模型走候选列表，不需要通道
+    if "candidates" in _cfg:
+        for _candidate in _cfg["candidates"]:
+            _candidate_cfg = MODEL_CONFIGS.get(_candidate)
+            if not _candidate_cfg or "candidates" in _candidate_cfg:
+                raise ValueError(f"MODEL_CONFIGS[{_mk}] 候选 {_candidate} 必须是已注册叶子模型")
+        continue  # 路由模型通过候选叶子选择，不需要自身通道
     _has_channel = "channel" in _cfg
     _has_inline = "base_url" in _cfg and "api_key" in _cfg
     if not (_has_channel or _has_inline):
