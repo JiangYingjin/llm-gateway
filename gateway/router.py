@@ -127,7 +127,7 @@ class ModelRouter:
             return self.RULES["rawchat"]
         if low == "aicm":
             return self.RULES["aicm"]
-        if low == "codex":
+        if low == "codex" or low.startswith("codex-"):
             return self.RULES["codex"]
         if low == "ds":
             return self.RULES["ds"]

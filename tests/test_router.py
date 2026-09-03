@@ -62,6 +62,10 @@ check("ark-jiangyj/dsv4f 命中内联", cfg.get("channel") == "ark-jiangyj", f"c
 provider, cfg, pn, preset, _ = route("ark/dsv4f")
 check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONFIGS["ark/dsv4f"]["candidates"] and bool(cfg.get("base_url")), f"leaf={cfg.get('_leaf_model')}")
 
+provider, cfg, pn, preset, _ = route("codex-jyjcx/luna")
+check("codex-jyjcx/luna 直连叶子", cfg.get("_leaf_model") == "codex-jyjcx/luna" and cfg.get("channel") == "codex",
+      f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
+
 # ---- rawchat force_channel / join_key=False ----
 provider, cfg, pn, preset, _ = route("rawchat/luna")
 check("rawchat/luna 命中 or/luna 且强制 channel=rawchat", cfg.get("channel") == "rawchat" and preset == "or/luna",
