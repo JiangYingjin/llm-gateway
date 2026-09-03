@@ -32,11 +32,11 @@ class OpenAIChatProtocol:
     超时经 task 取消 → AsyncClient aclose 干净关流，无需 queue + thread 桥接。
     """
 
-    def __init__(self, messages: list, tools: list, tool_choice: str, attribution_headers: dict | None = None):
-        self.messages = messages
-        self.tools = tools
-        self.tool_choice = tool_choice
-        self._attribution_headers = attribution_headers or {}
+    def __init__(self, ctx):
+        self.messages = ctx.messages
+        self.tools = ctx.tools
+        self.tool_choice = ctx.tool_choice
+        self._attribution_headers = ctx.attribution_headers or {}
 
     async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
         config = resolve_channel(config)   # PROP-070: 解析显式 channel（dict/注册表）并入

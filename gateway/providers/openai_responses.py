@@ -184,10 +184,10 @@ class OpenAIResponsesProtocol:
     通道由 channel 层解析并入 config；协议不内置默认通道（保留 RAWCHAT 默认作安全网）。
     """
 
-    def __init__(self, messages: list, tools: list, tool_choice: str):
-        self.messages = messages
-        self.tools = tools
-        self.tool_choice = tool_choice
+    def __init__(self, ctx):
+        self.messages = ctx.messages
+        self.tools = ctx.tools
+        self.tool_choice = ctx.tool_choice
 
     async def generate(self, config: dict) -> AsyncIterator[Tuple[str, str, dict]]:
         config = resolve_channel(config)

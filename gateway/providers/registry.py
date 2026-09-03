@@ -2,16 +2,15 @@
 
 - PROTOCOL_CLASSES：协议名 → 协议类（原 chat.py 的 _PROVIDER_CLASSES）
 - DEFAULT_PROTOCOL：兜底协议（模型配置无 upstreams 候选、又未显式写 provider 时）
-- create_provider()：按协议构造 provider 实例（含 openai-chat 的 attribution、gemini 的 prompt 特判）
-
-P2 协议统一 ctx 后，create_provider 的构造参数将收敛为 RequestContext。
+- create_provider()：按协议构造 provider（统一接收 ProtocolContext，消除构造特判）
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from . import GeminiProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
+from .context import ProtocolContext
 
 PROTOCOL_CLASSES = {
     "openai-chat": OpenAIChatProtocol,              # PROP-070 协议名
@@ -24,21 +23,9 @@ PROTOCOL_CLASSES = {
 DEFAULT_PROTOCOL = "openai-chat-completions"
 
 
-def create_provider(
-    protocol: str,
-    msgs: list,
-    tools: list,
-    tool_choice: str,
-    prompt: str = "",
-    attribution_headers: Optional[dict] = None,
-) -> Any:
-    """按协议构造 provider 实例（复刻 chat.py _create_provider 的全部特判）。"""
+def create_provider(protocol: str, ctx: ProtocolContext) -> Any:
+    """按协议构造 provider 实例（P2c 起统一接收 ProtocolContext，协议统一 __init__(ctx)）。"""
     cls = PROTOCOL_CLASSES.get(protocol)
     if not cls:
         raise ValueError(f"Invalid provider: {protocol}")
-    if protocol == "openai-chat-completions":
-        # 仅此精确名传 attribution（"openai-chat" 别名走默认构造，与旧行为一致）
-        return cls(msgs, tools, tool_choice, attribution_headers=attribution_headers or {})
-    if protocol == "gemini":
-        return cls(msgs, tools, prompt)
-    return cls(msgs, tools, tool_choice)
+    return cls(ctx)

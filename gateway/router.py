@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .providers.registry import DEFAULT_PROTOCOL, create_provider
-from .providers import GeminiProtocol
+from .providers.context import ProtocolContext
 from .settings import (
     MODEL_CONFIGS,
     resolve_alias,
@@ -127,6 +127,9 @@ class ModelRouter:
         self.web_search = web_search
         self.attribution_headers = attribution_headers
         self._affinity_key = affinity_key
+        # P2c：统一 ProtocolContext，供 create_provider 构造任何协议
+        self._ctx = ProtocolContext(messages=msgs, tools=tools, tool_choice=tool_choice,
+                                    prompt=prompt, attribution_headers=attribution_headers)
 
     # ---- 前缀分发 ----
     def _match(self, low: str) -> RouteRule | None:
@@ -156,11 +159,8 @@ class ModelRouter:
         return a if a in MODEL_CONFIGS else (mk if mk in MODEL_CONFIGS else None)
 
     def _make_provider(self, protocol: str, cfg: dict):
-        """构造 provider（经 registry.create_provider，含特判）。"""
-        return create_provider(
-            protocol, self.msgs, self.tools, self.tool_choice,
-            prompt=self.prompt, attribution_headers=self.attribution_headers,
-        )
+        """构造 provider（统一经 registry.create_provider + ProtocolContext）。"""
+        return create_provider(protocol, self._ctx)
 
     def _route_config(self, ck: str, key_prefix: str, rule: RouteRule):
         """命中 MODEL_CONFIGS：合入 params → resolve_and_merge → 构造 provider。"""
@@ -174,7 +174,7 @@ class ModelRouter:
             if pn == "ark":
                 cfg["use_web_search"] = True
             elif pn != "gemini":
-                provider = GeminiProtocol(self.msgs, self.tools, self.prompt)
+                provider = create_provider("gemini", self._ctx)
         return provider, cfg, pn, ck, rule
 
     def _route_fallback(self, mk: str, rule: RouteRule):
@@ -182,7 +182,7 @@ class ModelRouter:
         if rule.gemini_fallback and "gemini" in mk:
             cfg = {"model_name": mk}
             cfg.update(self.params)
-            return GeminiProtocol(self.msgs, self.tools, self.prompt), cfg, "gemini", "", rule
+            return create_provider("gemini", self._ctx), cfg, "gemini", "", rule
         cfg = {"model_name": mk}
         cfg.update(rule.default_cfg)
         cfg.update(self.params)

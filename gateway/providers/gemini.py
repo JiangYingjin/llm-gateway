@@ -25,10 +25,10 @@ def _sig_to_cv(thought_sig):
 
 class GeminiProtocol:
 
-    def __init__(self, messages: list, tools: list, prompt: str):
-        self.messages = messages
-        self.tools = tools
-        self.prompt = prompt
+    def __init__(self, ctx):
+        self.messages = ctx.messages
+        self.tools = ctx.tools
+        self.prompt = ctx.prompt
 
     def extract_grounding_info(self, chunk):
         gm = chunk.candidates[0].grounding_metadata

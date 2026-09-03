@@ -348,9 +348,12 @@ class ChatCompletions:
         return r
 
     def _create_provider(self, pn, msgs, config):
-        """构造 provider（经 registry.create_provider，含 openai-chat/gemini 特判）。"""
-        return create_provider(pn, msgs, self.tools, self.tool_choice,
-                               prompt=self.prompt, attribution_headers=self._openrouter_attribution_headers)
+        """构造 provider（经 registry.create_provider + ProtocolContext，P2c 统一）。"""
+        from .providers.context import ProtocolContext
+        return create_provider(pn, ProtocolContext(
+            messages=msgs, tools=self.tools, tool_choice=self.tool_choice,
+            prompt=self.prompt, attribution_headers=self._openrouter_attribution_headers,
+        ))
 
     def _affinity_key(self) -> str | None:
         """会话亲和键（PROP-020）：session_id > user_id > mem0_user_id > 弱哈希。"""

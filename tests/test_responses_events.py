@@ -59,12 +59,13 @@ async def main():
             "max_tokens": 8192,
             "pricing": None,
         }
-        proto = OpenAIResponsesProtocol(
+        from gateway.providers.context import ProtocolContext
+        proto = OpenAIResponsesProtocol(ProtocolContext(
             messages=[{"role": "user", "content": "hi"}],
             tools=[{"type": "function", "function": {"name": "get_weather",
                                                      "parameters": {"type": "object", "properties": {}}}}],
             tool_choice="auto",
-        )
+        ))
         chunks = []
         # P2b：协议直产事件流，经 aiter_event_chunks 转回三元组断言（验证映射等价）
         from gateway.events import aiter_event_chunks
@@ -75,22 +76,25 @@ async def main():
         for i, (value, typ, usage) in enumerate(chunks):
             print(f"  [{i}] type={typ} value={json.dumps(value, ensure_ascii=False)[:70]} usage={usage and {k: usage[k] for k in ('prompt_tokens','completion_tokens','cache_read_tokens','input_tokens','cost') if k in usage}}")
 
-        # 断言
-        assert chunks[0] == ("Hello", "content", None) or chunks[0][1] == "content" and chunks[0][0] == "Hello", chunks[0]
+        # 断言（语义查找，容忍空 content 哨兵帧的位置：P2b 直产事件流新增空帧，aiter 转回时会多一帧）
         types = [c[1] for c in chunks]
         assert types[0] == "content" and chunks[0][0] == "Hello", types
         assert chunks[1][0] == " world", chunks[1]
-        assert types[2] == "tool_call_delta", types
-        assert chunks[2][0]["function"]["name"] == "get_weather", chunks[2]
-        assert types[3] == "tool_call_delta" and chunks[3][0]["function"]["arguments"] == '{"city":"', chunks[3]
-        assert types[4] == "tool_call_delta" and chunks[4][0]["function"]["arguments"] == 'Beijing"}', chunks[4]
+        # tool_call_delta 三帧（首帧 name + 两个 arguments 增量）
+        delta_idx = [i for i, t in enumerate(types) if t == "tool_call_delta"]
+        assert len(delta_idx) == 3, types
+        assert chunks[delta_idx[0]][0]["function"]["name"] == "get_weather", chunks[delta_idx[0]]
+        assert chunks[delta_idx[1]][0]["function"]["arguments"] == '{"city":"', chunks[delta_idx[1]]
+        assert chunks[delta_idx[2]][0]["function"]["arguments"] == 'Beijing"}', chunks[delta_idx[2]]
         # 结尾打包：tool_calls 完整 + generation_id + 空 content（final usage）
-        tool_calls_chunk = chunks[5]
-        assert types[5] == "tool_calls", types
+        tc_idx = types.index("tool_calls")
+        tool_calls_chunk = chunks[tc_idx]
         assert tool_calls_chunk[0][0]["function"] == {"name": "get_weather", "arguments": '{"city":"Beijing"}'}, tool_calls_chunk
-        assert types[6] == "generation_id" and chunks[6][0] == "resp_abc", chunks[6]
-        assert types[7] == "content" and chunks[7][0] == "", chunks[7]
-        fin = chunks[7][2] or {}
+        gid_idx = types.index("generation_id")
+        assert chunks[gid_idx][0] == "resp_abc", chunks[gid_idx]
+        # final usage 挂在最后帧（空 content，可能不止一个空帧，取最后一个 content）
+        last_content = [i for i, t in enumerate(types) if t == "content"][-1]
+        fin = chunks[last_content][2] or {}
         assert fin.get("prompt_tokens") == 10 and fin.get("completion_tokens") == 5, fin
         assert fin.get("cache_read_tokens") == 2, fin
         assert fin.get("completion_tokens_details", {}).get("reasoning_tokens") == 3, fin
