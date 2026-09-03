@@ -29,12 +29,9 @@ from .base import (
     stream_log,
 )
 from .channel import resolve_channel
+from .transport import SSETransport, UpstreamHTTPError
 
 logger = logging.getLogger(__name__)
-
-_UPSTREAM_CONNECT_RETRIES = 2
-_UPSTREAM_RETRY_BACKOFF = 0.5
-_UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 _TTFT_TIMEOUT = 8.0
 _TTFT_RETRIES = 8
@@ -233,27 +230,15 @@ class OpenAIResponsesProtocol:
                        status_code=500 if err_msg else 200,
                        raw_events=raw_events, error_message=err_msg)
 
-        async def _iter_events(resp) -> AsyncIterator[Any]:
-            """异步解析 httpx SSE → 内部事件流（PROP-080）。消费端经 events.aiter_event_chunks 适配。"""
+        async def _iter_events(chunks) -> AsyncIterator[Any]:
+            """SSE chunk 流 → 内部事件流（PROP-080/082）。chunk 由 transport 产出。"""
             nonlocal last_raw_usage, _generation_id
             tool_calls: list = []
             current_call: dict | None = None
             completed = False
             last_event_type = ""
 
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                data = line[6:].strip()
-                if data == "[DONE]":
-                    break
-                if not data:
-                    continue
-                try:
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                raw_events.append(chunk)
+            async for chunk in chunks:
                 if not _generation_id:
                     _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
                     if _generation_id:
@@ -316,53 +301,39 @@ class OpenAIResponsesProtocol:
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
         ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
 
-        async def _run_once() -> AsyncIterator[Tuple[str, str, dict]]:
-            """单次上游请求：建连 → 读流。首有效事件前超时抛 TTFTTimeoutError。
-
-            用共享连接池（get_client）复用 keep-alive 连接；超时 per-request 传入。
-            """
-            client = get_client(None)
-            for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
-                try:
-                    request = client.build_request("POST", upstream_url, headers=headers, json=payload,
-                                                   timeout=_UPSTREAM_TIMEOUT)
-                    resp = await client.send(request, stream=True)
-                    break
-                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
-                    if attempt >= _UPSTREAM_CONNECT_RETRIES:
-                        raise
-                    logger.warning("OpenAIResponses 上游连接失败，第 %s/%s 次重试: %s", attempt + 1,
-                                   _UPSTREAM_CONNECT_RETRIES, e)
-                    await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
+        async def _run_once() -> AsyncIterator[Event]:
+            """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
+            transport = SSETransport(proxy=None)
             try:
-                if resp.status_code != 200:
-                    body = (await resp.aread()).decode(errors="replace")
-                    err = f"OpenAIResponses API error ({resp.status_code}): {body[:500]}"
-                    logger.error(err)
-                    stream_log("openai-responses", config, model_name, upstream_url, payload,
-                               status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
-                               error_message=err)
-                    yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
-                    return
-
-                chunks_iter = _iter_events(resp)
+                chunks = _iter_events(transport.stream(
+                    upstream_url, headers, payload, on_raw_chunk=lambda c: raw_events.append(c)))
                 got_first = {"ok": False}
                 try:
                     while True:
                         try:
                             if not got_first["ok"]:
-                                item = await asyncio.wait_for(anext(chunks_iter), timeout=ttft_timeout)
+                                item = await asyncio.wait_for(anext(chunks), timeout=ttft_timeout)
                             else:
-                                item = await anext(chunks_iter)
+                                item = await anext(chunks)
                         except StopAsyncIteration:
                             break
                         got_first["ok"] = True
                         yield item
                 except TimeoutError:
-                    await chunks_iter.aclose()
+                    await chunks.aclose()
                     raise TTFTTimeoutError(f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
-            finally:
-                await resp.aclose()
+            except UpstreamHTTPError as e:
+                err = f"OpenAIResponses API error ({e.status}): {e.body[:500]}"
+                logger.error(err)
+                stream_log("openai-responses", config, model_name, upstream_url, payload,
+                           status_code=e.status, raw_events=[{"raw": e.body[:2000]}],
+                           error_message=err)
+                yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
+                return
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
+                    httpx.RemoteProtocolError) as e:
+                # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
+                raise
 
         ttft_attempt = 0
         try:

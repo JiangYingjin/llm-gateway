@@ -7,13 +7,12 @@ from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from ..events import Event, EventKind, chunk_to_event
-from .base import stream_log, aiter_sse_json
+from .base import stream_log
+from .transport import SSETransport, UpstreamHTTPError
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
 
-_UPSTREAM_CONNECT_RETRIES = 2
-_UPSTREAM_RETRY_BACKOFF = 0.5
 _UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 
@@ -93,46 +92,21 @@ class OpenAIChatProtocol:
         else:
             proxy = CLASH_PROXY_URL
 
-        client = get_client(proxy)
-        for attempt in range(_UPSTREAM_CONNECT_RETRIES + 1):
-            try:
-                request = client.build_request("POST", upstream_url, headers=headers, json=payload,
-                                               timeout=_UPSTREAM_TIMEOUT)
-                resp = await client.send(request, stream=True)
-                break
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
-                if attempt >= _UPSTREAM_CONNECT_RETRIES:
-                    raise
-                logger.warning("%s 上游连接失败，第 %s/%s 次重试: %s", _label(config), attempt + 1,
-                               _UPSTREAM_CONNECT_RETRIES, e)
-                await asyncio.sleep(_UPSTREAM_RETRY_BACKOFF * (2 ** attempt))
-
-        if resp.status_code != 200:
-            body = (await resp.aread()).decode(errors="replace")
-            err_msg = f"{_label(config)} API error ({resp.status_code}): "
-            try:
-                err_obj = json.loads(body)
-                err_msg += json.dumps(err_obj, ensure_ascii=False)
-            except Exception:
-                err_msg += body[:500]
-            logger.error("%s", err_msg)
-            stream_log(_label(config), config, model_name, upstream_url, payload,
-                       status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
-                       error_message=err_msg)
-            yield Event(EventKind.UPSTREAM_ERROR, err_msg, None, {"phase": "before_emit"})
-            return
+        # P3：传输层统一（SSETransport 建连/重试/状态检查/关流），协议只做 payload 与解析
+        transport = SSETransport(proxy=proxy)
 
         tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
         last_chunk: dict | None = None
         raw_events: list[Any] = []
         _generation_id = ""
 
-        def _write_log(err_msg: str = "") -> None:
+        def _write_log(err_msg: str = "", status_code: int = 200) -> None:
             stream_log(_label(config), config, model_name, upstream_url, payload,
-                       status_code=resp.status_code, raw_events=raw_events, error_message=err_msg)
+                       status_code=status_code, raw_events=raw_events, error_message=err_msg)
 
         try:
-            async for chunk in aiter_sse_json(resp, on_chunk=lambda c: raw_events.append(c)):
+            async for chunk in transport.stream(upstream_url, headers, payload,
+                                                on_raw_chunk=lambda c: raw_events.append(c)):
                 if not _generation_id:
                     _generation_id = chunk.get("id", "")
                 last_chunk = chunk
@@ -144,6 +118,19 @@ class OpenAIChatProtocol:
                                        lambda v, t, u: collected.append((v, t, u)))
                     for v, t, u in collected:
                         yield chunk_to_event(v, t, u)
+        except UpstreamHTTPError as e:
+            # HTTP 非 200（before_emit）→ UPSTREAM_ERROR，由消费端 failover
+            err_msg = f"{_label(config)} API error ({e.status}): {e.body[:500]}"
+            logger.error("%s", err_msg)
+            stream_log(_label(config), config, model_name, upstream_url, payload,
+                       status_code=e.status, raw_events=[{"raw": e.body[:2000]}],
+                       error_message=err_msg)
+            yield Event(EventKind.UPSTREAM_ERROR, err_msg, None, {"phase": "before_emit"})
+            return
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
+                httpx.RemoteProtocolError) as e:
+            # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
+            raise
         except Exception as e:
             if isinstance(e, asyncio.CancelledError):
                 raise
