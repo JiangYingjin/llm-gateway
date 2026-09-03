@@ -24,13 +24,8 @@ from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from ..http_client import get_client
+from ..events import Event, EventKind, aiter_event_chunks
 from .base import (
-    CHUNK_CONTENT,
-    CHUNK_REASONING,
-    CHUNK_IMAGES,
-    CHUNK_TOOL_CALLS,
-    CHUNK_TOOL_CALL_DELTA,
-    CHUNK_GENERATION_ID,
     CHUNK_UPSTREAM_ERROR,
     stream_log,
 )
@@ -146,13 +141,6 @@ def _tools_to_responses(tools: list) -> list:
     return out
 
 
-def _openai_tool_calls(tool_calls: list) -> list:
-    """Responses function_call items → OpenAI Chat Completions tool_calls 格式。"""
-    return [{"id": tc["id"], "type": "function",
-             "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
-            for tc in tool_calls if tc.get("id") and tc.get("name")]
-
-
 async def _materialize_images(messages: list) -> list:
     """把 http(s) 图片 URL 预下载转为 data URL（rawchat 服务端下载外部图片不稳定）。
 
@@ -246,12 +234,11 @@ class OpenAIResponsesProtocol:
                        status_code=500 if err_msg else 200,
                        raw_events=raw_events, error_message=err_msg)
 
-        async def _stream_chunks(resp) -> AsyncIterator[Tuple[str, str, dict]]:
-            """异步解析 httpx SSE，产出 (value, type, usage) 三元组（不带终止哨兵）。"""
+        async def _iter_events(resp) -> AsyncIterator[Any]:
+            """异步解析 httpx SSE → 内部事件流（PROP-080）。消费端经 events.aiter_event_chunks 适配。"""
             nonlocal last_raw_usage, _generation_id
             tool_calls: list = []
             current_call: dict | None = None
-            images: list = []
             completed = False
             last_event_type = ""
 
@@ -270,6 +257,8 @@ class OpenAIResponsesProtocol:
                 raw_events.append(chunk)
                 if not _generation_id:
                     _generation_id = chunk.get("response", {}).get("id", "") or chunk.get("id", "")
+                    if _generation_id:
+                        yield Event(EventKind.GENERATION_ID, _generation_id)
                 typ = chunk.get("type", "")
                 last_event_type = typ
                 error_message = _sse_error_message(chunk)
@@ -278,45 +267,44 @@ class OpenAIResponsesProtocol:
                 if typ == "response.completed":
                     completed = True
                     last_raw_usage = (chunk.get("response") or {}).get("usage")
+                    yield Event(EventKind.USAGE, usage_from_responses(last_raw_usage))
                 elif typ == "response.output_item.added":
                     item = chunk.get("item") or {}
                     if item.get("type") == "function_call":
                         current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
                         tool_calls.append(current_call)
-                        yield {"index": len(tool_calls) - 1, "id": current_call["id"], "type": "function",
-                               "function": {"name": current_call["name"], "arguments": ""}}, CHUNK_TOOL_CALL_DELTA, usage_from_responses(last_raw_usage)
+                        yield Event(EventKind.TOOL_CALL_START,
+                                    {"index": len(tool_calls) - 1, "id": current_call["id"],
+                                     "name": current_call["name"]})
                 elif typ == "response.function_call_arguments.delta":
                     if current_call is not None:
                         current_call["arguments"] += chunk.get("delta", "")
-                        yield {"index": len(tool_calls) - 1, "id": current_call["id"], "type": "function",
-                               "function": {"arguments": chunk.get("delta", "")}}, CHUNK_TOOL_CALL_DELTA, usage_from_responses(last_raw_usage)
+                        yield Event(EventKind.TOOL_CALL_DELTA,
+                                    {"index": len(tool_calls) - 1, "id": current_call["id"],
+                                     "function": {"arguments": chunk.get("delta", "")}})
                 elif typ == "response.output_text.delta":
                     delta = chunk.get("delta", "")
                     if delta:
-                        yield delta, CHUNK_CONTENT, usage_from_responses(last_raw_usage)
+                        yield Event(EventKind.TEXT_DELTA, delta)
                 elif typ in _REASONING_TYPES:
                     delta = chunk.get("delta", "")
                     if delta:
-                        yield delta, CHUNK_REASONING, usage_from_responses(last_raw_usage)
+                        yield Event(EventKind.REASONING_DELTA, delta)
                 elif typ in ("response.output_image.delta", "response.output_image.done"):
                     item = chunk.get("item") or chunk.get("part") or {}
                     img_url = (item.get("image_url") or {}).get("url", "") if isinstance(item.get("image_url"), dict) else item.get("image_url", "")
                     b64 = item.get("image_bytes") or item.get("b64_json")
                     if img_url or b64:
-                        images.append({"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
+                        yield Event(EventKind.IMAGE_PART,
+                                    {"url": img_url, "b64_json": b64} if b64 else {"url": img_url})
 
             if not completed:
                 suffix = f" (last event: {last_event_type})" if last_event_type else ""
                 raise UpstreamResponsesError(f"Responses stream ended without response.completed{suffix}")
 
-            usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
-            if images:
-                yield images, CHUNK_IMAGES, usage
-            if tool_calls:
-                yield _openai_tool_calls(tool_calls), CHUNK_TOOL_CALLS, usage
-            if _generation_id:
-                yield _generation_id, CHUNK_GENERATION_ID, usage
-            yield "", CHUNK_CONTENT, usage
+            final_usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+            yield Event(EventKind.USAGE, final_usage)
+            yield Event(EventKind.DONE, None, final_usage)
             _write_log()
 
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
@@ -351,7 +339,7 @@ class OpenAIResponsesProtocol:
                     yield err, CHUNK_UPSTREAM_ERROR, {}
                     return
 
-                chunks_iter = _stream_chunks(resp)
+                chunks_iter = aiter_event_chunks(_iter_events(resp))
                 got_first = {"ok": False}
                 try:
                     while True:
