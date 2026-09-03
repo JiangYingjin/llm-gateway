@@ -11,10 +11,7 @@ from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
 from .providers import GeminiProtocol
-from .providers.base import (
-    CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID,
-    CHUNK_UPSTREAM_ERROR,
-)
+from .events import Event, EventKind, aiter_chunk_events
 from .affinity import set as affinity_set, weak_affinity_key
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success
@@ -206,51 +203,56 @@ class ChatCompletions:
                 emitted = False; fo = False
                 _uid = cfg_cur.get("_upstream_id") or ""
                 try:
-                    async for ch in prov_cur.generate(cfg_cur):
+                    # P2 消费端直消费事件流（PROP-083）：协议经 aiter_chunk_events 统一产出 Event
+                    async for ev in aiter_chunk_events(prov_cur.generate(cfg_cur)):
                         if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
-                        if len(ch) >= 3 and ch[2]: last_usage = ch[2]
-                        if len(ch) >= 2:
-                            t, v = ch[1], ch[0]
-                            if t == CHUNK_UPSTREAM_ERROR:
-                                upstream_error = str(v)
-                                cc.append(upstream_error)
-                                if _uid: up_mark_failure(_uid, upstream_error)
-                                if emitted:
-                                    # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
-                                    if ds:
-                                        yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
-                                    break
-                                # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游
-                                nxt = self._next_failover(config, tried) if _uid else None
-                                if nxt is None:
-                                    if ds:
-                                        yield upstream_error, CHUNK_CONTENT, ch[2] if len(ch) >= 3 else None
-                                    break
-                                tried.add(_uid)
-                                nxt_cfg, nxt_pn = nxt
-                                logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
-                                               _uid, str(upstream_error)[:500], nxt_cfg.get("_upstream_id"))
-                                notify_failover(log_m or request_model or "", _uid,
-                                                nxt_cfg.get("_upstream_id"), str(upstream_error))
-                                cfg_cur = nxt_cfg
-                                prov_cur = self._create_provider(nxt_pn, msgs or self.messages, nxt_cfg)
-                                _gid = ""  # 重置 generation id，新上游会有新 id
-                                fo = True
+                        if ev.usage: last_usage = ev.usage
+                        k = ev.kind
+                        if k is EventKind.UPSTREAM_ERROR:
+                            upstream_error = str(ev.payload)
+                            cc.append(upstream_error)
+                            if _uid: up_mark_failure(_uid, upstream_error)
+                            if emitted or ev.meta.get("phase") == "after_emit":
+                                # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
+                                if ds:
+                                    yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
                                 break
-                            if t == CHUNK_CONTENT and v:
-                                cc.append(str(v)); emitted = True
-                            elif t == CHUNK_REASONING and v:
-                                cr.append(str(v)); emitted = True
-                            elif t == CHUNK_TOOL_CALLS and v:
-                                tcl.extend(v if isinstance(v, list) else [v]); emitted = True
-                                if ds and not _std: yield ch
-                            elif t == CHUNK_TOOL_CALL_DELTA and v:
-                                _std = True; emitted = True
-                                if ds: yield ch
-                            elif t == CHUNK_IMAGES and v:
-                                cim.extend(v if isinstance(v, list) else [v]); emitted = True
-                            elif t == CHUNK_GENERATION_ID and v: _gid = v
-                            if ds and t not in (CHUNK_TOOL_CALL_DELTA, CHUNK_TOOL_CALLS): yield ch
+                            # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游
+                            nxt = self._next_failover(config, tried) if _uid else None
+                            if nxt is None:
+                                if ds:
+                                    yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
+                                break
+                            tried.add(_uid)
+                            nxt_cfg, nxt_pn = nxt
+                            logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
+                                           _uid, str(upstream_error)[:500], nxt_cfg.get("_upstream_id"))
+                            notify_failover(log_m or request_model or "", _uid,
+                                            nxt_cfg.get("_upstream_id"), str(upstream_error))
+                            cfg_cur = nxt_cfg
+                            prov_cur = self._create_provider(nxt_pn, msgs or self.messages, nxt_cfg)
+                            _gid = ""  # 重置 generation id，新上游会有新 id
+                            fo = True
+                            break
+                        if k is EventKind.TEXT_DELTA and ev.payload:
+                            cc.append(str(ev.payload)); emitted = True
+                            if ds: yield ev
+                        elif k is EventKind.REASONING_DELTA and ev.payload:
+                            cr.append(str(ev.payload)); emitted = True
+                            if ds: yield ev
+                        elif k is EventKind.TOOL_CALL_END and ev.payload:
+                            tcl.append(ev.payload); emitted = True
+                            if ds and not _std: yield ev
+                        elif k is EventKind.TOOL_CALL_DELTA and ev.payload:
+                            _std = True; emitted = True
+                            if ds: yield ev
+                        elif k is EventKind.IMAGE_PART and ev.payload:
+                            if isinstance(ev.payload, list): cim.extend(ev.payload)
+                            else: cim.append(ev.payload)
+                            emitted = True
+                            if ds: yield ev
+                        elif k is EventKind.GENERATION_ID and ev.payload:
+                            _gid = ev.payload
                 except Exception as e:
                     ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
                     if _uid: up_mark_failure(_uid, str(e))

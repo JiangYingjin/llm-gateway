@@ -141,6 +141,29 @@ def chunk_to_event(value, typ: str, usage: Optional[dict] = None, phase: str = "
     return Event(EventKind.TEXT_DELTA, value, usage)  # CHUNK_CONTENT 及其它 → TEXT_DELTA
 
 
+async def aiter_chunk_events(chunks) -> AsyncIterator[Event]:
+    """三元组流 → 事件流（P2 消费端迁移过渡：协议仍产三元组时统一转事件）。
+
+    gen()/response.py 消费端只认事件流；本适配器让未事件流化的协议（openai_chat/gemini）
+    以及已内部适配的 openai_responses 都能被消费端直消费。CHUNK_TOOL_CALLS 的 list 逐元素
+    转 TOOL_CALL_END（避免多工具调用丢失）。
+    """
+    async for chunk in chunks:
+        if len(chunk) >= 3:
+            value, typ, usage = chunk[0], chunk[1], chunk[2]
+        elif len(chunk) >= 2:
+            value, typ = chunk[0], chunk[1]
+            usage = None
+        else:
+            value, usage = chunk[0], None
+            typ = CHUNK_CONTENT
+        if typ == CHUNK_TOOL_CALLS and isinstance(value, list):
+            for d in value:
+                yield chunk_to_event(d, CHUNK_TOOL_CALLS, usage)
+        else:
+            yield chunk_to_event(value, typ, usage)
+
+
 async def aiter_event_chunks(events: AsyncIterator[Event]) -> AsyncIterator[tuple]:
     """事件流 → 现有 (value, type, usage) 三元组流（迁移期兼容适配器）。
 

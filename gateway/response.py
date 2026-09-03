@@ -2,6 +2,8 @@ import asyncio
 import json
 from starlette.responses import Response, StreamingResponse
 
+from .events import EventKind
+
 
 def normalize_usage(usage: dict | None) -> dict:
     if not usage:
@@ -32,44 +34,36 @@ def chunk_type(chunk_id):
 class ChatResponse:
 
     def stream(self, _iter) -> StreamingResponse:
-        from .providers.base import (CHUNK_CONTENT, CHUNK_REASONING, CHUNK_IMAGES,
-                                      CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_GENERATION_ID)
+        """同步版流式响应（P2 起消费内部事件流；当前无调用方，保留接口一致）。"""
 
         def generate():
             has_tool_calls = False
             _generation_id = None
             try:
-                for chunk in _iter:
-                    if len(chunk) == 3:
-                        value, typ, usage = chunk
-                    elif len(chunk) == 2:
-                        value, typ = chunk
-                        usage = None
-                    elif len(chunk) == 1:
-                        value = chunk[0]
-                        typ = "content"
-                        usage = None
-                    else:
-                        raise ValueError(f"Invalid chunk: {chunk}")
-                    if typ in (CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA):
+                for ev in _iter:
+                    k = ev.kind
+                    if k is EventKind.TOOL_CALL_DELTA:
                         has_tool_calls = True
-                    if typ == CHUNK_GENERATION_ID:
-                        _generation_id = value
-                        continue
-                    if typ == CHUNK_TOOL_CALLS:
-                        delta = {"choices": [{"delta": {"tool_calls": value if isinstance(value, list) else [value]}}]}
-                    elif typ == CHUNK_TOOL_CALL_DELTA:
-                        delta = {"choices": [{"delta": {"tool_calls": [value]}}]}
-                    elif typ == CHUNK_IMAGES:
-                        delta = {"choices": [{"delta": {"images": value}}]}
-                    elif typ == CHUNK_REASONING:
+                        delta = {"choices": [{"delta": {"tool_calls": [ev.payload]}}]}
+                    elif k is EventKind.TOOL_CALL_END:
+                        has_tool_calls = True
+                        delta = {"choices": [{"delta": {"tool_calls": ev.payload if isinstance(ev.payload, list) else [ev.payload]}}]}
+                    elif k is EventKind.IMAGE_PART:
+                        img = ev.payload if isinstance(ev.payload, list) else [ev.payload]
+                        delta = {"choices": [{"delta": {"images": img}}]}
+                    elif k is EventKind.REASONING_DELTA:
                         # 兼容不同客户端：OpenAI 官方字段 reasoning_content（KiloCode/AI SDK 只认它），
                         # 同时保留 reasoning（早期客户端/jchat 用）。双字段同值。
-                        delta = {"choices": [{"delta": {"reasoning_content": value, "reasoning": value}}]}
+                        delta = {"choices": [{"delta": {"reasoning_content": ev.payload, "reasoning": ev.payload}}]}
+                    elif k is EventKind.GENERATION_ID:
+                        _generation_id = ev.payload
+                        continue
+                    elif k is EventKind.TEXT_DELTA:
+                        delta = {"choices": [{"delta": {"content": ev.payload}}]}
                     else:
-                        delta = {"choices": [{"delta": {typ: value}}]}
-                    if usage:
-                        delta["usage"] = normalize_usage(usage)
+                        continue
+                    if ev.usage:
+                        delta["usage"] = normalize_usage(ev.usage)
                     yield f"data: {json.dumps(delta, ensure_ascii=False)}\n\n"
                 finish_reason = "tool_calls" if has_tool_calls else "stop"
                 last_event = {'choices': [{'delta': {}, 'finish_reason': finish_reason}]}
@@ -91,44 +85,34 @@ class ChatResponse:
         generate() task，finally 里 shield(aclose()) 触发 async 生成器 aclose →
         provider AsyncClient 关流，干净回收。
         """
-        from .providers.base import (CHUNK_CONTENT, CHUNK_REASONING, CHUNK_IMAGES,
-                                      CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_GENERATION_ID)
-
         async def generate():
             has_tool_calls = False
             _generation_id = None
             try:
-                async for chunk in _iter:
-                    if len(chunk) == 3:
-                        value, typ, usage = chunk
-                    elif len(chunk) == 2:
-                        value, typ = chunk
-                        usage = None
-                    elif len(chunk) == 1:
-                        value = chunk[0]
-                        typ = "content"
-                        usage = None
-                    else:
-                        raise ValueError(f"Invalid chunk: {chunk}")
-                    if typ in (CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA):
+                async for ev in _iter:
+                    k = ev.kind
+                    if k is EventKind.TOOL_CALL_DELTA:
                         has_tool_calls = True
-                    if typ == CHUNK_GENERATION_ID:
-                        _generation_id = value
-                        continue
-                    if typ == CHUNK_TOOL_CALLS:
-                        delta = {"choices": [{"delta": {"tool_calls": value if isinstance(value, list) else [value]}}]}
-                    elif typ == CHUNK_TOOL_CALL_DELTA:
-                        delta = {"choices": [{"delta": {"tool_calls": [value]}}]}
-                    elif typ == CHUNK_IMAGES:
-                        delta = {"choices": [{"delta": {"images": value}}]}
-                    elif typ == CHUNK_REASONING:
+                        delta = {"choices": [{"delta": {"tool_calls": [ev.payload]}}]}
+                    elif k is EventKind.TOOL_CALL_END:
+                        has_tool_calls = True
+                        delta = {"choices": [{"delta": {"tool_calls": ev.payload if isinstance(ev.payload, list) else [ev.payload]}}]}
+                    elif k is EventKind.IMAGE_PART:
+                        img = ev.payload if isinstance(ev.payload, list) else [ev.payload]
+                        delta = {"choices": [{"delta": {"images": img}}]}
+                    elif k is EventKind.REASONING_DELTA:
                         # 兼容不同客户端：OpenAI 官方字段 reasoning_content（KiloCode/AI SDK 只认它），
                         # 同时保留 reasoning（早期客户端/jchat 用）。双字段同值。
-                        delta = {"choices": [{"delta": {"reasoning_content": value, "reasoning": value}}]}
+                        delta = {"choices": [{"delta": {"reasoning_content": ev.payload, "reasoning": ev.payload}}]}
+                    elif k is EventKind.GENERATION_ID:
+                        _generation_id = ev.payload
+                        continue
+                    elif k is EventKind.TEXT_DELTA:
+                        delta = {"choices": [{"delta": {"content": ev.payload}}]}
                     else:
-                        delta = {"choices": [{"delta": {typ: value}}]}
-                    if usage:
-                        delta["usage"] = normalize_usage(usage)
+                        continue
+                    if ev.usage:
+                        delta["usage"] = normalize_usage(ev.usage)
                     yield f"data: {json.dumps(delta, ensure_ascii=False)}\n\n"
                 finish_reason = "tool_calls" if has_tool_calls else "stop"
                 last_event = {'choices': [{'delta': {}, 'finish_reason': finish_reason}]}
