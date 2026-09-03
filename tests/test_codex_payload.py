@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Codex 请求体构造单测（PROP-084 复刻 Pi buildRequestBody 字段逐项校验，不请求网络）。
+
+验证：Codex 路径（oauth_provider）请求体包含 Pi 一致字段
+（store:false / text.verbosity / include / prompt_cache_key / tool_choice / parallel_tool_calls /
+ instructions，input 不含 system/developer）；非 Codex 路径不受影响（max_output_tokens 等）。
+"""
+import asyncio
+import sys
+
+sys.path.insert(0, "/opt/llm-gateway")
+
+from gateway.providers.openai_responses import _build_payload, _extract_instructions, _pi_user_agent
+
+
+def _cfg(**kw):
+    c = {"model_name": "gpt-5.6-luna", "reasoning": {"effort": "medium"}}
+    c.update(kw)
+    return c
+
+
+def test_codex_body_fields():
+    """Codex 请求体包含 Pi buildRequestBody 全部关键字段。"""
+    msgs = [
+        {"role": "system", "content": "You are a coding assistant."},
+        {"role": "user", "content": "请记住：字母 A 代表 1738。"},
+    ]
+    payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
+                                         msgs, [], "auto", session="sess_1"))
+    assert payload["store"] is False
+    assert payload["text"] == {"verbosity": "low"}
+    assert payload["include"] == ["reasoning.encrypted_content"]
+    assert payload["tool_choice"] == "auto"
+    assert payload["parallel_tool_calls"] is True
+    assert payload["prompt_cache_key"] == "sess_1"
+    assert payload["instructions"] == "You are a coding assistant."
+    assert "max_output_tokens" not in payload, "Codex 不支持 max_output_tokens"
+    # input 不含 system/developer（Pi includeSystemPrompt:false）
+    roles = {it.get("role") for it in payload["input"] if it.get("type") == "message"}
+    assert "system" not in roles and "developer" not in roles
+    print("PASS test_codex_body_fields")
+
+
+def test_codex_instructions_default():
+    """无 system 消息 → instructions 默认 'You are a helpful assistant.'（Pi 一致）。"""
+    msgs = [{"role": "user", "content": "hi"}]
+    payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
+                                         msgs, [], "auto"))
+    assert payload["instructions"] == "You are a helpful assistant."
+    print("PASS test_codex_instructions_default")
+
+
+def test_codex_no_session_no_prompt_cache_key():
+    """无 session → 不设 prompt_cache_key。"""
+    msgs = [{"role": "user", "content": "hi"}]
+    payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
+                                         msgs, [], "auto"))
+    assert "prompt_cache_key" not in payload
+    print("PASS test_codex_no_session_no_prompt_cache_key")
+
+
+def test_non_codex_unchanged():
+    """非 Codex（deepseek/rawchat）不受影响：保留 max_output_tokens、无 Codex 字段。"""
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+    payload = asyncio.run(_build_payload(_cfg(), "deepseek-v4-flash", msgs, [], "auto"))
+    assert payload["max_output_tokens"] == 8192
+    assert "store" not in payload and "text" not in payload and "include" not in payload
+    assert "instructions" not in payload
+    # 非 Codex 仍把 system 消息保留在 input
+    roles = {it.get("role") for it in payload["input"] if it.get("type") == "message"}
+    assert "system" in roles
+    print("PASS test_non_codex_unchanged")
+
+
+def test_pi_user_agent():
+    """UA 为动态 pi (<platform> <release>; <arch>)，非硬编码简版。"""
+    ua = _pi_user_agent()
+    assert ua.startswith("pi ("), ua
+    assert ua.count(";") == 1 and ua.endswith(")"), ua
+    assert "linux" in ua or "darwin" in ua or "windows" in ua, ua
+    print(f"PASS test_pi_user_agent: {ua}")
+
+
+def test_extract_instructions():
+    """instructions 提取：拼接 system/developer 文本。"""
+    msgs = [
+        {"role": "system", "content": "A"},
+        {"role": "user", "content": "hi"},
+        {"role": "developer", "content": [{"type": "text", "text": "B"}]},
+    ]
+    assert _extract_instructions(msgs) == "A\nB"
+    assert _extract_instructions([{"role": "user", "content": "hi"}]) == "You are a helpful assistant."
+    print("PASS test_extract_instructions")
+
+
+def main():
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for fn in fns:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            import traceback
+            print(f"FAIL {fn.__name__}: {e}")
+            traceback.print_exc()
+    print(f"\n{len(fns) - failed}/{len(fns)} 通过")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

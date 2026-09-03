@@ -17,6 +17,7 @@ import asyncio
 import base64
 import json
 import logging
+import platform as _platform
 import time
 import uuid
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
@@ -150,6 +151,28 @@ def _tools_to_responses(tools: list) -> list:
     return out
 
 
+def _pi_user_agent() -> str:
+    """复刻 Pi getPiUserAgent：pi (<platform> <release>; <arch>)（动态系统信息，非硬编码）。"""
+    return f"pi ({_platform.system().lower()} {_platform.release()}; {_platform.machine()})"
+
+
+def _extract_instructions(messages: list) -> str:
+    """从 messages 提取 system/developer 内容 → Responses `instructions` 字段（复刻 Pi systemPrompt 语义）。"""
+    parts = []
+    for m in messages:
+        if m.get("role") not in ("system", "developer"):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            if c.strip():
+                parts.append(c)
+        elif isinstance(c, list):
+            for item in c:
+                if isinstance(item, dict) and item.get("text"):
+                    parts.append(str(item["text"]))
+    return "\n".join(parts).strip() or "You are a helpful assistant."
+
+
 async def _materialize_images(messages: list) -> list:
     """把 http(s) 图片 URL 预下载转为 data URL（rawchat 服务端下载外部图片不稳定）。
 
@@ -246,24 +269,45 @@ def _output_to_input_items(text: str, tool_calls: list, reasoning: str) -> list:
 # ---- 公共 payload / 事件流（SSE 与 WS 共用）----
 
 async def _build_payload(config: dict, model_name: str, messages: list,
-                         tools: list, tool_choice: str) -> dict:
+                         tools: list, tool_choice: str, *, session: Optional[str] = None) -> dict:
+    """构造 Responses 请求体。Codex 路径（oauth_provider）逐字段复刻 Pi buildRequestBody。
+
+    Codex 专属（Pi 一致）：store:false、text.verbosity、include reasoning.encrypted_content、
+    prompt_cache_key(=sessionId)、tool_choice:auto、parallel_tool_calls:true、
+    instructions（system prompt，input 不含 system/developer）。
+    """
     reasoning = config.get("reasoning")
     thinking = bool(isinstance(reasoning, dict) and reasoning.get("effort")
                     and str(reasoning.get("effort")).lower() != "none")
+    is_codex = bool(config.get("oauth_provider"))
+    if is_codex:
+        # Pi includeSystemPrompt:false：system/developer 只进 instructions，不进 input
+        body_messages = [m for m in await _materialize_images(messages)
+                         if m.get("role") not in ("system", "developer")]
+    else:
+        body_messages = await _materialize_images(messages)
     payload: Dict[str, Any] = {
         "model": model_name,
-        "input": build_responses_input(await _materialize_images(messages), thinking=thinking),
+        "input": build_responses_input(body_messages, thinking=thinking),
         "stream": True,
     }
-    if not config.get("oauth_provider"):
-        # Codex 订阅后端不支持 max_output_tokens（400 Unsupported parameter，PROP-081 实测）
+    if not is_codex:
         payload["max_output_tokens"] = config.get("max_tokens") or 8192
-    if config.get("oauth_provider"):
-        # Codex 订阅后端拒绝 store:true（PROP-081 复刻 Pi）
+    else:
+        # Codex 订阅后端逐字段复刻 Pi（PROP-081/084；缺失/多余字段曾致 400）
         payload["store"] = False
+        payload["text"] = {"verbosity": "low"}
+        payload["include"] = ["reasoning.encrypted_content"]
+        payload["tool_choice"] = tool_choice or "auto"
+        payload["parallel_tool_calls"] = True
+        if session:
+            payload["prompt_cache_key"] = session
+        payload["instructions"] = _extract_instructions(messages)
     if reasoning and reasoning.get("effort"):
         # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
-        payload["reasoning"] = {"effort": reasoning["effort"]}
+        effort = reasoning["effort"]
+        payload["reasoning"] = {"effort": effort,
+                                "summary": "auto"} if is_codex else {"effort": effort}
     temp = config.get("temperature")
     if temp:
         payload["temperature"] = temp
@@ -273,7 +317,7 @@ async def _build_payload(config: dict, model_name: str, messages: list,
             payload[k] = v
     if tools:
         payload["tools"] = _tools_to_responses(tools)
-        if tool_choice and tool_choice != "auto":
+        if not is_codex and tool_choice and tool_choice != "auto":
             payload["tool_choice"] = tool_choice
     return payload
 
@@ -394,7 +438,8 @@ class OpenAIResponsesProtocol:
 
     async def _generate_sse(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
         api_key = config.get("api_key") or RAWCHAT_API_KEY
-        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice)
+        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice,
+                                       session=self.session)
 
         upstream_path = config.get("path") or "/responses"
         if not upstream_path.startswith("/"):
@@ -407,6 +452,11 @@ class OpenAIResponsesProtocol:
             headers.update(provider.auth_headers(config))
             headers["OpenAI-Beta"] = "responses=experimental"
             headers["Accept"] = "text/event-stream"
+            headers["User-Agent"] = _pi_user_agent()
+            if self.session:
+                # 复刻 Pi buildSSEHeaders：session-id / x-client-request-id（sessionId）
+                headers["session-id"] = self.session
+                headers["x-client-request-id"] = self.session
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
@@ -490,13 +540,14 @@ class OpenAIResponsesProtocol:
             "OpenAI-Beta": "responses_websockets=2026-02-06",
             "x-client-request-id": request_id,
             "session-id": request_id,
-            "User-Agent": "pi (linux; x86_64)",
+            "User-Agent": _pi_user_agent(),
         }
         upstream_path = config.get("path") or "/codex/responses"
         if not upstream_path.startswith("/"):
             upstream_path = "/" + upstream_path
         ws_url = (base_url.replace("https://", "wss://").replace("http://", "ws://") + upstream_path)
-        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice)
+        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice,
+                                       session=self.session)
         _proxy = config.get("proxy")
         if _proxy == "":
             _proxy = None
