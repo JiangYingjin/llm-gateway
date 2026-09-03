@@ -87,23 +87,25 @@ def main():
     print(f"mock: 429={p429} ok={pok} partial={ppart} 429b={p429b}")
 
     import gateway.chat as chat
+    from gateway.providers.channel import Channel, CHANNELS as CHANNELS_DICT
+    from gateway.settings import MODEL_CONFIGS as MODEL_CONFIGS_DICT
     from gateway.upstream_health import is_healthy as real_healthy
 
-    def mk_up(uid, port, mode):
-        return SimpleNamespace(id=uid, provider="openai-chat-completions",
-                               base_url=f"http://127.0.0.1:{port}", api_key="test",
-                               proxy="", extra_body=None, max_tokens=100)
-    chat.UPSTREAMS = {
-        "mock-a": mk_up("mock-a", p429, "429"),
-        "mock-b": mk_up("mock-b", pok, "ok"),
-        "mock-c": mk_up("mock-c", ppart, "partial"),
-        "mock-d": mk_up("mock-d", p429b, "429"),
-    }
-    chat.MODEL_CONFIGS = {
+    def mk_ch(uid, port):
+        return Channel(base_url=f"http://127.0.0.1:{port}", api_key="test",
+                       provider="openai-chat-completions", proxy="", max_tokens=100)
+    # 注入命名通道：用 update() 改原 dict（router/chat 各自 from-import 绑定同一 dict 对象）
+    CHANNELS_DICT.update({
+        "mock-a": mk_ch("mock-a", p429),
+        "mock-b": mk_ch("mock-b", pok),
+        "mock-c": mk_ch("mock-c", ppart),
+        "mock-d": mk_ch("mock-d", p429b),
+    })
+    MODEL_CONFIGS_DICT.update({
         "ark/failover": {"model_name": "m", "upstreams": ["mock-a", "mock-b"], "max_tokens": 100},
         "ark/drop":     {"model_name": "m", "upstreams": ["mock-a", "mock-c"], "max_tokens": 100},
         "ark/allfail":  {"model_name": "m", "upstreams": ["mock-a", "mock-d"], "max_tokens": 100},
-    }
+    })
     # 起独立测试实例
     import uvicorn
     from gateway.app import app
@@ -151,7 +153,7 @@ def main():
 
     # 场景 D：回归——单上游正常流式（直接 provider，不经候选）? 用真实 ark/flash 在生产验证过了；这里验证 mock-b 单独 OK
     try:
-        chat.MODEL_CONFIGS["ark/onlyok"] = {"model_name": "m", "upstreams": ["mock-b"], "max_tokens": 100}
+        MODEL_CONFIGS_DICT["ark/onlyok"] = {"model_name": "m", "upstreams": ["mock-b"], "max_tokens": 100}
         r = req("ark/onlyok")
         okD = r.status_code == 200 and "MockB" in r.text
         results.append(("D: 正常单上游流式回归", okD, f"http={r.status_code}"))
