@@ -30,9 +30,9 @@ def check(name, cond, detail=""):
 
 # ---- luna：直接候选叶子模型 ----
 provider, cfg, pn, preset, _ = route("luna")
-check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna-fast", "or/luna"],
+check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna", "or/luna"],
       f"candidates={cfg.get('candidates')}")
-check("luna 默认叶子配置", cfg.get("_leaf_model") == "codex-jyjcx/luna-fast",
+check("luna 默认叶子配置", cfg.get("_leaf_model") == "codex-jyjcx/luna",
       f"preset={preset} leaf={cfg.get('_leaf_model')}")
 
 provider, cfg, pn, preset, _ = route("sol:high")
