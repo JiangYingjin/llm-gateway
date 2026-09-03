@@ -32,9 +32,8 @@ def test_codex_body_fields():
     assert payload["include"] == ["reasoning.encrypted_content"]
     assert payload["tool_choice"] == "auto"
     assert payload["parallel_tool_calls"] is True
-    # 非 UUID 的 jchat session_id → uuid5 稳定派生（对齐 Pi prompt_cache_key=session UUID）
-    import uuid as _uuid
-    assert payload["prompt_cache_key"] == str(_uuid.uuid5(_uuid.NAMESPACE_URL, "sess_1"))
+    # Pi 实测（劫持）：prompt_cache_key = session id 原值（含非 UUID），不派生
+    assert payload["prompt_cache_key"] == "sess_1"
     assert payload["instructions"] == "You are a coding assistant."
     assert "max_output_tokens" not in payload, "Codex 不支持 max_output_tokens"
     # input 不含 system/developer（Pi includeSystemPrompt:false）；user 消息省略 type:message（Pi 一致）
@@ -45,14 +44,13 @@ def test_codex_body_fields():
     print("PASS test_codex_body_fields")
 
 
-def test_session_uuid_kept_if_valid():
-    """合法 UUID（含 v7）session_id → 原样保持，不重派生。"""
-    import uuid as _uuid
-    sid = str(_uuid.uuid4())
+def test_prompt_cache_key_raw_session():
+    """session_id 原样用作 prompt_cache_key（Pi 实测：非 UUID 也原样，不派生）。"""
     payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
-                                         [{"role": "user", "content": "hi"}], [], "auto", session=sid))
-    assert payload["prompt_cache_key"] == sid
-    print("PASS test_session_uuid_kept_if_valid")
+                                         [{"role": "user", "content": "hi"}], [], "auto",
+                                         session="multi-turn-test-2026-0903"))
+    assert payload["prompt_cache_key"] == "multi-turn-test-2026-0903"
+    print("PASS test_prompt_cache_key_raw_session")
 
 
 def test_codex_instructions_default():

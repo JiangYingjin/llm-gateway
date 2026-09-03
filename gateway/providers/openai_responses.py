@@ -170,20 +170,6 @@ def _uuid7() -> str:
     return str(uuid.UUID(bytes=bytes(b)))
 
 
-def _session_uuid(session_id: str | None) -> str | None:
-    """会话级稳定 UUID（对齐 Pi cacheSessionId/session UUID，PROP-084 特征一致）。
-
-    - 合法 UUID（含 v7）→ 原样返回
-    - 其它字符串（jchat 任意 session_id）→ uuid5 稳定派生（同一会话恒同，供 prompt_cache_key / SSE session-id）
-    """
-    if not session_id:
-        return None
-    try:
-        return str(uuid.UUID(session_id))
-    except (ValueError, AttributeError, TypeError):
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, session_id))
-
-
 def _extract_instructions(messages: list) -> str:
     """从 messages 提取 system/developer 内容 → Responses `instructions` 字段（复刻 Pi systemPrompt 语义）。"""
     parts = []
@@ -342,8 +328,8 @@ async def _build_payload(config: dict, model_name: str, messages: list,
         payload["tool_choice"] = tool_choice or "auto"
         payload["parallel_tool_calls"] = True
         if session:
-            # 会话级稳定 UUID（对齐 Pi prompt_cache_key=cacheSessionId/session UUID）
-            payload["prompt_cache_key"] = _session_uuid(session)
+            # Pi 实测（劫持）：prompt_cache_key = session id 原值（含非 UUID），不派生
+            payload["prompt_cache_key"] = session
         payload["instructions"] = _extract_instructions(messages)
     if reasoning and reasoning.get("effort"):
         # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
@@ -497,11 +483,10 @@ class OpenAIResponsesProtocol:
             headers["Accept"] = "text/event-stream"
             headers["User-Agent"] = _pi_user_agent()
             headers["Accept-Encoding"] = "gzip, deflate"  # 对齐 Pi/Node fetch（httpx 默认会多 br/zstd）
-            _sess_uuid = _session_uuid(self.session)
-            if _sess_uuid:
-                # 复刻 Pi buildSSEHeaders：session-id / x-client-request-id（session UUID）
-                headers["session-id"] = _sess_uuid
-                headers["x-client-request-id"] = _sess_uuid
+            if self.session:
+                # Pi 实测（劫持）：SSE session-id/x-client-request-id = session id 原值
+                headers["session-id"] = self.session
+                headers["x-client-request-id"] = self.session
             # 复刻 Pi REQUEST_COMPRESSION_ZSTD_LEVEL=3：请求体 zstd 压缩（use_zstd 通道位）
             if config.get("use_zstd"):
                 import zstandard
@@ -512,14 +497,22 @@ class OpenAIResponsesProtocol:
             headers["Authorization"] = f"Bearer {api_key}"
 
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
-        ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
+        # ⚠️ Pi 对 Codex 无 TTFT 重试（fetch 单次超时即错）；我们默认 8 次重试会在
+        # 首事件慢/凭证失效时连发多个请求，正是风控 revoke 诱因之一（PROP-084 实测教训）。
+        # Codex 路径默认无重试（对齐 Pi），failover 兜底；其它协议保持历史行为。
+        if config.get("oauth_provider") and config.get("ttft_retries") is None:
+            ttft_retries = 0
+        else:
+            ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
 
         async def _run_once() -> AsyncIterator[Event]:
             """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
             _proxy = config.get("proxy")
             if _proxy == "":
                 _proxy = None  # ""=直连（resolve_channel 保留）；None 或缺省=保持历史默认直连
-            transport = SSETransport(proxy=_proxy)
+            # Codex 对齐 Pi 无建连重试（fetch 单次）；其它协议保持网关默认重试
+            transport = SSETransport(proxy=_proxy,
+                                     connect_retries=0 if config.get("oauth_provider") else 2)
             try:
                 chunks = _iter_responses_events(
                     transport.stream(upstream_url, headers, payload, body=zstd_body),
