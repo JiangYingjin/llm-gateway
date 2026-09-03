@@ -234,11 +234,14 @@ class ChatCompletions:
                             _gid = ""  # 重置 generation id，新上游会有新 id
                             fo = True
                             break
-                        if k is EventKind.TEXT_DELTA and ev.payload:
-                            cc.append(str(ev.payload)); emitted = True
+                        if k is EventKind.TEXT_DELTA:
+                            # 累积看 payload 非空；透传无条件（空 content 哨兵帧带 final usage，需传给 response）
+                            if ev.payload:
+                                cc.append(str(ev.payload)); emitted = True
                             if ds: yield ev
-                        elif k is EventKind.REASONING_DELTA and ev.payload:
-                            cr.append(str(ev.payload)); emitted = True
+                        elif k is EventKind.REASONING_DELTA:
+                            if ev.payload:
+                                cr.append(str(ev.payload)); emitted = True
                             if ds: yield ev
                         elif k is EventKind.TOOL_CALL_END and ev.payload:
                             tcl.append(ev.payload); emitted = True
