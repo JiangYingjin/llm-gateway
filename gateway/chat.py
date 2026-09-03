@@ -19,6 +19,7 @@ from .secrets import USERNAME, JYJ_API_KEY
 from .router import ModelRouter, resolve_and_merge as _resolve_merge
 from .providers.registry import create_provider
 from .request_executor import RequestExecutor
+from .observability import RequestContext, record_metric
 
 
 class FailoverError(RuntimeError):
@@ -270,6 +271,10 @@ class ChatCompletions:
                 except Exception as e:
                     ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
                     if _uid: up_mark_failure(_uid, str(e))
+                    record_metric(RequestContext(request_id=rid, model=log_m,
+                                                 leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                                 protocol=provider_name or "", elapsed=ee, ttft=te,
+                                                 status="error", error=str(e)))
                     write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
                                          response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
                                          status="error", provider=provider_name or None, preset=preset or None,
@@ -280,6 +285,10 @@ class ChatCompletions:
                 u, el = last_usage, round(max(0.0, time.time() - start), 3)
                 tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
                 if upstream_error:
+                    record_metric(RequestContext(request_id=rid, model=log_m,
+                                                 leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                                 protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
+                                                 status="error", error=upstream_error, generation_id=_gid or None))
                     write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
                                          response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
                                          ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
@@ -288,6 +297,10 @@ class ChatCompletions:
                         break
                     raise FailoverError(upstream_error)
                 if _uid: up_mark_success(_uid)
+                record_metric(RequestContext(request_id=rid, model=log_m,
+                                             leaf_model=resolve_leaf_model(log_m, _uid), upstream_id=_uid,
+                                             protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
+                                             status="ok", generation_id=_gid or None))
                 if ds:
                     comp = (u or {}).get("completion_tokens", 0) or 0
                     gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
