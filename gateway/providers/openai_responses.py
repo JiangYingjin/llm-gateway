@@ -170,6 +170,20 @@ def _uuid7() -> str:
     return str(uuid.UUID(bytes=bytes(b)))
 
 
+def _session_uuid(session_id: str | None) -> str | None:
+    """会话级稳定 UUID（对齐 Pi cacheSessionId/session UUID，PROP-084 特征一致）。
+
+    - 合法 UUID（含 v7）→ 原样返回
+    - 其它字符串（jchat 任意 session_id）→ uuid5 稳定派生（同一会话恒同，供 prompt_cache_key / SSE session-id）
+    """
+    if not session_id:
+        return None
+    try:
+        return str(uuid.UUID(session_id))
+    except (ValueError, AttributeError, TypeError):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, session_id))
+
+
 def _extract_instructions(messages: list) -> str:
     """从 messages 提取 system/developer 内容 → Responses `instructions` 字段（复刻 Pi systemPrompt 语义）。"""
     parts = []
@@ -328,7 +342,8 @@ async def _build_payload(config: dict, model_name: str, messages: list,
         payload["tool_choice"] = tool_choice or "auto"
         payload["parallel_tool_calls"] = True
         if session:
-            payload["prompt_cache_key"] = session
+            # 会话级稳定 UUID（对齐 Pi prompt_cache_key=cacheSessionId/session UUID）
+            payload["prompt_cache_key"] = _session_uuid(session)
         payload["instructions"] = _extract_instructions(messages)
     if reasoning and reasoning.get("effort"):
         # 显式发送（含 effort=none）：deepseek 等服务端默认思考，不发字段≠关闭思考
@@ -482,10 +497,11 @@ class OpenAIResponsesProtocol:
             headers["Accept"] = "text/event-stream"
             headers["User-Agent"] = _pi_user_agent()
             headers["Accept-Encoding"] = "gzip, deflate"  # 对齐 Pi/Node fetch（httpx 默认会多 br/zstd）
-            if self.session:
-                # 复刻 Pi buildSSEHeaders：session-id / x-client-request-id（sessionId）
-                headers["session-id"] = self.session
-                headers["x-client-request-id"] = self.session
+            _sess_uuid = _session_uuid(self.session)
+            if _sess_uuid:
+                # 复刻 Pi buildSSEHeaders：session-id / x-client-request-id（session UUID）
+                headers["session-id"] = _sess_uuid
+                headers["x-client-request-id"] = _sess_uuid
             # 复刻 Pi REQUEST_COMPRESSION_ZSTD_LEVEL=3：请求体 zstd 压缩（use_zstd 通道位）
             if config.get("use_zstd"):
                 import zstandard
