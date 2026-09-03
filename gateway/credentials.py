@@ -36,6 +36,10 @@ class CredentialProvider(ABC):
     def auth_headers(self, config: dict) -> dict:
         """返回需注入请求头的认证信息（如 Authorization: Bearer xxx）。"""
 
+    def force_refresh(self) -> str:
+        """强制刷新凭证（无视进程缓存与本地 expires）。静态凭证无刷新能力 → 返回空串。"""
+        return ""
+
 
 class StaticKeyProvider(CredentialProvider):
     """静态 api_key（现状）：从 config 读取，协议层当前即此来源。"""
@@ -146,6 +150,40 @@ class OAuthRefreshProvider(CredentialProvider):
         _token_cache.update(expires=cred.get("expires", 0), access=access,
                             account_id=cred.get("accountId") or "")
         return access
+
+    def force_refresh(self) -> str:
+        """无视进程缓存与本地 expires，强制刷新并覆盖缓存与文件。
+
+        用于服务端 401 token_expired（如套餐变更吊销旧 access）：本地 expires 可能仍未到，
+        但服务端已不认，此时唯一出路是强制 refresh（refresh token 会轮换，须写回并更新缓存）。
+
+        并发安全：锁内若发现文件 access 已被其它实例/外部（如 Pi CLI）刷新（与进程缓存不一致），
+        直接采用文件新 token，不重复 refresh（避免 refresh token 轮换竞态 → invalid_grant）。
+        """
+        lock_path = f"{self._credential_path}.lock"
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                cred = self._read_cred()
+                cached = _token_cache.get("access") or ""
+                if cred.get("access") and cred["access"] != cached:
+                    # 外部已把文件 access 刷新（进程缓存旧）→ 直接采用，无需再刷
+                    _token_cache.update(expires=cred.get("expires", 0), access=cred["access"],
+                                        account_id=cred.get("accountId") or "")
+                    logger.info("OAuth 凭证文件已被外部刷新（%s），直接采用新 access", self._account)
+                    return cred["access"]
+                refresh = cred.get("refresh") or ""
+                if not refresh:
+                    raise RuntimeError("OAuth 凭证无 refresh token，无法强制刷新")
+                access, new_refresh, expires = self._refresh_impl(refresh)
+                self._write_back(access, new_refresh, expires)
+                _token_cache.update(expires=expires, access=access,
+                                    account_id=cred.get("accountId") or "")
+                logger.info("OAuth access token 已强制刷新（%s，服务端 401 恢复），新 expires=%s",
+                            self._account, expires)
+                return access
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
     def auth_headers(self, config: dict) -> dict:
         """返回认证相关头：Authorization + chatgpt-account-id + originator（复刻 Pi）。"""

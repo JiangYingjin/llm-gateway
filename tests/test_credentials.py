@@ -117,6 +117,42 @@ def test_auth_headers_after_refresh():
     _reset_cache()
 
 
+def test_force_refresh_even_when_local_unexpired():
+    """服务端 401 token_expired：本地未过期也强制刷新（无视进程缓存与文件 expires）。"""
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "auth.json")
+        _write_cred(p, expires=int(time.time() * 1000) + 3600_000)  # 本地未过期
+        calls = []
+        prov = _new_provider(p, lambda r: calls.append(r) or ("acc_forced", "rt_forced", int(time.time() * 1000) + 3600_000))
+        _reset_cache()
+        prov.get_access_token()  # 先填充进程缓存（本地未过期 → 不刷新）
+        assert calls == []
+        assert prov.force_refresh() == "acc_forced"
+        assert calls == ["rt_old"], "force_refresh 应无视本地未过期强制刷新"
+        # 进程缓存已覆盖为新 token
+        assert prov.auth_headers({})["Authorization"] == "Bearer acc_forced"
+        with open(p) as f:
+            cred = json.load(f)["openai-codex"]
+        assert cred["access"] == "acc_forced" and cred["refresh"] == "rt_forced"
+    _reset_cache()
+
+
+def test_force_refresh_reuse_externally_refreshed():
+    """并发/外部已刷新（文件 access ≠ 进程缓存）→ 直接采用文件新 token，不重复刷新。"""
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "auth.json")
+        _write_cred(p, expires=int(time.time() * 1000) - 1000)
+        calls = []
+        prov = _new_provider(p, lambda r: calls.append(r) or ("acc_new", "rt_new", int(time.time() * 1000) + 3600_000))
+        _reset_cache()
+        # 外部（如 Pi CLI）已把文件刷新成 acc_external；进程缓存为空/旧（≠ 文件）
+        _write_cred(p, access="acc_external", refresh="rt_external", expires=int(time.time() * 1000) + 3600_000)
+        assert prov.force_refresh() == "acc_external"
+        assert calls == [], "文件已被外部刷新 → 不应再调 refresh_impl"
+        assert prov.auth_headers({})["Authorization"] == "Bearer acc_external"
+    _reset_cache()
+
+
 def main():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -54,6 +54,15 @@ WS_STATS = {"requests": 0, "delta_requests": 0, "full_requests": 0,
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
 
+def _is_ws_401(e: Exception) -> bool:
+    """WS 建连异常是否认证失败（HTTP 401 / unauthorized）。"""
+    code = getattr(e, "status_code", None)
+    if code == 401:
+        return True
+    msg = str(e).lower()
+    return "401" in msg or "unauthorized" in msg or "token_expired" in msg
+
+
 class UpstreamResponsesError(RuntimeError):
     """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
 
@@ -589,7 +598,7 @@ class OpenAIResponsesProtocol:
             stream_log("openai-responses", config, model_name, upstream_url, payload,
                        status_code=500, error_message=str(e))
 
-    # ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
+# ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
 
     async def _generate_ws(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
         auth_provider = build_credential_provider(config)
@@ -616,16 +625,40 @@ class OpenAIResponsesProtocol:
         transport = config.get("transport") or "auto"
         ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
 
-        try:
-            conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Codex WS 建连失败（%s）: %s", self.session, e)
+        def _connect_fail_event(err: Exception) -> Event:
+            """WS 建连失败统一事件（401 恢复失败也走此；auto 记 session 降级）。"""
+            logger.warning("Codex WS 建连失败（%s）: %s", self.session, err)
             if transport == "auto":
                 record_ws_fallback(self.session)
                 WS_STATS["fallbacks"] += 1
-            yield Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 建连失败：{e}", None,
-                        {"phase": "before_emit"})
-            return
+            return Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 建连失败：{err}", None,
+                         {"phase": "before_emit"})
+
+        try:
+            conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
+        except Exception as e:  # noqa: BLE001
+            # 服务端 401 token_expired（如套餐变更吊销旧 access）：本地 expires 可能未到、进程缓存
+            # 仍持旧 token。自动 force_refresh 覆盖缓存后重试一次；refresh 失败/不支持或重试仍败才报错。
+            refreshed = ""
+            if _is_ws_401(e):
+                try:
+                    refreshed = auth_provider.force_refresh()
+                except Exception as fe:  # noqa: BLE001
+                    logger.warning("Codex WS 401 强制刷新失败（%s）: %s", self.session, fe)
+            if refreshed:
+                logger.warning("Codex WS 401 token_expired → 强制刷新凭证后重试一次（%s）", self.session)
+                new_auth = auth_provider.auth_headers(config)
+                ws_headers.update({k: v for k, v in new_auth.items()
+                                   if k in ("Authorization", "chatgpt-account-id")})
+                account_id = new_auth.get("chatgpt-account-id") or account_id
+                try:
+                    conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
+                except Exception as e2:  # noqa: BLE001
+                    yield _connect_fail_event(e2)
+                    return
+            else:
+                yield _connect_fail_event(e)
+                return
 
         keep = True
         released = {"v": False}
