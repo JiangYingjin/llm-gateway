@@ -35,9 +35,11 @@ def test_codex_body_fields():
     assert payload["prompt_cache_key"] == "sess_1"
     assert payload["instructions"] == "You are a coding assistant."
     assert "max_output_tokens" not in payload, "Codex 不支持 max_output_tokens"
-    # input 不含 system/developer（Pi includeSystemPrompt:false）
+    # input 不含 system/developer（Pi includeSystemPrompt:false）；user 消息省略 type:message（Pi 一致）
     roles = {it.get("role") for it in payload["input"] if it.get("type") == "message"}
     assert "system" not in roles and "developer" not in roles
+    user_items = [it for it in payload["input"] if it.get("role") == "user"]
+    assert user_items and "type" not in user_items[0], "user 消息应省略 type:message（复刻 Pi）"
     print("PASS test_codex_body_fields")
 
 

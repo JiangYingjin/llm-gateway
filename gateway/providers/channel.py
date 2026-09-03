@@ -106,7 +106,7 @@ CHANNELS: dict[str, Channel] = {
     "codex": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
         provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
-        path="/codex/responses", oauth_provider="openai-codex",
+        path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
     ),
 }
 

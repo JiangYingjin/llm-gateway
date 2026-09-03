@@ -64,14 +64,23 @@ class SSETransport:
         payload: dict,
         *,
         on_raw_chunk: Optional[Callable[[dict], None]] = None,
+        body: Optional[bytes] = None,
     ) -> AsyncIterator[dict]:
-        """建连 → SSE chunk 流。产出解析后的 JSON chunk。"""
+        """建连 → SSE chunk 流。产出解析后的 JSON chunk。
+
+        body 非 None 时用原始字节（如 zstd 压缩，Content-Encoding 由调用方在 headers 设），
+        否则用 payload（json 序列化）。
+        """
         client = get_client(self._proxy)
         resp = None
         for attempt in range(self._connect_retries + 1):
             try:
-                request = client.build_request("POST", url, headers=headers, json=payload,
-                                               timeout=self._timeout)
+                if body is not None:
+                    request = client.build_request("POST", url, headers=headers, content=body,
+                                                   timeout=self._timeout)
+                else:
+                    request = client.build_request("POST", url, headers=headers, json=payload,
+                                                   timeout=self._timeout)
                 resp = await client.send(request, stream=True)
                 break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,

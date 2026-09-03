@@ -17,6 +17,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import platform as _platform
 import time
 import uuid
@@ -152,8 +153,21 @@ def _tools_to_responses(tools: list) -> list:
 
 
 def _pi_user_agent() -> str:
-    """复刻 Pi getPiUserAgent：pi (<platform> <release>; <arch>)（动态系统信息，非硬编码）。"""
-    return f"pi ({_platform.system().lower()} {_platform.release()}; {_platform.machine()})"
+    """复刻 Pi getPiUserAgent：pi (<platform> <release>; <arch>)。
+
+    Node arch 为 x64（非 Python 的 x86_64），映射以与 Pi 逐字符一致。
+    """
+    arch = _platform.machine().replace("x86_64", "x64").replace("AMD64", "x64")
+    return f"pi ({_platform.system().lower()} {_platform.release()}; {arch})"
+
+
+def _uuid7() -> str:
+    """生成 RFC 9562 v7 UUID（时间有序，与 Pi 的 uuidv7 同型）。Python 3.13 无内置，手动构造。"""
+    ms = int(time.time() * 1000) & ((1 << 48) - 1)
+    b = bytearray(ms.to_bytes(6, "big") + os.urandom(10))
+    b[6] = (b[6] & 0x0F) | 0x70  # version 7
+    b[8] = (b[8] & 0x3F) | 0x80  # variant 10
+    return str(uuid.UUID(bytes=bytes(b)))
 
 
 def _extract_instructions(messages: list) -> str:
@@ -171,6 +185,17 @@ def _extract_instructions(messages: list) -> str:
                 if isinstance(item, dict) and item.get("text"):
                     parts.append(str(item["text"]))
     return "\n".join(parts).strip() or "You are a helpful assistant."
+
+
+def _codex_normalize_input(items: list) -> list:
+    """对齐 Pi convertResponsesMessages 的 input 形态：user/system/developer 消息省略
+    `type:"message"`（role 足够）；assistant 消息保留 type（Pi 一致）。供增量续聊前缀匹配自洽。"""
+    out = []
+    for it in items:
+        if it.get("type") == "message" and it.get("role") in ("user", "system", "developer"):
+            it = {k: v for k, v in it.items() if k != "type"}
+        out.append(it)
+    return out
 
 
 async def _materialize_images(messages: list) -> list:
@@ -291,6 +316,8 @@ async def _build_payload(config: dict, model_name: str, messages: list,
         "input": build_responses_input(body_messages, thinking=thinking),
         "stream": True,
     }
+    if is_codex:
+        payload["input"] = _codex_normalize_input(payload["input"])
     if not is_codex:
         payload["max_output_tokens"] = config.get("max_tokens") or 8192
     else:
@@ -446,6 +473,7 @@ class OpenAIResponsesProtocol:
             upstream_path = "/" + upstream_path
         upstream_url = f"{base_url}{upstream_path}"
         headers = {"Content-Type": "application/json"}
+        zstd_body: bytes | None = None
         if config.get("oauth_provider"):
             # Codex 等 OAuth 订阅上游（PROP-081/084）：CredentialProvider 动态取认证头（过期自动刷新）
             provider = build_credential_provider(config)
@@ -453,10 +481,17 @@ class OpenAIResponsesProtocol:
             headers["OpenAI-Beta"] = "responses=experimental"
             headers["Accept"] = "text/event-stream"
             headers["User-Agent"] = _pi_user_agent()
+            headers["Accept-Encoding"] = "gzip, deflate"  # 对齐 Pi/Node fetch（httpx 默认会多 br/zstd）
             if self.session:
                 # 复刻 Pi buildSSEHeaders：session-id / x-client-request-id（sessionId）
                 headers["session-id"] = self.session
                 headers["x-client-request-id"] = self.session
+            # 复刻 Pi REQUEST_COMPRESSION_ZSTD_LEVEL=3：请求体 zstd 压缩（use_zstd 通道位）
+            if config.get("use_zstd"):
+                import zstandard
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                zstd_body = zstandard.ZstdCompressor(level=3).compress(raw)
+                headers["Content-Encoding"] = "zstd"
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
@@ -471,7 +506,7 @@ class OpenAIResponsesProtocol:
             transport = SSETransport(proxy=_proxy)
             try:
                 chunks = _iter_responses_events(
-                    transport.stream(upstream_url, headers, payload),
+                    transport.stream(upstream_url, headers, payload, body=zstd_body),
                     config=config, model_name=model_name, upstream_url=upstream_url, payload=payload)
                 got_first = {"ok": False}
                 try:
@@ -534,7 +569,7 @@ class OpenAIResponsesProtocol:
         auth_provider = build_credential_provider(config)
         auth_headers = auth_provider.auth_headers(config)
         account_id = auth_headers.get("chatgpt-account-id") or ""
-        request_id = str(uuid.uuid4())
+        request_id = _uuid7()  # Pi 用 uuidv7（时间有序）；session-id/x-client-request-id 同值
         ws_headers = {
             **auth_headers,
             "OpenAI-Beta": "responses_websockets=2026-02-06",
