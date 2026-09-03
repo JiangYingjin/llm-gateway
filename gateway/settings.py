@@ -225,7 +225,7 @@ for _effort in LUNA_EFFORTS:
     }
 MODEL_CONFIGS["luna"] = {
     "model_name": "gpt-5.6-luna",
-    "candidates": ["codex-jyjcx/luna", "or/luna"],
+    "candidates": ["codex-jyjcx/luna-fast", "or/luna"],
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
