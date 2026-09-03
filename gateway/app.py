@@ -8,7 +8,11 @@ from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 
 from . import chat_completions, list_models
+from .config_validation import run_validation
 from .token_counter import count_tokens
+
+# P6：启动期配置 schema 校验（宽松，仅告警不阻塞；部署预校验可复用）
+run_validation()
 from .http_client import close_all
 from .vector import embeddings, rerank
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
