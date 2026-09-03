@@ -6,7 +6,8 @@ from ..messages import build_openai_compatible_messages, strip_openai_tools_for_
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
-from .base import stream_log, aiter_sse_json, CHUNK_GENERATION_ID, CHUNK_UPSTREAM_ERROR
+from ..events import Event, EventKind, chunk_to_event
+from .base import stream_log, aiter_sse_json
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ class OpenAIChatProtocol:
             stream_log(_label(config), config, model_name, upstream_url, payload,
                        status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
                        error_message=err_msg)
-            yield err_msg, CHUNK_UPSTREAM_ERROR, {}
+            yield Event(EventKind.UPSTREAM_ERROR, err_msg, None, {"phase": "before_emit"})
             return
 
         tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
@@ -141,25 +142,25 @@ class OpenAIChatProtocol:
                     collected: list = []
                     parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
                                        lambda v, t, u: collected.append((v, t, u)))
-                    for item in collected:
-                        yield item
+                    for v, t, u in collected:
+                        yield chunk_to_event(v, t, u)
         except Exception as e:
             if isinstance(e, asyncio.CancelledError):
                 raise
             logger.warning("%s 流式响应异常: %s", _label(config), e)
             usage = usage_from_chunk(last_chunk, config)
-            yield "流式响应被远程中断，请重试。", "content", usage
+            yield Event(EventKind.TEXT_DELTA, "流式响应被远程中断，请重试。", usage)
             _write_log(str(e))
         else:
             usage = usage_from_chunk(last_chunk, config)
             done: list = []
             emit_done_tool_calls(tool_calls_accumulator, last_chunk, usage,
                                  lambda v, t, u: done.append((v, t, u)))
-            for item in done:
-                yield item
+            for v, t, u in done:
+                yield chunk_to_event(v, t, u)
             if _generation_id:
-                yield _generation_id, CHUNK_GENERATION_ID, usage
-            yield "", "content", usage
+                yield Event(EventKind.GENERATION_ID, _generation_id, usage)
+            yield Event(EventKind.TEXT_DELTA, "", usage)
             _write_log()
 
 

@@ -57,6 +57,7 @@ def error_yield(provider_name: str, resp: requests.Response,
 
 
 def emit_error(msg: str) -> Iterator[Tuple[str, str, dict]]:
+    """产出内容错误帧（P2 起为内部事件流兼容签名，调用方按需转换为 Event 或三元组）。"""
     yield (f"\n\n{msg}", "content", {"completion_tokens": 0, "prompt_tokens": 0})
 
 

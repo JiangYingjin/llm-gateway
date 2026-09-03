@@ -24,9 +24,8 @@ from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from ..http_client import get_client
-from ..events import Event, EventKind, aiter_event_chunks
+from ..events import Event, EventKind
 from .base import (
-    CHUNK_UPSTREAM_ERROR,
     stream_log,
 )
 from .channel import resolve_channel
@@ -303,6 +302,11 @@ class OpenAIResponsesProtocol:
                 raise UpstreamResponsesError(f"Responses stream ended without response.completed{suffix}")
 
             final_usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
+            # 完整工具调用以 TOOL_CALL_END 发出（消费端 gen 的 tcl 累积依赖它）
+            for i, tc in enumerate(tool_calls):
+                yield Event(EventKind.TOOL_CALL_END,
+                            {"index": i, "id": tc["id"],
+                             "function": {"name": tc["name"], "arguments": tc["arguments"]}})
             yield Event(EventKind.USAGE, final_usage)
             yield Event(EventKind.DONE, None, final_usage)
             _write_log()
@@ -336,10 +340,10 @@ class OpenAIResponsesProtocol:
                     stream_log("openai-responses", config, model_name, upstream_url, payload,
                                status_code=resp.status_code, raw_events=[{"raw": body[:2000]}],
                                error_message=err)
-                    yield err, CHUNK_UPSTREAM_ERROR, {}
+                    yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
                     return
 
-                chunks_iter = aiter_event_chunks(_iter_events(resp))
+                chunks_iter = _iter_events(resp)
                 got_first = {"ok": False}
                 try:
                     while True:
@@ -369,7 +373,8 @@ class OpenAIResponsesProtocol:
                     ttft_attempt += 1
                     if ttft_attempt > ttft_retries:
                         logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", ttft_retries, e)
-                        yield f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR, {}
+                        yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
+                                    {"phase": "before_emit"})
                         _write_log(str(e))
                         return
                     logger.warning("OpenAIResponses TTFT 超时，取消旧请求重新发起（%s/%s）: %s",
@@ -378,7 +383,8 @@ class OpenAIResponsesProtocol:
         except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             usage = _attach_pricing(usage_from_responses(last_raw_usage), config)
-            yield f"上游 Responses 请求失败：{e}", CHUNK_UPSTREAM_ERROR, usage
+            yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", usage,
+                        {"phase": "before_emit"})
             _write_log(str(e))
 
 

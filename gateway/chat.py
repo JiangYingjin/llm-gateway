@@ -11,7 +11,7 @@ from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
 from .providers import GeminiProtocol
-from .events import Event, EventKind, aiter_chunk_events
+from .events import Event, EventKind
 from .affinity import set as affinity_set, weak_affinity_key
 from .upstream_health import is_healthy as up_is_healthy, mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success
@@ -203,8 +203,8 @@ class ChatCompletions:
                 emitted = False; fo = False
                 _uid = cfg_cur.get("_upstream_id") or ""
                 try:
-                    # P2 消费端直消费事件流（PROP-083）：协议经 aiter_chunk_events 统一产出 Event
-                    async for ev in aiter_chunk_events(prov_cur.generate(cfg_cur)):
+                    # P2 消费端直消费事件流（PROP-083）：协议统一产出 Event
+                    async for ev in prov_cur.generate(cfg_cur):
                         if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
                         if ev.usage: last_usage = ev.usage
                         k = ev.kind

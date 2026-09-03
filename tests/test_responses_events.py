@@ -66,7 +66,9 @@ async def main():
             tool_choice="auto",
         )
         chunks = []
-        async for ch in proto.generate(config):
+        # P2b：协议直产事件流，经 aiter_event_chunks 转回三元组断言（验证映射等价）
+        from gateway.events import aiter_event_chunks
+        async for ch in aiter_event_chunks(proto.generate(config)):
             chunks.append(ch)
 
         print(f"共 {len(chunks)} 个三元组：")

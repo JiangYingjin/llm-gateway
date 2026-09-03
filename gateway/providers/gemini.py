@@ -9,7 +9,8 @@ from ..settings import GEMINI_API_KEY, USD_TO_CNY_EXCHANGE_RATE, VERTEXAI_CONFIG
 from ..messages import build_gemini_contents, convert_openai_tools_to_gemini, store_thought_sig_for_gemini
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
-from .base import emit_error, CHUNK_CONTENT, CHUNK_REASONING, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA, CHUNK_IMAGES, CHUNK_GENERATION_ID
+from ..events import chunk_to_event
+from .base import emit_error
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
@@ -105,32 +106,32 @@ class GeminiProtocol:
                 usage = self._usage(chunk, config.get("pricing"))
                 for part in cand.content.parts:
                     if part.thought:
-                        yield (part.text, CHUNK_REASONING, usage)
+                        yield chunk_to_event(part.text, CHUNK_REASONING, usage)
                     elif part.text:
-                        yield (part.text, CHUNK_CONTENT, usage)
+                        yield chunk_to_event(part.text, CHUNK_CONTENT, usage)
                     elif part.function_call:
                         fc = part.function_call
                         tc_id = f"{fc.name}_{abs(hash(json.dumps(fc.args, sort_keys=True)))}"
                         if session_key:
                             store_thought_sig_for_gemini(session_key, tc_id, part.thought_signature)
                         tc = [{"id": tc_id, "type": "function", "function": {"name": fc.name, "arguments": json.dumps(fc.args)}, "thought_signature": _sig_to_cv(part.thought_signature)}]
-                        yield (tc, CHUNK_TOOL_CALLS, usage)
+                        yield chunk_to_event(tc, CHUNK_TOOL_CALLS, usage)
                     elif part.inline_data:
                         img_b64 = base64.b64encode(part.inline_data.data).decode()
-                        yield ([{"image_url": {"url": f"data:{part.inline_data.mime_type};base64,{img_b64}"}}], CHUNK_IMAGES, usage)
+                        yield chunk_to_event([{"image_url": {"url": f"data:{part.inline_data.mime_type};base64,{img_b64}"}}], CHUNK_IMAGES, usage)
         else:
             resp = await aclient.models.generate_content(model=model_name, contents=contents, config=gen_config)
             if resp.candidates and resp.candidates[0].content and resp.candidates[0].content.parts:
                 for part in resp.candidates[0].content.parts:
                     u = self._usage(resp, config.get("pricing"))
                     if part.thought:
-                        yield (part.text, CHUNK_REASONING, u)
+                        yield chunk_to_event(part.text, CHUNK_REASONING, u)
                     elif part.text:
-                        yield (part.text, CHUNK_CONTENT, u)
+                        yield chunk_to_event(part.text, CHUNK_CONTENT, u)
             else:
                 u = self._usage(resp, config.get("pricing"))
                 text = resp.text if hasattr(resp, "text") else ""
-                yield (text, CHUNK_CONTENT, u)
+                yield chunk_to_event(text, CHUNK_CONTENT, u)
 
     async def generate(self, config: dict) -> AsyncIterator[Tuple[dict, str, dict]]:
         config = resolve_channel(config)
@@ -181,7 +182,7 @@ class GeminiProtocol:
                     except Exception as rot_err:
                         logger.exception("rotate_sg_random() 失败: %s", rot_err)
                         for item in emit_error(f"API失败：地区不支持，且切换代理节点失败。\n\n{msg}"):
-                            yield item
+                            yield chunk_to_event(item[0], item[1], item[2])
                         return
 
                 if self._is_ssl_error(msg) and attempt < max_retries:
@@ -189,7 +190,7 @@ class GeminiProtocol:
                     continue
 
                 for item in emit_error(self._gemini_error_message(msg)):
-                    yield item
+                    yield chunk_to_event(item[0], item[1], item[2])
                 return
             except Exception as e:
                 msg = str(e)
@@ -201,7 +202,7 @@ class GeminiProtocol:
                 logger.error("[chat_completions] Gemini 上游异常: %s", e, exc_info=True)
                 self._stream_log(config, model_name, body, status_code=0, raw_events=[], error_message=msg)
                 for item in emit_error(f"服务器内部错误：{str(e)}"):
-                    yield item
+                    yield chunk_to_event(item[0], item[1], item[2])
                 return
 
 
