@@ -110,6 +110,37 @@ def aborted_event() -> Event:
     return Event(EventKind.ABORTED)
 
 
+def chunk_to_event(value, typ: str, usage: Optional[dict] = None, phase: str = "before_emit") -> Event:
+    """三元组 (value, type, usage) → 内部事件（P2 消费端迁移的过渡反向映射）。
+
+    供尚未事件流化的协议（openai_chat/gemini）在 gen() 统一消费事件流时转换；
+    映射与 aiter_event_chunks 互逆（往返等价）。
+    CHUNK_TOOL_CALLS（完整调用，openai_chat 结尾帧）→ TOOL_CALL_END。
+    """
+    if typ == CHUNK_REASONING:
+        return Event(EventKind.REASONING_DELTA, value, usage)
+    if typ == CHUNK_IMAGES:
+        return Event(EventKind.IMAGE_PART, value, usage)  # value 可能是 list（整批）
+    if typ == CHUNK_TOOL_CALL_DELTA:
+        return Event(EventKind.TOOL_CALL_DELTA, value, usage)
+    if typ == CHUNK_TOOL_CALLS:
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        d = value if isinstance(value, dict) else (value[0] if isinstance(value, list) else {})
+        return Event(
+            EventKind.TOOL_CALL_END,
+            {"index": d.get("index", 0), "id": d.get("id", ""),
+             "function": {"name": (d.get("function") or {}).get("name", ""),
+                          "arguments": (d.get("function") or {}).get("arguments", "")}},
+            usage,
+        )
+    if typ == CHUNK_GENERATION_ID:
+        return Event(EventKind.GENERATION_ID, value, usage)
+    if typ == CHUNK_UPSTREAM_ERROR:
+        return Event(EventKind.UPSTREAM_ERROR, value, usage, {"phase": phase})
+    return Event(EventKind.TEXT_DELTA, value, usage)  # CHUNK_CONTENT 及其它 → TEXT_DELTA
+
+
 async def aiter_event_chunks(events: AsyncIterator[Event]) -> AsyncIterator[tuple]:
     """事件流 → 现有 (value, type, usage) 三元组流（迁移期兼容适配器）。
 
@@ -135,7 +166,10 @@ async def aiter_event_chunks(events: AsyncIterator[Event]) -> AsyncIterator[tupl
         elif k is EventKind.REASONING_DELTA:
             yield (str(ev.payload), CHUNK_REASONING, last_usage)
         elif k is EventKind.IMAGE_PART:
-            images.append(ev.payload)
+            if isinstance(ev.payload, list):
+                images.extend(ev.payload)
+            else:
+                images.append(ev.payload)
         elif k is EventKind.TOOL_CALL_START:
             p = ev.payload
             tool_calls_map[p["index"]] = {"id": p["id"], "name": p["name"], "arguments": ""}
