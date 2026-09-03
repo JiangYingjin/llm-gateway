@@ -307,6 +307,8 @@ class OpenAIResponsesProtocol:
                 yield Event(EventKind.TOOL_CALL_END,
                             {"index": i, "id": tc["id"],
                              "function": {"name": tc["name"], "arguments": tc["arguments"]}})
+            # 空 content 哨兵帧带 final usage（与 openai_chat 一致，供 response 组装 usage 帧）
+            yield Event(EventKind.TEXT_DELTA, "", final_usage)
             yield Event(EventKind.USAGE, final_usage)
             yield Event(EventKind.DONE, None, final_usage)
             _write_log()
