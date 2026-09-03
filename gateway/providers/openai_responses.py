@@ -392,6 +392,7 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
     current_call: dict | None = None
     completed = False
     last_event_type = ""
+    last_reasoning_summary: tuple | None = None
 
     async for chunk in chunks:
         raw_events.append(chunk)
@@ -428,7 +429,13 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
                 yield Event(EventKind.TEXT_DELTA, delta)
         elif typ in _REASONING_TYPES:
             delta = chunk.get("delta", "")
+            item_id = chunk.get("item_id")
+            summary_index = chunk.get("summary_index")
+            summary_key = (item_id, summary_index)
             if delta:
+                if last_reasoning_summary is not None and summary_key != last_reasoning_summary:
+                    yield Event(EventKind.REASONING_DELTA, "\n\n")
+                last_reasoning_summary = summary_key
                 yield Event(EventKind.REASONING_DELTA, delta)
         elif typ in ("response.output_image.delta", "response.output_image.done"):
             item = chunk.get("item") or chunk.get("part") or {}

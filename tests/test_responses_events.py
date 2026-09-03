@@ -23,6 +23,8 @@ class _H(BaseHTTPRequestHandler):
         events = [
             {"type": "response.output_text.delta", "delta": "Hello"},
             {"type": "response.output_text.delta", "delta": " world"},
+            {"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "summary_index": 0, "delta": "First"},
+            {"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "summary_index": 1, "delta": "Second"},
             {"type": "response.output_item.added",
              "item": {"type": "function_call", "id": "call_1", "name": "get_weather"}},
             {"type": "response.function_call_arguments.delta", "delta": '{"city":"'},
@@ -80,6 +82,8 @@ async def main():
         types = [c[1] for c in chunks]
         assert types[0] == "content" and chunks[0][0] == "Hello", types
         assert chunks[1][0] == " world", chunks[1]
+        reasoning = [c for c in chunks if c[1] == "reasoning"]
+        assert [c[0] for c in reasoning] == ["First", "\n\n", "Second"], reasoning
         # tool_call_delta 三帧（首帧 name + 两个 arguments 增量）
         delta_idx = [i for i, t in enumerate(types) if t == "tool_call_delta"]
         assert len(delta_idx) == 3, types

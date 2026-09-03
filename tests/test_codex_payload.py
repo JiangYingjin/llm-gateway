@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.providers.openai_responses import _build_payload, _extract_instructions, _pi_user_agent
+from gateway.settings import _pricing_luna, _pricing_luna_fast
 
 
 def _cfg(**kw):
@@ -112,6 +113,14 @@ def test_service_tier_injected():
     non_codex = asyncio.run(_build_payload(_cfg(), "deepseek-v4-flash", msgs, [], "auto"))
     assert "service_tier" not in non_codex
     print("PASS test_service_tier_injected")
+
+
+def test_luna_fast_pricing_is_double():
+    standard = _pricing_luna(1000, 200, 400)
+    fast = _pricing_luna_fast(1000, 200, 400)
+    for key in ("total_usd", "input_usd", "completion_usd", "cache_read_usd"):
+        assert fast[key] == standard[key] * 2, (key, standard, fast)
+    print("PASS test_luna_fast_pricing_is_double")
 
 
 def test_pi_user_agent():

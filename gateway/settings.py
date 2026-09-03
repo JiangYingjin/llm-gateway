@@ -77,10 +77,17 @@ def _pricing_dsv4f(in_toks, out_toks, cr=0):
 
 
 def _pricing_luna(in_toks, out_toks, cr=0):
-    """GPT-5.6 Luna 官方价（2026-07-30 降价后）：$0.20 输入 / $1.20 输出 / $0.02 缓存读。"""
+    """GPT-5.6 Luna 标准模式：$0.20 输入 / $1.20 输出 / $0.02 缓存读。"""
     i = in_toks - cr
     return {"total_usd": 0.2e-6 * i + 1.2e-6 * out_toks + 0.02e-6 * cr,
             "input_usd": 0.2e-6 * i, "completion_usd": 1.2e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
+
+
+def _pricing_luna_fast(in_toks, out_toks, cr=0):
+    """GPT-5.6 Luna Fast mode：标准模式 2 倍。"""
+    i = in_toks - cr
+    return {"total_usd": 0.4e-6 * i + 2.4e-6 * out_toks + 0.04e-6 * cr,
+            "input_usd": 0.4e-6 * i, "completion_usd": 2.4e-6 * out_toks, "cache_read_usd": 0.04e-6 * cr}
 
 
 def _pricing_glm53f(in_toks, out_toks, cr=0):
@@ -314,7 +321,7 @@ MODEL_CONFIGS["codex-jyjcx/luna-fast"] = {
     "channel": "codex",
     "reasoning": {"effort": "medium"},
     "service_tier": "priority",
-    "pricing": _pricing_luna,
+    "pricing": _pricing_luna_fast,
 }
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
@@ -327,7 +334,7 @@ MODEL_CONFIGS["codex/luna"] = {
     "model_name": "gpt-5.6-luna",
     "candidates": ["codex-jyjcx/luna-fast"],
     "reasoning": {"effort": "medium"},
-    "pricing": _pricing_luna,
+    "pricing": _pricing_luna_fast,
 }
 MODEL_CONFIGS["aicm/sol"] = {
     "model_name": "gpt-5.6-sol",
