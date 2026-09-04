@@ -87,6 +87,14 @@ def test_codex_no_session_no_prompt_cache_key():
     print("PASS test_codex_no_session_no_prompt_cache_key")
 
 
+def test_codex_empty_input_has_placeholder():
+    payload = asyncio.run(_build_payload(_cfg(oauth_provider="openai-codex"), "gpt-5.6-luna",
+                                         [{"role": "system", "content": "system only"}], [], "auto"))
+    assert payload["input"]
+    assert payload["input"][0]["role"] == "user"
+    print("PASS test_codex_empty_input_has_placeholder")
+
+
 def test_non_codex_unchanged():
     """非 Codex（deepseek/rawchat）不受影响：保留 max_output_tokens、无 Codex 字段。"""
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]

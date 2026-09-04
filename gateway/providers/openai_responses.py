@@ -340,6 +340,8 @@ async def _build_payload(config: dict, model_name: str, messages: list,
     }
     if is_codex:
         payload["input"] = _codex_normalize_input(payload["input"])
+        if not payload["input"]:
+            payload["input"] = [{"role": "user", "content": [{"type": "input_text", "text": " "}]}]
     if not is_codex:
         payload["max_output_tokens"] = config.get("max_tokens") or 8192
     else:

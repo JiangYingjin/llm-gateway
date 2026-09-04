@@ -14,11 +14,17 @@ async def openai_responses(request):
     data = json.loads(body)
     auth = request.headers.get("Authorization", "")
 
-    input_data = data.get("input", "")
+    input_data = data.get("input")
+    if input_data is None or input_data == [] or input_data == "":
+        input_data = data.get("prompt")
+    if input_data is None:
+        input_data = data.get("conversation")
     if isinstance(input_data, str):
         messages = [{"role": "user", "content": input_data}]
     elif isinstance(input_data, list):
         messages = _convert_input(input_data)
+    elif input_data is None:
+        messages = []
     else:
         messages = [{"role": "user", "content": str(input_data)}]
 
@@ -104,6 +110,7 @@ def _nonstream(resp, orig_data):
     response_usage = {
         "input_tokens": usage.get("prompt_tokens", 0),
         "output_tokens": usage.get("completion_tokens", 0),
+        "total_tokens": usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0),
         "input_tokens_details": {"cached_tokens": usage.get("cache_read_tokens", 0)},
     }
     if usage.get("completion_tokens_details"):
@@ -132,11 +139,13 @@ def _stream(resp):
     async def gen():
         nonlocal resp_id, msg_id
         tool_call_ids = set()
+        tool_calls = {}
+        text_parts = []
         final_usage = {}
         yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response'}})}\n\n"
         yield f"event: response.in_progress\ndata: {json.dumps({'type': 'response.in_progress','response': {'id': resp_id}})}\n\n"
-        yield f"event: output_item.added\ndata: {json.dumps({'type': 'output_item.added','output_index': 0,'item': {'id': msg_id,'type': 'message','role': 'assistant'}})}\n\n"
-        yield f"event: content_part.added\ndata: {json.dumps({'type': 'content_part.added','index': 0,'part': {'type': 'output_text'}})}\n\n"
+        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': 0,'item': {'id': msg_id,'type': 'message','role': 'assistant','content': []}})}\n\n"
+        yield f"event: response.content_part.added\ndata: {json.dumps({'type': 'response.content_part.added','output_index': 0,'content_index': 0,'part': {'type': 'output_text'}})}\n\n"
 
         async for raw in resp.body_iterator:
             line = raw.decode() if isinstance(raw, bytes) else raw
@@ -144,8 +153,20 @@ def _stream(resp):
                 continue
             payload = line[6:].strip()
             if payload == "[DONE]":
-                yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','index': 0})}\n\n"
-                yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id, 'usage': final_usage}})}\n\n"
+                response_usage = {
+                    "input_tokens": final_usage.get("prompt_tokens", 0),
+                    "output_tokens": final_usage.get("completion_tokens", 0),
+                    "total_tokens": final_usage.get("prompt_tokens", 0) + final_usage.get("completion_tokens", 0),
+                    "input_tokens_details": {"cached_tokens": final_usage.get("cache_read_tokens", 0)},
+                }
+                output = []
+                text = "".join(text_parts)
+                if text:
+                    output.append({"type": "message", "id": msg_id, "role": "assistant",
+                                   "content": [{"type": "output_text", "text": text}]})
+                output.extend(tool_calls.values())
+                yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','output_index': 0,'content_index': 0})}\n\n"
+                yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id, 'usage': response_usage, 'output': output}})}\n\n"
                 return
             try:
                 delta = json.loads(payload)
@@ -159,6 +180,7 @@ def _stream(resp):
             d = choices[0].get("delta", {})
             content = d.get("content", "")
             if content:
+                text_parts.append(content)
                 yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta','delta': content})}\n\n"
 
             tc = d.get("tool_calls")
@@ -168,9 +190,12 @@ def _stream(resp):
                     call_id = t.get("id", f"call_{uuid.uuid4().hex[:12]}")
                     if call_id not in tool_call_ids:
                         tool_call_ids.add(call_id)
-                        yield f"event: output_item.added\ndata: {json.dumps({'type': 'output_item.added','output_index': 0,'item': {'type': 'function_call','id': call_id,'call_id': call_id,'name': fn.get('name','')}})}\n\n"
+                        tool_calls[call_id] = {'type': 'function_call','id': call_id,'call_id': call_id,
+                                               'name': fn.get('name',''),'arguments': ''}
+                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': 0,'item': {'type': 'function_call','id': call_id,'call_id': call_id,'name': fn.get('name','')}})}\n\n"
                     args = fn.get("arguments", "")
                     if args:
+                        tool_calls[call_id]["arguments"] += args
                         yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','delta': args})}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
