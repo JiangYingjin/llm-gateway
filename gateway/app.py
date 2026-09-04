@@ -17,6 +17,7 @@ from .http_client import close_all
 from .vector import embeddings, rerank
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
 from .adapters.responses import openai_responses
+from .adapters.cpa_proxy import cpa_proxy
 
 # 原生异步架构：provider 层全部为 async 生成器（httpx.AsyncClient / genai aio），
 # event loop 直接承载高并发流式请求，不再需要大线程池桥接。
@@ -50,6 +51,7 @@ routes = [
     Route("/rerank", rerank, methods=["POST"]),
     Route("/v1/responses", openai_responses, methods=["POST"]),
     Route("/responses", openai_responses, methods=["POST"]),
+    Route("/codex/{path:path}", cpa_proxy, methods=["GET", "POST"]),
     Route("/v1/messages", anthropic_messages, methods=["POST"]),
     Route("/v1/messages/count_tokens", anthropic_count_tokens, methods=["POST"]),
     Route("/v1/count_tokens", count_tokens, methods=["POST"]),
