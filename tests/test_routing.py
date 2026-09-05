@@ -15,7 +15,7 @@ from gateway import affinity as aff
 
 
 DSV4F_CANDIDATES = MODEL_CONFIGS["dsv4f"]["candidates"]
-ARK_ONLY = {"ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"}
+ARK_ONLY = {"ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"}
 
 
 def _leaf_channels() -> list:
@@ -47,17 +47,19 @@ class TestRouting(unittest.TestCase):
 
     # --- 得分排序 ---
 
-    def test_company_ark_always_first_offpeak(self):
-        """闲时公司 ark（¥0 免费）得分最高 → 首选。"""
-        with mock.patch("gateway.routing.time.strftime", return_value="18:00"):
+    def test_oc_preferred_offpeak_choose(self):
+        """闲时 oc（¥2.90）得分最高 → 首选 oc（公司 ark 已移出候选）。"""
+        with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "ark-zdht/dsv4f")
+        self.assertEqual(leaf, "oc/dsv4f")
+        self.assertEqual(reason, "score=0.850")
 
-    def test_company_ark_first_worktime(self):
-        """工作时段公司 ark 仍首选（免费 > 一切）。"""
+    def test_primary_ark_first_worktime(self):
+        """工作时段个人 ark（0.75）> oc（0.51）→ 首选 ark-jiangyj。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
-            leaf, _ = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "ark-zdht/dsv4f")
+            leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
+        self.assertEqual(leaf, "ark-jiangyj/dsv4f")
+        self.assertEqual(reason, "score=0.750")
 
     def test_personal_ark_boosted_worktime(self):
         """工作时段个人 ark 得分 > 闲时（时段偏好生效）。"""
@@ -73,19 +75,20 @@ class TestRouting(unittest.TestCase):
             self.assertGreater(self.routing.score("oc/dsv4f"),
                                self.routing.score("ark-jiangyj/dsv4f"))
 
-    # --- ark/dsv4f：仅 4 个 ark 账号候选 ---
+    # --- ark/dsv4f：仅 3 个 ark 账号候选 ---
 
     def test_ark_dsv4f_candidates_are_ark_only(self):
-        """ark/dsv4f 与 dsv4f 相似（策略路由），但候选仅限 4 个 ark 账号。"""
+        """ark/dsv4f 与 dsv4f 相似（策略路由），但候选仅限 3 个 ark 账号。"""
         self.assertEqual(set(MODEL_CONFIGS["ark/dsv4f"]["candidates"]), ARK_ONLY)
         self.assertEqual(MODEL_CONFIGS["ark/dsv4f"]["max_tokens"],
                          MODEL_CONFIGS["dsv4f"]["max_tokens"])
 
     def test_ark_dsv4f_chooses_healthy_ark(self):
-        """健康时 ark/dsv4f 必选中 4 个 ark 账号之一，不会越界到 oc/or/ds。"""
-        leaf, reason = self.routing.choose(MODEL_CONFIGS["ark/dsv4f"]["candidates"], "ark/dsv4f", None)
+        """健康时 ark/dsv4f 必选中 3 个 ark 账号之一，不会越界到 oc/or/ds。"""
+        with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
+            leaf, reason = self.routing.choose(MODEL_CONFIGS["ark/dsv4f"]["candidates"], "ark/dsv4f", None)
         self.assertIn(leaf, ARK_ONLY)
-        self.assertEqual(reason, "score=1.000")
+        self.assertEqual(reason, "score=0.750")
 
     def test_ark_dsv4f_affinity_only_ark(self):
         """亲和固定到非 ark 叶子时不生效（不在候选内），仍从 ark 里选。"""
@@ -96,13 +99,13 @@ class TestRouting(unittest.TestCase):
 
     # --- 健康 ---
 
-    def test_cooled_company_ark_fails_to_oc(self):
-        """公司 ark 429 冷却 → 闲时切 oc。"""
-        uh.mark_failure("ark-zdht", "429")
-        with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
+    def test_primary_ark_cooled_fails_to_second_ark(self):
+        """工作时段首选 ark-jiangyj 429 冷却 → 切同分次选 ark-feishu。"""
+        uh.mark_failure("ark-jiangyj", "429")
+        with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "oc/dsv4f")
-        self.assertEqual(reason, "score=0.850")
+        self.assertEqual(leaf, "ark-feishu/dsv4f")
+        self.assertEqual(reason, "score=0.750")
 
     def test_all_cooled_falls_back(self):
         """全冷却 → 尽力而为（最近到期），不抛异常。"""

@@ -172,11 +172,14 @@ MODEL_CONFIGS = {
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
+    # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
+    #     大量「zdht→feishu」故障自动切换通知；已从策略候选移除（保留叶子/通道定义，
+    #     显式请求 ark/zdht 仍可用），订阅恢复后需加回候选。
     "dsv4f": {"model_name": "deepseek-v4-flash",
-              "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
+              "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
-                  "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"],
+                  "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
                            "channel": "ark-jiangyj",
@@ -202,7 +205,7 @@ MODEL_CONFIGS = {
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter"},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "dsv4f:none": {"model_name": "deepseek-v4-flash",
-                   "candidates": ["ark-zdht/dsv4f", "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
+                   "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
