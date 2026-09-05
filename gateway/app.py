@@ -51,7 +51,9 @@ routes = [
     Route("/rerank", rerank, methods=["POST"]),
     Route("/v1/responses", openai_responses, methods=["POST"]),
     Route("/responses", openai_responses, methods=["POST"]),
-    Route("/codex/{path:path}", cpa_proxy, methods=["GET", "POST"]),
+    # CPA OpenAI-compatible数据面：保持任意路径/方法透传，观测在适配器旁路完成。
+    Route("/codex/{path:path}", cpa_proxy,
+          methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]),
     Route("/v1/messages", anthropic_messages, methods=["POST"]),
     Route("/v1/messages/count_tokens", anthropic_count_tokens, methods=["POST"]),
     Route("/v1/count_tokens", count_tokens, methods=["POST"]),

@@ -1,7 +1,8 @@
-"""CLIProxyAPI 透明代理入口。
+"""CLIProxyAPI 数据面透明代理。
 
-客户端使用 ``/codex`` 作为 Base URL 时，网关保留请求/响应体和 SSE 事件，
-仅负责注入 CPA 的内部 API Key，并把上游地址隐藏在本机。
+``/codex`` 是 CPA 的 OpenAI-compatible 数据面入口。代理只替换发往 CPA
+的内部 Authorization，并在转发字节的同时做尽力而为的指标探测；不得改写
+请求/响应协议，也不得因为观测失败影响下游。
 """
 
 from __future__ import annotations
@@ -54,6 +55,42 @@ def _downstream_headers(response: httpx.Response) -> dict[str, str]:
     }
 
 
+def _cpa_upstream_path(suffix: str) -> str | None:
+    """将客户端相对路径映射到 CPA 的 OpenAI-compatible ``/v1`` 数据面。
+
+    CPA 的管理面不属于 Codex 数据面，故不从此入口暴露；``/codex/v1/...``
+    也被接受，方便兼容把 ``/codex`` 或 ``/codex/v1`` 当 Base URL 的客户端。
+    """
+    clean = suffix.strip("/")
+    if not clean or clean.startswith("management"):
+        return None
+    return f"/{clean}" if clean == "v1" or clean.startswith("v1/") else f"/v1/{clean}"
+
+
+def _iter_sse_events(buffer: bytes) -> tuple[list[dict], bytes]:
+    """从已收到的 SSE 字节中提取完整 JSON data 事件，保留未完成尾部。"""
+    events: list[dict] = []
+    while b"\n" in buffer:
+        line, buffer = buffer.split(b"\n", 1)
+        line = line.rstrip(b"\r")
+        if not line.startswith(b"data:"):
+            continue
+        raw = line[5:].lstrip()
+        if not raw or raw == b"[DONE]":
+            continue
+        try:
+            event = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events, buffer
+
+
+def _is_response_endpoint(path: str) -> bool:
+    return path == "/v1/responses" or path.startswith("/v1/responses/")
+
+
 def _usage_from_cpa(data: dict) -> dict:
     usage = data.get("usage") or {}
     input_tokens = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
@@ -84,18 +121,11 @@ def _record_request(model: str, request_id: str, start: float, ttft: float | Non
 
 
 async def cpa_proxy(request: Request):
-    """转发 ``/codex/{path}`` 到 CPA 的对应 OpenAI-compatible 路径。"""
-    suffix = request.path_params.get("path", "").lstrip("/")
-    if suffix == "models":
-        upstream_path = "/v1/models"
-    elif suffix == "v1/models":
-        upstream_path = "/v1/models"
-    elif suffix == "responses":
-        upstream_path = "/v1/responses"
-    elif suffix == "v1/responses":
-        upstream_path = "/v1/responses"
-    else:
-        return JSONResponse({"error": {"message": "CPA 仅开放 models 和 responses", "type": "invalid_request_error"}}, status_code=404)
+    """尽可能原样转发 ``/codex/{path}`` 到 CPA 数据面。"""
+    suffix = request.path_params.get("path", "")
+    upstream_path = _cpa_upstream_path(suffix)
+    if upstream_path is None:
+        return JSONResponse({"error": {"message": "CPA 管理面未通过 Codex 数据面暴露", "type": "invalid_request_error"}}, status_code=404)
 
     client = get_client(None, http2=False)
     request_id = gen_request_id()
@@ -116,52 +146,45 @@ async def cpa_proxy(request: Request):
     try:
         response = await client.send(upstream, stream=True)
     except (httpx.HTTPError, OSError) as exc:
+        _record_request(model_name, request_id, started, None, {}, "error")
         return JSONResponse({"error": {"message": f"CPA upstream unavailable: {exc}", "type": "upstream_error"}}, status_code=502)
 
     headers = _downstream_headers(response)
-    if response.status_code >= 400:
-        data = await response.aread()
-        await response.aclose()
-        _record_request(model_name, request_id, started, None, {}, "error")
-        return Response(data, status_code=response.status_code, headers=headers, media_type=response.headers.get("content-type"))
-
-    content_type = response.headers.get("content-type", "")
-    if upstream_path == "/v1/models" or "text/event-stream" not in content_type:
-        data = await response.aread()
-        await response.aclose()
-        if upstream_path == "/v1/responses":
-            try:
-                usage = _usage_from_cpa(json.loads(data))
-            except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
-                usage = {}
-            _record_request(model_name, request_id, started, None, usage)
-        return Response(data, status_code=response.status_code, headers=headers,
-                        media_type=response.headers.get("content-type"))
-
     async def stream_body():
         buffer = b""
+        inspected = bytearray()
         ttft = None
         usage = {}
+        completed = response.status_code < 400
+        content_type = response.headers.get("content-type", "").lower()
         try:
             async for chunk in response.aiter_raw():
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    if not line.startswith(b"data: "):
-                        continue
-                    try:
-                        event = json.loads(line[6:].strip())
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        continue
-                    event_type = event.get("type", "")
-                    if event_type == "response.output_text.delta" and ttft is None:
-                        ttft = round(max(0.0, time.monotonic() - started), 3)
-                    if event_type == "response.completed":
-                        usage = _usage_from_cpa(event.get("response") or {})
+                # 观测只读取副本；下游永远收到上游的原始 chunk。
+                if len(inspected) < 8 * 1024 * 1024:
+                    inspected.extend(chunk[:8 * 1024 * 1024 - len(inspected)])
+                if "text/event-stream" in content_type:
+                    buffer += chunk
+                    events, buffer = _iter_sse_events(buffer)
+                    for event in events:
+                        event_type = str(event.get("type", ""))
+                        if ttft is None and event_type.startswith("response.") and event_type not in {
+                            "response.created", "response.in_progress", "response.queued",
+                        }:
+                            ttft = round(max(0.0, time.monotonic() - started), 3)
+                        if event_type == "response.completed":
+                            completed = True
+                            usage = _usage_from_cpa(event.get("response") or {})
                 yield chunk
         finally:
             await response.aclose()
-            _record_request(model_name, request_id, started, ttft, usage)
+            if _is_response_endpoint(upstream_path) and not usage and "text/event-stream" not in content_type:
+                try:
+                    usage = _usage_from_cpa(json.loads(inspected))
+                except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
+                    usage = {}
+            if _is_response_endpoint(upstream_path):
+                _record_request(model_name, request_id, started, ttft, usage,
+                                "ok" if completed else "error")
 
     return StreamingResponse(stream_body(), status_code=response.status_code, headers=headers,
                              media_type=response.headers.get("content-type"))
