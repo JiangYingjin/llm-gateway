@@ -21,7 +21,7 @@ import os
 import platform as _platform
 import time
 import uuid
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Optional
 
 import httpx
 
@@ -476,6 +476,111 @@ class OpenAIResponsesProtocol:
         self.tool_choice = ctx.tool_choice
         self.session = ctx.session  # WS 连接池 session 键 + 增量续聊键（PROP-020/082）
 
+    def _prepare_raw_request(self, config: dict, body: dict, *, stream: bool):
+        """准备原生 Responses 请求。
+
+        `/v1/responses` 的请求不能复用 `_build_payload`：后者是给 Chat
+        Completions 消费端生成 Responses 请求的兼容构造器，会丢弃 input
+        item、include、metadata、previous_response_id 等字段。原生路径只
+        改写已经解析出的上游模型名与 stream 标志，其余字段全部保留。
+        """
+        config = resolve_channel(config)
+        model_name = config.get("model_name")
+        if not model_name:
+            raise ValueError("model_name is required in config")
+
+        payload = dict(body)
+        payload["model"] = model_name
+        payload["stream"] = stream
+
+        base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
+        upstream_path = config.get("path") or "/responses"
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
+        upstream_url = f"{base_url}{upstream_path}"
+
+        headers = {"Content-Type": "application/json"}
+        headers.update(config.get("_channel_headers") or {})
+        if stream:
+            headers["Accept"] = "text/event-stream"
+
+        zstd_body: bytes | None = None
+        if config.get("oauth_provider"):
+            # Codex backend 在 Responses 语义之上有一组协议默认值。原生
+            # 透传仍保留客户端显式字段，只补齐缺省项，避免普通 Responses
+            # 客户端因省略 `store` 等字段收到 400。
+            payload.setdefault("store", False)
+            payload.setdefault("include", ["reasoning.encrypted_content"])
+            payload.setdefault("text", {"verbosity": "low"})
+            payload.setdefault("tool_choice", "auto")
+            payload.setdefault("parallel_tool_calls", True)
+            # ChatGPT Codex backend 当前不接受 Responses 公共字段
+            # `max_output_tokens`；现有 Codex 专用构造器同样不发送它。
+            payload.pop("max_output_tokens", None)
+            provider = build_credential_provider(config)
+            headers.update(provider.auth_headers(config))
+            headers["OpenAI-Beta"] = "responses=experimental"
+            headers["User-Agent"] = _pi_user_agent()
+            headers["Accept-Encoding"] = "gzip, deflate"
+            if self.session:
+                headers["session-id"] = self.session
+                headers["x-client-request-id"] = self.session
+            if config.get("use_zstd"):
+                try:
+                    import zstandard
+                except ModuleNotFoundError:
+                    # zstd 是 Codex 的可选请求优化，不应成为整个 Responses
+                    # 链路的硬依赖；缺少扩展时回退到普通 JSON 请求。
+                    logger.warning("zstandard 未安装，Codex Responses 请求回退为未压缩 JSON")
+                else:
+                    zstd_body = zstandard.ZstdCompressor(level=3).compress(
+                        json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                    headers["Content-Encoding"] = "zstd"
+        else:
+            headers["Authorization"] = f"Bearer {config.get('api_key') or RAWCHAT_API_KEY}"
+
+        return config, payload, upstream_url, headers, zstd_body
+
+    async def raw_stream(self, config: dict, body: dict) -> AsyncIterator[dict]:
+        """原生 Responses SSE：产出上游 JSON event，不经过内部事件降级。"""
+        config, payload, upstream_url, headers, zstd_body = self._prepare_raw_request(
+            config, body, stream=True)
+        proxy = config.get("proxy")
+        if proxy == "":
+            proxy = None
+        transport = SSETransport(
+            proxy=proxy,
+            connect_retries=0 if config.get("oauth_provider") else 2,
+        )
+        async for chunk in transport.stream(
+            upstream_url, headers, payload, body=zstd_body):
+            yield chunk
+
+    async def raw_call(self, config: dict, body: dict) -> tuple[int, dict, bytes, dict, str]:
+        """原生 Responses 非流式请求。
+
+        返回 `(status, headers, body_bytes, effective_payload, upstream_url)`，
+        由适配器负责透传 HTTP 状态与响应体，并统一记录观测数据。
+        """
+        config, payload, upstream_url, headers, zstd_body = self._prepare_raw_request(
+            config, body, stream=False)
+        proxy = config.get("proxy")
+        if proxy == "":
+            proxy = None
+        client = get_client(proxy)
+        if zstd_body is not None:
+            req = client.build_request("POST", upstream_url, headers=headers,
+                                       content=zstd_body)
+        else:
+            req = client.build_request("POST", upstream_url, headers=headers,
+                                       json=payload)
+        resp = await client.send(req, stream=True)
+        try:
+            content = await resp.aread()
+            return resp.status_code, dict(resp.headers), content, payload, upstream_url
+        finally:
+            await resp.aclose()
+
     async def generate(self, config: dict) -> AsyncIterator[Event]:
         config = resolve_channel(config)
         base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
@@ -524,10 +629,14 @@ class OpenAIResponsesProtocol:
                 headers["x-client-request-id"] = self.session
             # 复刻 Pi REQUEST_COMPRESSION_ZSTD_LEVEL=3：请求体 zstd 压缩（use_zstd 通道位）
             if config.get("use_zstd"):
-                import zstandard
-                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                zstd_body = zstandard.ZstdCompressor(level=3).compress(raw)
-                headers["Content-Encoding"] = "zstd"
+                try:
+                    import zstandard
+                except ModuleNotFoundError:
+                    logger.warning("zstandard 未安装，Codex Responses 请求回退为未压缩 JSON")
+                else:
+                    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    zstd_body = zstandard.ZstdCompressor(level=3).compress(raw)
+                    headers["Content-Encoding"] = "zstd"
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
@@ -576,7 +685,7 @@ class OpenAIResponsesProtocol:
                 yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
                 return
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
-                    httpx.RemoteProtocolError) as e:
+                    httpx.RemoteProtocolError):
                 # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
                 raise
 

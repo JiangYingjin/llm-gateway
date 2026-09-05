@@ -1,13 +1,380 @@
 """OpenAI Responses API 代理 — 完整 SSE 协议"""
 
 from __future__ import annotations
-import json, time, uuid
+import json
+import time
+import uuid
 from starlette.responses import Response, StreamingResponse
 from ..chat import ChatCompletions
-from ..messages import build_openai_compatible_messages
+from ..logging.completions import write_async as write_chat_log_mongo
+from ..logging.usage import gen_request_id
+from ..observability import RequestContext, record_metric
+from ..providers.base import stream_log
+from ..providers.channel import resolve_channel
+from ..providers.openai_responses import (
+    OpenAIResponsesProtocol,
+    UpstreamHTTPError,
+    _attach_pricing,
+    usage_from_responses,
+)
+from ..settings import resolve_leaf_model
+from ..upstream_health import mark_failure as up_mark_failure
+from ..upstream_health import mark_success as up_mark_success
+
+
+def _response_tools_to_chat(tools):
+    """仅为路由探测把 Responses tools 转成内部 Chat 工具形态。
+
+    该转换只用于选择叶子上游；真正发送到 Responses 上游时仍使用原始
+    `tools` 字段，不会经过此兼容表示。
+    """
+    out = []
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        if tool.get("type") != "function" or "function" in tool:
+            out.append(dict(tool))
+            continue
+        fn = {k: tool[k] for k in ("name", "description", "parameters", "strict") if k in tool}
+        out.append({"type": "function", "function": fn})
+    return out
+
+
+def _route_response(data: dict, auth: str):
+    """复用现有模型路由，但不改变原始 Responses 请求。"""
+    input_data = data.get("input")
+    if input_data is None or input_data == [] or input_data == "":
+        input_data = data.get("prompt")
+    if input_data is None:
+        input_data = data.get("conversation")
+    if isinstance(input_data, str):
+        messages = [{"role": "user", "content": input_data}]
+    elif isinstance(input_data, list):
+        messages = _convert_input(input_data)
+    elif input_data is None:
+        messages = []
+    else:
+        messages = [{"role": "user", "content": str(input_data)}]
+    instructions = data.get("instructions", "")
+    if instructions:
+        messages.insert(0, {"role": "system", "content": instructions})
+
+    model = data.get("model", "flash")
+    route_body = {
+        "model": model,
+        "messages": messages,
+        "tools": _response_tools_to_chat(data.get("tools")),
+        "tool_choice": data.get("tool_choice", "auto"),
+        "stream": bool(data.get("stream", False)),
+    }
+    if "max_output_tokens" in data:
+        route_body["max_tokens"] = data["max_output_tokens"]
+    for key in ("temperature", "reasoning", "session_id", "user_id"):
+        if key in data:
+            route_body[key] = data[key]
+    cc = ChatCompletions.from_body(route_body, auth)
+    provider, config, provider_name, preset = cc._route_request(
+        messages, cc._requires_web_search(cc.prompt), cc._extract_request_params())
+    return cc, provider, config, provider_name, preset
+
+
+def _response_summary(response: dict, text_parts: list[str], reasoning_parts: list[str], tool_calls: list[dict]):
+    """提取原生 Responses 结果供用量/请求日志使用，不修改对外响应。"""
+    content = ""
+    reasoning = ""
+    calls = []
+    for item in response.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        typ = item.get("type")
+        if typ == "message":
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "output_text":
+                    content += str(part.get("text") or "")
+        elif typ == "reasoning":
+            for part in item.get("summary") or []:
+                if isinstance(part, dict):
+                    reasoning += str(part.get("text") or part.get("summary_text") or "")
+        elif typ == "function_call":
+            calls.append({
+                "id": item.get("id", ""),
+                "call_id": item.get("call_id", ""),
+                "type": "function",
+                "function": {"name": item.get("name", ""),
+                              "arguments": item.get("arguments", "")},
+            })
+    if not content:
+        content = "".join(text_parts)
+    if not reasoning:
+        reasoning = "".join(reasoning_parts)
+    if not calls:
+        calls = list(tool_calls)
+    return content, reasoning, calls
+
+
+def _native_usage(response: dict, config: dict) -> dict:
+    usage = usage_from_responses(response.get("usage") or {})
+    return _attach_pricing(usage, config) if usage else {}
+
+
+async def _collect_stream_as_response(provider, config: dict, data: dict):
+    """把仅支持流式的 Codex Responses 上游聚合为非流式响应。
+
+    这是传输能力适配：上游仍使用原生 Responses SSE，只有客户端明确要求
+    `stream=false` 时才在网关边界聚合，不走 Chat Completions。
+    """
+    raw_events = []
+    response = {}
+    text_parts = []
+    reasoning_parts = []
+    tool_calls = []
+    generation_id = ""
+    error = ""
+    async for chunk in provider.raw_stream(config, data):
+        raw_events.append(chunk)
+        typ = str(chunk.get("type") or "")
+        if not generation_id:
+            generation_id = str((chunk.get("response") or {}).get("id") or chunk.get("id") or "")
+        if typ == "response.output_text.delta":
+            text_parts.append(str(chunk.get("delta") or ""))
+        elif typ in {"response.reasoning_summary_text.delta", "response.reasoning.delta",
+                     "response.reasoning_text.delta"}:
+            reasoning_parts.append(str(chunk.get("delta") or ""))
+        elif typ == "response.output_item.added":
+            item = chunk.get("item") or {}
+            if item.get("type") == "function_call":
+                tool_calls.append({
+                    "id": item.get("id", ""), "call_id": item.get("call_id", ""),
+                    "type": "function", "function": {
+                        "name": item.get("name", ""), "arguments": ""},
+                })
+        elif typ == "response.function_call_arguments.delta" and tool_calls:
+            tool_calls[-1]["function"]["arguments"] += str(chunk.get("delta") or "")
+        elif typ == "response.completed":
+            response = dict(chunk.get("response") or {})
+        elif typ == "error" or typ.endswith((".error", ".failed", ".cancelled", ".incomplete")):
+            error = str((chunk.get("error") or {}).get("message") or "Responses 上游返回失败")
+    if not response:
+        return {}, raw_events, text_parts, reasoning_parts, tool_calls, generation_id, error or "上游未返回 response.completed"
+    # Codex backend 的 response.completed 在部分版本中 output=[]，但前面的
+    # output_text/tool-call 事件仍是完整的；为非流式客户端补齐标准 output。
+    if not response.get("output"):
+        output = []
+        text = "".join(text_parts)
+        if text:
+            output.append({"type": "message", "role": "assistant",
+                           "status": "completed", "content": [
+                               {"type": "output_text", "text": text}]})
+        for call in tool_calls:
+            fn = call.get("function") or {}
+            output.append({"type": "function_call", "id": call.get("id", ""),
+                           "call_id": call.get("call_id", ""),
+                           "name": fn.get("name", ""),
+                           "arguments": fn.get("arguments", "")})
+        response["output"] = output
+    return response, raw_events, text_parts, reasoning_parts, tool_calls, generation_id, error
+
+
+def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, preset: str,
+                upstream_url: str, payload: dict, raw_events: list, status: str,
+                error: str, start: float, ttft: float | None, response: dict,
+                text_parts: list[str], reasoning_parts: list[str], tool_calls: list[dict],
+                generation_id: str = "") -> None:
+    usage = _native_usage(response, config)
+    elapsed = round(max(0.0, time.time() - start), 3)
+    content, reasoning, calls = _response_summary(response, text_parts, reasoning_parts, tool_calls)
+    channel = str(config.get("channel") or "")
+    leaf = resolve_leaf_model(data.get("model", ""), config.get("_leaf_model", ""))
+    if channel:
+        if status == "ok":
+            up_mark_success(channel)
+        else:
+            up_mark_failure(channel, error or "")
+    record_metric(RequestContext(
+        request_id=rid, model=data.get("model", ""), leaf_model=leaf,
+        channel=channel, protocol=provider_name, ttft=ttft, elapsed=elapsed,
+        usage=usage, status=status, error=error, generation_id=generation_id,
+    ))
+    write_chat_log_mongo(
+        request_id=rid, model=data.get("model", ""), request_body=data,
+        response_content=content, response_reasoning=reasoning,
+        response_usage=usage, response_tool_calls=calls, response_images=[],
+        elapsed=elapsed, ttft=ttft, status=status, provider=provider_name,
+        preset=preset, generation_id=generation_id or None, leaf_model=leaf,
+        error_message=error or None,
+    )
+    stream_log(
+        "openai-responses-native", config, config.get("model_name", ""),
+        upstream_url, payload, status_code=200 if status == "ok" else 500,
+        raw_events=raw_events, error_message=error,
+    )
+
+
+async def _native_nonstream(request, data, provider, config, provider_name, preset):
+    rid = gen_request_id()
+    config = resolve_channel(dict(config))
+    config["_request_id"] = rid
+    start = time.time()
+    if config.get("oauth_provider"):
+        try:
+            (response, raw_events, text_parts, reasoning_parts,
+             tool_calls, generation_id, error) = await _collect_stream_as_response(
+                provider, config, data)
+        except Exception as exc:  # noqa: BLE001
+            response, raw_events, text_parts, reasoning_parts, tool_calls = {}, [], [], [], []
+            generation_id, error = "", f"Responses 上游请求失败：{exc}"
+        _native_log(rid=rid, data=data, config=config, provider_name=provider_name,
+                    preset=preset, upstream_url=_native_upstream_url(config),
+                    payload={**data, "model": config.get("model_name", data.get("model")),
+                             "stream": True}, raw_events=raw_events,
+                    status="error" if error else "ok", error=error, start=start,
+                    ttft=None, response=response, text_parts=text_parts,
+                    reasoning_parts=reasoning_parts, tool_calls=tool_calls,
+                    generation_id=generation_id)
+        if error:
+            return Response(error, status_code=502,
+                            media_type="text/plain; charset=utf-8",
+                            headers={"X-Request-Id": rid})
+        return Response(json.dumps(response, ensure_ascii=False),
+                        media_type="application/json; charset=utf-8",
+                        headers={"X-Request-Id": rid})
+    try:
+        status, headers, content, payload, upstream_url = await provider.raw_call(config, data)
+    except Exception as exc:  # noqa: BLE001
+        error = f"Responses 上游请求失败：{exc}"
+        _native_log(rid=rid, data=data, config=config, provider_name=provider_name,
+                    preset=preset, upstream_url="", payload=data, raw_events=[],
+                    status="error", error=error, start=start, ttft=None, response={},
+                    text_parts=[], reasoning_parts=[], tool_calls=[])
+        return Response(error, status_code=502, media_type="text/plain; charset=utf-8",
+                        headers={"X-Request-Id": rid})
+
+    try:
+        response = json.loads(content)
+    except (TypeError, ValueError):
+        response = {}
+    error = ""
+    if status >= 400:
+        error = f"Responses 上游 HTTP {status}"
+    _native_log(rid=rid, data=data, config=config, provider_name=provider_name,
+                preset=preset, upstream_url=upstream_url, payload=payload,
+                raw_events=[response] if response else [], status="error" if error else "ok",
+                error=error, start=start, ttft=None, response=response,
+                text_parts=[], reasoning_parts=[], tool_calls=[],
+                generation_id=str(response.get("id") or ""))
+    response_headers = {"X-Request-Id": rid}
+    content_type = headers.get("content-type")
+    if content_type:
+        response_headers["Content-Type"] = content_type
+    return Response(content, status_code=status, headers=response_headers)
+
+
+async def _native_stream(request, data, provider, config, provider_name, preset):
+    rid = gen_request_id()
+    config = resolve_channel(dict(config))
+    config["_request_id"] = rid
+    start = time.time()
+    raw_events: list[dict] = []
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls: list[dict] = []
+    response: dict = {}
+    generation_id = ""
+    state = {"status": "ok", "error": "", "ttft": None, "completed": False}
+
+    async def generate():
+        nonlocal response, generation_id
+        try:
+            async for chunk in provider.raw_stream(config, data):
+                raw_events.append(chunk)
+                typ = str(chunk.get("type") or "")
+                if not generation_id:
+                    generation_id = str((chunk.get("response") or {}).get("id") or chunk.get("id") or "")
+                if state["ttft"] is None and typ in {
+                    "response.output_text.delta", "response.reasoning_summary_text.delta",
+                    "response.reasoning.delta", "response.function_call_arguments.delta",
+                }:
+                    state["ttft"] = round(max(0.0, time.time() - start), 3)
+                if typ == "response.output_text.delta":
+                    text_parts.append(str(chunk.get("delta") or ""))
+                elif typ in {"response.reasoning_summary_text.delta", "response.reasoning.delta",
+                             "response.reasoning_text.delta"}:
+                    reasoning_parts.append(str(chunk.get("delta") or ""))
+                elif typ == "response.function_call_arguments.delta" and tool_calls:
+                    tool_calls[-1]["function"]["arguments"] += str(chunk.get("delta") or "")
+                elif typ == "response.output_item.added":
+                    item = chunk.get("item") or {}
+                    if item.get("type") == "function_call":
+                        tool_calls.append({
+                            "id": item.get("id", ""), "call_id": item.get("call_id", ""),
+                            "type": "function", "function": {
+                                "name": item.get("name", ""), "arguments": ""},
+                        })
+                elif typ == "response.completed":
+                    response = chunk.get("response") or {}
+                    state["completed"] = True
+                if typ:
+                    yield f"event: {typ}\ndata: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                else:
+                    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            # SSETransport 已消费上游 [DONE]，Responses 客户端仍需要标准终止哨兵。
+            yield "data: [DONE]\n\n"
+        except UpstreamHTTPError as exc:
+            state["status"] = "error"
+            state["error"] = f"Responses 上游 HTTP {exc.status}: {exc.body[:500]}"
+            err = {"type": "error", "error": {"message": state["error"]}}
+            yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001
+            state["status"] = "error"
+            state["error"] = f"Responses 上游流式请求失败：{exc}"
+            err = {"type": "error", "error": {"message": state["error"]}}
+            yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
+        finally:
+            _native_log(
+                rid=rid, data=data, config=config, provider_name=provider_name,
+                preset=preset, upstream_url=_native_upstream_url(config),
+                payload={**data, "model": config.get("model_name", data.get("model")), "stream": True},
+                raw_events=raw_events, status=state["status"], error=state["error"],
+                start=start, ttft=state["ttft"], response=response,
+                text_parts=text_parts, reasoning_parts=reasoning_parts,
+                tool_calls=tool_calls, generation_id=generation_id,
+            )
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": rid,
+    })
+
+
+def _native_upstream_url(config: dict) -> str:
+    resolved = resolve_channel(config)
+    base = (resolved.get("base_url") or "").rstrip("/")
+    path = resolved.get("path") or "/responses"
+    return f"{base}/{path.lstrip('/')}"
 
 
 async def openai_responses(request):
+    if request.method != "POST":
+        return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
+    try:
+        data = json.loads(await request.body())
+    except (TypeError, ValueError) as exc:
+        return Response(f"无效的 JSON 请求：{exc}", status_code=400,
+                        media_type="text/plain; charset=utf-8")
+    auth = request.headers.get("Authorization", "")
+    try:
+        _cc, provider, config, provider_name, preset = _route_response(data, auth)
+    except ValueError as exc:
+        if "授权" in str(exc) or "密钥" in str(exc):
+            return Response(str(exc), status_code=401, media_type="text/plain; charset=utf-8")
+        raise
+    if provider_name == "openai-responses" and isinstance(provider, OpenAIResponsesProtocol):
+        if data.get("stream", False):
+            return await _native_stream(request, data, provider, config, provider_name, preset)
+        return await _native_nonstream(request, data, provider, config, provider_name, preset)
+    return await _compat_openai_responses(request)
+
+
+async def _compat_openai_responses(request):
     if request.method != "POST":
         return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
     body = await request.body()
