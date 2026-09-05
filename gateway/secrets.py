@@ -13,11 +13,11 @@ OPENROUTER_API_KEY = _pass("openrouter")
 OPENROUTER_BASE_URL = _pass("openrouter/base-url")
 OPENCODE_API_KEY = _pass("opencode/go/api-key")
 # 方舟各账号凭据：volcengine/<账号>/access-key-id+secret-access-key（管控面 AK/SK）+ api-key（数据面）
-# 账号：jiangyj=CodingPlan Lite、doubao=AgentPlan Medium、feishu=CodingPlan Pro、zdht=公司（无管控面）
+# 账号：jiangyj=CodingPlan Lite、doubao=AgentPlan Medium、feishu=CodingPlan Pro、zdht=公司（无管控面，2026-09-05 订阅失效已停用）
 ARK_JIANGYJ_API_KEY = _pass("volcengine/jiangyj/api-key")
 ARK_FEISHU_API_KEY = _pass("volcengine/feishu/api-key")
 ARK_DOUBAO_API_KEY = _pass("volcengine/doubao/api-key")
-ZDHT_API_KEY = _pass("volcengine/zdht/api-key")
+# ZDHT_API_KEY = _pass("volcengine/zdht/api-key")  # zdht 账号停用（2026-09-05）
 USERNAME = _pass("jyj/username")
 JYJ_API_KEY = _pass("jyj/api-key")
 CLASH_PROXY_URL = "http://127.0.0.1:30001"

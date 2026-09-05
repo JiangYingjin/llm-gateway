@@ -21,7 +21,7 @@ from ..settings import (
     CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
-    ZDHT_API_KEY, ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,
+    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,  # ZDHT_API_KEY 已注释（zdht 账号停用）
     DEEPSEEK_API_KEY, OPENCODE_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY,
 )
@@ -97,10 +97,10 @@ CHANNELS: dict[str, Channel] = {
         cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     ),
-    "ark-zdht": Channel(
-        base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
-        cost_level=1.0,  # 公司付费=免费，全天最高
-    ),
+    # "ark-zdht": Channel(
+#     base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
+#     cost_level=1.0,  # 公司付费=免费，全天最高
+# ),  # zdht 账号停用（2026-09-05），恢复候选项时一并启用
     # PROP-081/084：OpenAI Codex 订阅（ChatGPT OAuth），走 backend-api /codex/responses
     # OAuth 凭证由 credentials.OAuthRefreshProvider 自动刷新（~/.pi/agent/auth.json）
     "codex": Channel(

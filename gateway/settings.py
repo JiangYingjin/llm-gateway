@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, ZDHT_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501（ZDHT_API_KEY 已注释，zdht 账号停用）
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -147,7 +147,7 @@ MODEL_ALIASES = {
     "ark/jiangyj": "ark-jiangyj/dsv4f",
     "ark/feishu": "ark-feishu/dsv4f",
     "ark/doubao": "ark-doubao/dsv4f",
-    "ark/zdht": "ark-zdht/dsv4f",
+    # "ark/zdht": "ark-zdht/dsv4f",  # zdht 账号停用（2026-09-05），恢复见候选处注释
     "glmf": "glm53f",
     "qwenf": "qwen38f",
 }
@@ -173,8 +173,9 @@ MODEL_CONFIGS = {
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
     "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
     # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
-    #     大量「zdht→feishu」故障自动切换通知；已从策略候选移除（保留叶子/通道定义，
-    #     显式请求 ark/zdht 仍可用），订阅恢复后需加回候选。
+    #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
+    #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
+    #     叶子定义、channel.py CHANNELS["ark-zdht"]、MODEL_ALIASES、secrets.py ZDHT_API_KEY。
     "dsv4f": {"model_name": "deepseek-v4-flash",
               "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
@@ -190,9 +191,9 @@ MODEL_CONFIGS = {
     "ark-doubao/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-responses",
                           "channel": "ark-doubao",
                           "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
-                        "channel": "ark-zdht",
-                        "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
+    #                     "channel": "ark-zdht",
+    #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "oc/dsv4f": {"model_name": "deepseek-v4-flash", "protocol": "openai-chat-completions", "channel": "opencode",
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
