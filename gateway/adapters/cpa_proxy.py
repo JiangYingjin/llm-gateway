@@ -7,11 +7,9 @@
 
 from __future__ import annotations
 
-import re
 import json
 import time
 import asyncio
-from pathlib import Path
 
 import httpx
 from starlette.requests import Request
@@ -22,10 +20,10 @@ import websockets
 from ..http_client import get_client
 from ..logging.usage import gen_request_id, write_async
 from ..observability import RequestContext, record_metric
+from ..secrets import CPA_API_KEY
 
 
 CPA_BASE_URL = "http://127.0.0.1:8317"
-CPA_CONFIG = Path("/opt/compose/cliproxyapi/config.yaml")
 _HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length",
@@ -46,7 +44,7 @@ def _ws_upstream_headers(websocket: WebSocket) -> dict[str, str]:
         if key.lower() not in _HOP_BY_HOP
         and not key.lower().startswith("sec-websocket-")
     }
-    headers["Authorization"] = f"Bearer {_cpa_api_key()}"
+    headers["Authorization"] = f"Bearer {CPA_API_KEY}"
     return headers
 
 
@@ -84,21 +82,12 @@ def _normalize_cpa_fast_mode(body: bytes) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _cpa_api_key() -> str:
-    """从 root-only CPA 配置读取内部 Key，不把凭据写进网关仓库。"""
-    text = CPA_CONFIG.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^  - \"([^\"]+)\"\s*$", text)
-    if not match:
-        raise RuntimeError("CPA API Key 未配置")
-    return match.group(1)
-
-
 def _upstream_headers(request: Request) -> dict[str, str]:
     headers = {
         key: value for key, value in request.headers.items()
         if key.lower() not in _HOP_BY_HOP
     }
-    headers["Authorization"] = f"Bearer {_cpa_api_key()}"
+    headers["Authorization"] = f"Bearer {CPA_API_KEY}"
     return headers
 
 

@@ -1,4 +1,6 @@
+import re
 import subprocess
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -27,6 +29,23 @@ RAWCHAT_API_KEY = _pass("rawchat/codex/api-key")
 AICODEMIRROR_BASE_URL = _pass("aicodemirror/base-url")
 AICODEMIRROR_API_KEY = _pass("aicodemirror/api-key")
 DEEPSEEK_API_KEY = _pass("deepseek")
+
+# CPA（CLIProxyAPI，OpenAI Codex 订阅代理）数据面内部 Key。
+# 凭据只存在于 root-only 配置（/opt/compose/cliproxyapi/config.yaml），网关进程以 root 运行，
+# 故进程启动时从该文件读取，不入本仓库（延续 cpa_proxy 的安全约定）。
+_CPA_CONFIG = Path("/opt/compose/cliproxyapi/config.yaml")
+
+
+def _cpa_api_key() -> str:
+    try:
+        text = _CPA_CONFIG.read_text(encoding="utf-8")
+        match = re.search(r'(?m)^  - "([^"]+)"\s*$', text)
+        return match.group(1) if match else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+CPA_API_KEY = _cpa_api_key()
 
 _mysql_url = urlparse(_pass("mysql"))
 DB_USER = _mysql_url.username or "root"

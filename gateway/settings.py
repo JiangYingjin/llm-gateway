@@ -340,6 +340,24 @@ MODEL_CONFIGS["codex/luna"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna_fast,
 }
+# codex-cpa：经本地 CPA（CLIProxyAPI 数据面 8317）消费 ChatGPT Codex 订阅——等价于
+# 「/v1 交给 /codex 后端处理」。与内建 codex channel（官方 OAuth 直连）并列，
+# 账号/订阅由 CPA 侧管理，网关按普通上游对接（鉴权/日志/路由能力照常）。
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"codex-cpa/luna:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "protocol": "openai-responses",
+        "channel": "codex-cpa",
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_luna,
+    }
+MODEL_CONFIGS["codex-cpa/luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "protocol": "openai-responses",
+    "channel": "codex-cpa",
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
 MODEL_CONFIGS["aicm/sol"] = {
     "model_name": "gpt-5.6-sol",
     "protocol": "openai-responses",
