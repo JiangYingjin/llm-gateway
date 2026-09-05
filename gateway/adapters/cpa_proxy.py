@@ -10,11 +10,14 @@ from __future__ import annotations
 import re
 import json
 import time
+import asyncio
 from pathlib import Path
 
 import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.websockets import WebSocket, WebSocketDisconnect
+import websockets
 
 from ..http_client import get_client
 from ..logging.usage import gen_request_id, write_async
@@ -28,6 +31,57 @@ _HOP_BY_HOP = {
     "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length",
     "authorization",
 }
+
+
+def _cpa_ws_url(path: str, query: str = "") -> str:
+    """把 CPA HTTP 数据面地址转换为 WebSocket 地址。"""
+    suffix = f"?{query}" if query else ""
+    return f"{CPA_BASE_URL.replace('http://', 'ws://').replace('https://', 'wss://')}{path}{suffix}"
+
+
+def _ws_upstream_headers(websocket: WebSocket) -> dict[str, str]:
+    """复制协议相关请求头，同时把客户端凭据替换为 CPA 内部 Key。"""
+    headers = {
+        key: value for key, value in websocket.headers.items()
+        if key.lower() not in _HOP_BY_HOP
+        and not key.lower().startswith("sec-websocket-")
+    }
+    headers["Authorization"] = f"Bearer {_cpa_api_key()}"
+    return headers
+
+
+def _ws_observe(payload: str, started: float, state: dict) -> None:
+    """只读解析 WebSocket JSON 帧；解析失败绝不影响透传。"""
+    try:
+        event = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if not isinstance(event, dict):
+        return
+    event_type = str(event.get("type") or "")
+    if event_type:
+        state["events"][event_type] = state["events"].get(event_type, 0) + 1
+    if state["ttft"] is None and event_type.startswith("response.") and event_type not in {
+        "response.created", "response.in_progress", "response.queued",
+    }:
+        state["ttft"] = round(max(0.0, time.monotonic() - started), 3)
+    if event_type == "response.completed":
+        response = event.get("response") or {}
+        state["usage"] = _usage_from_cpa(response)
+        state["service_tier"] = response.get("service_tier")
+        state["completed"] = True
+
+
+def _normalize_cpa_fast_mode(body: bytes) -> bytes:
+    """兼容 CPA 当前只接受 priority 的 Codex Fast mode 别名。"""
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    if not isinstance(payload, dict) or payload.get("service_tier") != "fast":
+        return body
+    payload["service_tier"] = "priority"
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _cpa_api_key() -> str:
@@ -120,6 +174,94 @@ def _record_request(model: str, request_id: str, start: float, ttft: float | Non
                 log_type="cpa", leaf_model=model, status=status)
 
 
+async def cpa_websocket(websocket: WebSocket):
+    """双向透传 CPA Responses WebSocket，并对消息做旁路观测。"""
+    suffix = websocket.path_params.get("path", "")
+    upstream_path = _cpa_upstream_path(suffix)
+    if upstream_path is None or not _is_response_endpoint(upstream_path):
+        await websocket.close(code=1008, reason="unsupported CPA websocket path")
+        return
+
+    await websocket.accept()
+    request_id = gen_request_id()
+    started = time.monotonic()
+    state = {"events": {}, "ttft": None, "usage": {}, "service_tier": None, "completed": False}
+    model_name = ""
+    upstream = None
+    try:
+        upstream = await websockets.connect(
+            _cpa_ws_url(upstream_path, websocket.scope.get("query_string", b"").decode()),
+            additional_headers=_ws_upstream_headers(websocket),
+            open_timeout=30,
+            ping_interval=20,
+            ping_timeout=20,
+        )
+
+        async def downstream_to_upstream():
+            nonlocal model_name
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    return
+                text = message.get("text")
+                if text is not None:
+                    try:
+                        parsed = json.loads(text)
+                        if isinstance(parsed, dict) and parsed.get("model"):
+                            model_name = str(parsed["model"])
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        pass
+                    try:
+                        normalized = _normalize_cpa_fast_mode(text.encode("utf-8")).decode("utf-8")
+                    except UnicodeDecodeError:
+                        normalized = text
+                    await upstream.send(normalized)
+                elif message.get("bytes") is not None:
+                    await upstream.send(message["bytes"])
+
+        async def upstream_to_downstream():
+            async for message in upstream:
+                if isinstance(message, bytes):
+                    await websocket.send_bytes(message)
+                    try:
+                        _ws_observe(message.decode("utf-8"), started, state)
+                    except UnicodeDecodeError:
+                        pass
+                else:
+                    _ws_observe(message, started, state)
+                    await websocket.send_text(message)
+
+        forward_tasks = {
+            asyncio.create_task(downstream_to_upstream()),
+            asyncio.create_task(upstream_to_downstream()),
+        }
+        done, pending = await asyncio.wait(forward_tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            if task.exception() and not isinstance(task.exception(), (WebSocketDisconnect, websockets.ConnectionClosed)):
+                raise task.exception()
+    except (WebSocketDisconnect, websockets.ConnectionClosed, OSError, httpx.HTTPError):
+        pass
+    except Exception:
+        try:
+            await websocket.close(code=1011, reason="CPA websocket relay error")
+        except Exception:
+            pass
+    finally:
+        if upstream is not None:
+            await upstream.close()
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+        _record_request(
+            model_name, request_id, started, state["ttft"], state["usage"],
+            "ok" if state["completed"] else "error",
+        )
+
+
 async def cpa_proxy(request: Request):
     """尽可能原样转发 ``/codex/{path}`` 到 CPA 数据面。"""
     suffix = request.path_params.get("path", "")
@@ -131,6 +273,7 @@ async def cpa_proxy(request: Request):
     request_id = gen_request_id()
     started = time.monotonic()
     body = await request.body()
+    body = _normalize_cpa_fast_mode(body)
     try:
         model_name = str((json.loads(body) if body else {}).get("model", ""))
     except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
