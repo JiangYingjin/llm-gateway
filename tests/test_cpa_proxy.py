@@ -28,7 +28,7 @@ def test_sse_parser_accepts_crlf_and_data_without_space():
 
 
 def test_websocket_path_and_observation_are_side_effect_free():
-    assert _cpa_ws_url("/v1/responses", "x=1") == "ws://127.0.0.1:8317/v1/responses?x=1"
+    assert _cpa_ws_url("/v1/responses", "x=1") == "ws://127.0.0.1:8034/v1/responses?x=1"
     state = {"events": {}, "ttft": None, "usage": {}, "service_tier": None, "completed": False}
     _ws_observe('{"type":"response.output_text.delta","delta":"ok"}', 0.0, state)
     _ws_observe('{"type":"response.completed","response":{"service_tier":"priority","usage":{"input_tokens":3,"output_tokens":2}}}', 0.0, state)

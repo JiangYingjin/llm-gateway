@@ -112,7 +112,7 @@ CHANNELS: dict[str, Channel] = {
     # Codex 订阅（与内建 codex channel 的官方 OAuth 直连并列，账号/订阅可不同）。
     # CPA 只认 /v1/ 前缀，且自身管理 OAuth 与配额；网关按普通上游对接，proxy 走直连。
     "codex-cpa": Channel(
-        base_url="http://127.0.0.1:8317", api_key=CPA_API_KEY, proxy="",
+        base_url="http://127.0.0.1:8034", api_key=CPA_API_KEY, proxy="",
         provider="openai-responses", path="/v1/responses", transport="sse",
         cost_level=1.0,
     ),
