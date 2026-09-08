@@ -89,6 +89,7 @@ class ModelRouter:
             default_protocol="openai-chat-completions",
             default_cfg={"base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""},
         ),
+        "kimi": RouteRule(default_protocol="openai-responses"),
         "or": RouteRule(),
     }
 
@@ -135,6 +136,8 @@ class ModelRouter:
             return self.RULES["ark"]
         if low == "oc":
             return self.RULES["oc"]
+        if low == "kimi":
+            return self.RULES["kimi"]
         if low == "or":
             return self.RULES["or"]
         return None

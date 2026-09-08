@@ -14,6 +14,7 @@ def _pass(path: str) -> str:
 OPENROUTER_API_KEY = _pass("openrouter")
 OPENROUTER_BASE_URL = _pass("openrouter/base-url")
 OPENCODE_API_KEY = _pass("opencode/go/api-key")
+KIMI_CODING_PLAN_API_KEY = _pass("kimi/coding-plan/api-key")
 # 方舟各账号凭据：volcengine/<账号>/access-key-id+secret-access-key（管控面 AK/SK）+ api-key（数据面）
 # 账号：jiangyj=CodingPlan Lite、doubao=AgentPlan Medium、feishu=CodingPlan Pro、zdht=公司（无管控面，2026-09-05 订阅失效已停用）
 ARK_JIANGYJ_API_KEY = _pass("volcengine/jiangyj/api-key")

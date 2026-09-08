@@ -18,6 +18,7 @@ ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
 OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
+KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -124,6 +125,11 @@ def _pricing_spark(in_toks, out_toks, cr=0):
             "input_usd": 0.1e-6 * i, "completion_usd": 0.2e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
+def _pricing_kimi_plan(in_toks, out_toks, cr=0):
+    """Kimi Coding Plan：订阅制，网关不按 token 计费。"""
+    return {"total_usd": 0.0, "input_usd": 0.0, "completion_usd": 0.0, "cache_read_usd": 0.0}
+
+
 LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
@@ -191,6 +197,16 @@ MODEL_CONFIGS = {
     "ark-doubao/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-responses",
                           "channel": "ark-doubao",
                           "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
+    # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
+    "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
+                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_plan},
+    "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
+                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_plan},
+    "kimi/k2.7": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
+                  "pricing": _pricing_kimi_plan},
+    "kimi/k2.7-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
+                             "pricing": _pricing_kimi_plan},
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},

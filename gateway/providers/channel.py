@@ -17,11 +17,11 @@ from typing import Optional
 
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OPENCODE_BASE_URL,
+    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OPENCODE_BASE_URL, KIMI_CODING_BASE_URL,
     CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
-    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY,  # ZDHT_API_KEY 已注释（zdht 账号停用）
+    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, KIMI_CODING_PLAN_API_KEY,  # ZDHT_API_KEY 已注释（zdht 账号停用）
     DEEPSEEK_API_KEY, OPENCODE_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY, CPA_API_KEY,
 )
@@ -96,6 +96,11 @@ CHANNELS: dict[str, Channel] = {
         proxy="", max_tokens=384000,
         cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
         time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    ),
+    "kimi": Channel(
+        base_url=KIMI_CODING_BASE_URL, api_key=KIMI_CODING_PLAN_API_KEY,
+        provider="openai-responses", proxy="", max_tokens=8192,
+        cost_level=1.0,  # Coding Plan 为订阅制，模型配置使用零 token 成本记账
     ),
     # "ark-zdht": Channel(
 #     base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
