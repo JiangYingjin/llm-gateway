@@ -27,6 +27,10 @@ def check(name, condition):
 
 
 async def main():
+    provider, cfg, _protocol, preset, _rule = route("kimi")
+    check("kimi 别名解析到 K2.7", preset == "kimi/k2.7")
+    check("kimi 别名映射官方模型 ID", cfg["model_name"] == "kimi-for-coding")
+
     provider, cfg, _protocol, _preset, _rule = route("kimi/k3")
     check("kimi/k3 使用 Responses", type(provider).__name__ == "OpenAIResponsesProtocol")
     check("kimi/k3 使用官方模型 ID", cfg["model_name"] == "k3")

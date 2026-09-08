@@ -170,6 +170,7 @@ MODEL_ALIASES = {
     "ark/jiangyj": "ark-jiangyj/dsv4f",
     "ark/feishu": "ark-feishu/dsv4f",
     "ark/doubao": "ark-doubao/dsv4f",
+    "kimi": "kimi/k2.7",
     "kimi/k2.7-fast": "kimi/k2.7-highspeed",
     # "ark/zdht": "ark-zdht/dsv4f",  # zdht 账号停用（2026-09-05），恢复见候选处注释
     "glmf": "glm53f",
