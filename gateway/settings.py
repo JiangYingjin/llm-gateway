@@ -141,6 +141,12 @@ def _pricing_kimi_k27_api(in_toks, out_toks, cr=0):
             "cache_read_usd": 0.19e-6 * cr}
 
 
+def _pricing_kimi_k27_highspeed(in_toks, out_toks, cr=0):
+    """Kimi K2.7 HighSpeed：按 Coding Plan 3 倍额度折算 API 参考价。"""
+    cost = _pricing_kimi_k27_api(in_toks, out_toks, cr)
+    return {key: value * 3 for key, value in cost.items()}
+
+
 LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
@@ -212,7 +218,7 @@ MODEL_CONFIGS = {
     # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
     # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
     # pricing 使用 Kimi Open Platform API 参考价；Coding Plan 本身按订阅额度扣减，
-    # 不等同于这里记录的逐 token API 成本。HighSpeed 没有单独 API SKU，沿用 K2.7 Code 参考价。
+    # 不等同于这里记录的逐 token API 成本。HighSpeed 没有单独 API SKU，按 Coding Plan 3 倍额度折算。
     "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
                 "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api},
     "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
@@ -220,7 +226,7 @@ MODEL_CONFIGS = {
     "kimi/k2.7": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
                   "pricing": _pricing_kimi_k27_api},
     "kimi/k2.7-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
-                             "pricing": _pricing_kimi_k27_api},
+                             "pricing": _pricing_kimi_k27_highspeed},
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},

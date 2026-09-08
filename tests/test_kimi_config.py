@@ -7,7 +7,7 @@ sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.providers.openai_responses import _build_payload
 from gateway.router import ModelRouter
-from gateway.settings import _pricing_kimi_k27_api, _pricing_kimi_k3_api
+from gateway.settings import _pricing_kimi_k27_api, _pricing_kimi_k27_highspeed, _pricing_kimi_k3_api
 
 
 def route(model):
@@ -55,6 +55,8 @@ async def main():
     check("K3 API 参考价为 $3/$15 每百万 token", k3_cost["input_usd"] == 3.0 and k3_cost["completion_usd"] == 15.0)
     k27_cost = _pricing_kimi_k27_api(1_000_000, 1_000_000, 100_000)
     check("K2.7 API 参考价包含缓存折扣", k27_cost["cache_read_usd"] == 0.019 and abs(k27_cost["total_usd"] - 4.874) < 1e-12)
+    highspeed_cost = _pricing_kimi_k27_highspeed(1_000_000, 1_000_000, 100_000)
+    check("K2.7 HighSpeed 按 3 倍额度计价", abs(highspeed_cost["total_usd"] - k27_cost["total_usd"] * 3) < 1e-12)
     print("✅ Kimi 配置测试通过")
 
 
