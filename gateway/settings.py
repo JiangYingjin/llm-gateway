@@ -125,9 +125,20 @@ def _pricing_spark(in_toks, out_toks, cr=0):
             "input_usd": 0.1e-6 * i, "completion_usd": 0.2e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
-def _pricing_kimi_plan(in_toks, out_toks, cr=0):
-    """Kimi Coding Plan：订阅制，网关不按 token 计费。"""
-    return {"total_usd": 0.0, "input_usd": 0.0, "completion_usd": 0.0, "cache_read_usd": 0.0}
+def _pricing_kimi_k3_api(in_toks, out_toks, cr=0):
+    """Kimi K3 API 参考价（USD/M tokens，官方当前价）。"""
+    i = in_toks - cr
+    return {"total_usd": 3.0e-6 * i + 15.0e-6 * out_toks + 0.30e-6 * cr,
+            "input_usd": 3.0e-6 * i, "completion_usd": 15.0e-6 * out_toks,
+            "cache_read_usd": 0.30e-6 * cr}
+
+
+def _pricing_kimi_k27_api(in_toks, out_toks, cr=0):
+    """Kimi K2.7 Code API 参考价（USD/M tokens，官方当前价）。"""
+    i = in_toks - cr
+    return {"total_usd": 0.95e-6 * i + 4.0e-6 * out_toks + 0.19e-6 * cr,
+            "input_usd": 0.95e-6 * i, "completion_usd": 4.0e-6 * out_toks,
+            "cache_read_usd": 0.19e-6 * cr}
 
 
 LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high")
@@ -200,14 +211,16 @@ MODEL_CONFIGS = {
                           "max_tokens": 384000, "pricing": _pricing_dsv4f},
     # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
     # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
+    # pricing 使用 Kimi Open Platform API 参考价；Coding Plan 本身按订阅额度扣减，
+    # 不等同于这里记录的逐 token API 成本。HighSpeed 没有单独 API SKU，沿用 K2.7 Code 参考价。
     "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
-                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_plan},
+                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api},
     "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
-                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_plan},
+                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api},
     "kimi/k2.7": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
-                  "pricing": _pricing_kimi_plan},
+                  "pricing": _pricing_kimi_k27_api},
     "kimi/k2.7-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
-                             "pricing": _pricing_kimi_plan},
+                             "pricing": _pricing_kimi_k27_api},
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
