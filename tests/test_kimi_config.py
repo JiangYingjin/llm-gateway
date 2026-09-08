@@ -36,6 +36,10 @@ async def main():
     check("kimi/k2.7 使用 Responses", type(provider).__name__ == "OpenAIResponsesProtocol")
     check("kimi/k2.7 映射稳定模型 ID", cfg["model_name"] == "kimi-for-coding")
 
+    provider, cfg, _protocol, preset, _rule = route("kimi/k2.7-fast")
+    check("kimi/k2.7-fast 解析到 HighSpeed", preset == "kimi/k2.7-highspeed")
+    check("kimi/k2.7-fast 映射官方模型 ID", cfg["model_name"] == "kimi-for-coding-highspeed")
+
     payload = await _build_payload(
         {"model_name": "k3", "reasoning": {"effort": "high"}},
         "k3",
