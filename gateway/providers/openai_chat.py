@@ -4,7 +4,7 @@ import httpx
 from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
                         CLASH_PROXY_URL, OPENCODE_BASE_URL)
 from ..affinity import weak_affinity_key
-from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat
+from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat, filter_openai_compatible_tools
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
@@ -82,7 +82,9 @@ class OpenAIChatProtocol:
             if config.get("tools_mode") == "gemini":
                 payload["tools"] = strip_openai_tools_for_gemini_compat(self.tools)
             else:
-                payload["tools"] = self.tools
+                # 过滤 web_search 等非 function 内置工具：方舟/DeepSeek/opencode 等
+                # 上游不识别，透传导致 400 missing tools.function（2026-09-14 修复）
+                payload["tools"] = filter_openai_compatible_tools(self.tools)
         if self.tool_choice and self.tool_choice != "auto":
             payload["tool_choice"] = self.tool_choice
         extra_body = config.get("extra_body", {})

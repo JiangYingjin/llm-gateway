@@ -223,6 +223,10 @@ def build_openai_compatible_messages(messages: list):
     oai = []
     for msg in messages:
         role = msg.get("role", "user")
+        # OpenAI 专属 developer role（Codex 客户端常用）：方舟等上游的
+        # chat-completions 兼容接口不识别（400 unknown variant），统一归一化为 system
+        if role == "developer":
+            role = "system"
         content = msg.get("content", "")
         om = {"role": role}
         if isinstance(content, str):
@@ -249,6 +253,18 @@ def build_openai_compatible_messages(messages: list):
                 om["name"] = name
         oai.append(om)
     return oai
+
+
+def filter_openai_compatible_tools(tools: list) -> list:
+    """仅保留 function 类型工具；web_search 等内置工具（无 function 字段）多数
+    上游（方舟/DeepSeek/opencode）不识别，透传会导致 400 或空转，统一过滤。"""
+    if not tools:
+        return []
+    out = []
+    for t in tools:
+        if isinstance(t, dict) and t.get("type") == "function":
+            out.append(t)
+    return out
 
 
 def _content_to_str(content) -> str:

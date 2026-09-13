@@ -139,8 +139,12 @@ def _attach_pricing(usage: dict, config: dict) -> dict:
     return usage
 
 
-def _tools_to_responses(tools: list) -> list:
-    """OpenAI Chat Completions tools → Responses API tools（function 定义平铺）。"""
+def _tools_to_responses(tools: list, *, keep_other: bool = False) -> list:
+    """OpenAI Chat Completions tools → Responses API tools（function 定义平铺）。
+
+    keep_other=True（Codex 官方通道）时保留 web_search 等内置工具透传；
+    其余上游（方舟/DeepSeek/Kimi 等）不识别非 function 工具，过滤避免 400。
+    """
     out = []
     for t in tools:
         if not isinstance(t, dict):
@@ -156,7 +160,7 @@ def _tools_to_responses(tools: list) -> list:
             if fn.get("strict") is not None:
                 item["strict"] = fn["strict"]
             out.append(item)
-        else:
+        elif keep_other:
             out.append(dict(t))
     return out
 
@@ -372,7 +376,7 @@ async def _build_payload(config: dict, model_name: str, messages: list,
         if v:
             payload[k] = v
     if tools:
-        payload["tools"] = _tools_to_responses(tools)
+        payload["tools"] = _tools_to_responses(tools, keep_other=is_codex)
         if not is_codex and tool_choice and tool_choice != "auto":
             payload["tool_choice"] = tool_choice
     return payload
