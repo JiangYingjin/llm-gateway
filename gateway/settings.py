@@ -404,6 +404,21 @@ MODEL_CONFIGS["aicm/sol"] = {
     "pricing": _pricing_sol,
 }
 
+# 「双 Codex 面」：/codex 为网关原生 Codex 面，其模型集合由此白名单决定。
+# Codex 客户端从 ``{base_url}/models`` 拉可切换模型，故 base_url 指向 /codex 时，
+# 此列表即「Codex 能切哪些模型」。只收录经 /v1/responses 实测可用、适合编码 agent
+# 的模型；上游故障（terra/sol/aicm → 401）与非工具型（lite/think → 500）不收录。
+CODEX_MODEL_SLUGS = [
+    "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
+    "kimi/k3", "kimi/k3-256k", "kimi/k2.7", "kimi/k2.7-fast", "kimi/k2.7-highspeed",
+    "glm53f", "qwen38f", "ling", "spark", "flash",
+    "luna:none", "luna:low", "luna:medium", "luna:high", "or/luna",
+    "codex-cpa/luna",
+]
+for _cm in CODEX_MODEL_SLUGS:
+    if _cm not in MODEL_CONFIGS and _cm not in MODEL_ALIASES:
+        raise ValueError(f"CODEX_MODEL_SLUGS 含未注册模型: {_cm}")
+
 _DEFAULT_MEM0_BASE = os.path.expanduser("~/.local/share/mem0")
 MEM0_BASE = os.environ.get("MEM0_DIR", _DEFAULT_MEM0_BASE)
 MEM0_VECTOR_PATH = os.path.join(MEM0_BASE, "qdrant")

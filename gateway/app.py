@@ -7,7 +7,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 
-from . import chat_completions, list_models
+from . import chat_completions, list_models, codex_models
 from .config_validation import run_validation
 from .token_counter import count_tokens
 
@@ -51,9 +51,19 @@ routes = [
     Route("/rerank", rerank, methods=["POST"]),
     Route("/v1/responses", openai_responses, methods=["POST"]),
     Route("/responses", openai_responses, methods=["POST"]),
-    WebSocketRoute("/codex/{path:path}", cpa_websocket),
+    # /codex：网关原生 Codex 面（PROP-085「双 Codex 面」）。
+    # 模型列表由 CODEX_MODEL_SLUGS 白名单控制；模型走网关路由（含 codex-cpa 等）。
+    # Codex 客户端 base_url 指向 http://<host>/codex 时，会请求 /codex/models 与 /codex/responses。
+    Route("/codex/models", codex_models, methods=["GET"]),
+    Route("/codex/v1/models", codex_models, methods=["GET"]),
+    Route("/codex/responses", openai_responses, methods=["POST"]),
+    Route("/codex/v1/responses", openai_responses, methods=["POST"]),
+    Route("/codex/chat/completions", chat_completions, methods=["POST"]),
+    Route("/codex/v1/chat/completions", chat_completions, methods=["POST"]),
+    # /cpa：CLIProxyAPI（CPA）数据面透明代理（原挂在 /codex，2026-09-14 让位给网关原生面）。
+    WebSocketRoute("/cpa/{path:path}", cpa_websocket),
     # CPA OpenAI-compatible数据面：保持任意路径/方法透传，观测在适配器旁路完成。
-    Route("/codex/{path:path}", cpa_proxy,
+    Route("/cpa/{path:path}", cpa_proxy,
           methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]),
     Route("/v1/messages", anthropic_messages, methods=["POST"]),
     Route("/v1/messages/count_tokens", anthropic_count_tokens, methods=["POST"]),

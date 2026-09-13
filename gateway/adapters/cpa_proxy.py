@@ -1,6 +1,6 @@
 """CLIProxyAPI 数据面透明代理。
 
-``/codex`` 是 CPA 的 OpenAI-compatible 数据面入口。代理只替换发往 CPA
+``/cpa`` 是 CPA 的 OpenAI-compatible 数据面入口。代理只替换发往 CPA
 的内部 Authorization，并在转发字节的同时做尽力而为的指标探测；不得改写
 请求/响应协议，也不得因为观测失败影响下游。
 """
@@ -101,8 +101,8 @@ def _downstream_headers(response: httpx.Response) -> dict[str, str]:
 def _cpa_upstream_path(suffix: str) -> str | None:
     """将客户端相对路径映射到 CPA 的 OpenAI-compatible ``/v1`` 数据面。
 
-    CPA 的管理面不属于 Codex 数据面，故不从此入口暴露；``/codex/v1/...``
-    也被接受，方便兼容把 ``/codex`` 或 ``/codex/v1`` 当 Base URL 的客户端。
+    CPA 的管理面不属于 Codex 数据面，故不从此入口暴露；``/cpa/v1/...``
+    也被接受，方便兼容把 ``/cpa`` 或 ``/cpa/v1`` 当 Base URL 的客户端。
     """
     clean = suffix.strip("/")
     if not clean or clean.startswith("management"):
@@ -252,7 +252,7 @@ async def cpa_websocket(websocket: WebSocket):
 
 
 async def cpa_proxy(request: Request):
-    """尽可能原样转发 ``/codex/{path}`` 到 CPA 数据面。"""
+    """尽可能原样转发 ``/cpa/{path}`` 到 CPA 数据面。"""
     suffix = request.path_params.get("path", "")
     upstream_path = _cpa_upstream_path(suffix)
     if upstream_path is None:

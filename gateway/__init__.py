@@ -1,7 +1,7 @@
 import json
 from starlette.responses import Response, JSONResponse
 
-from .settings import MODEL_ALIASES, MODEL_CONFIGS
+from .settings import MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS
 from .chat import ChatCompletions
 
 CHAT_MODELS = [
@@ -20,6 +20,21 @@ async def list_models(request):
     for mid in [*CHAT_MODELS, *MODEL_ALIASES, *MODEL_CONFIGS]:
         if mid not in seen:
             models.append(_model_entry(mid)); seen.add(mid)
+    return JSONResponse({"object": "list", "data": models})
+
+
+async def codex_models(request):
+    """网关原生 /codex 面的模型列表（白名单，即 Codex 可切换的模型集合）。
+
+    Codex 客户端会请求 ``{base_url}/models``（实证：GET /v1/models?client_version=...），
+    故 base_url 指向 ``/codex`` 时，本响应即其 /model 可选集合。
+    """
+    seen = set()
+    models = []
+    for mid in CODEX_MODEL_SLUGS:
+        if mid in seen or (mid not in MODEL_CONFIGS and mid not in MODEL_ALIASES):
+            continue
+        models.append(_model_entry(mid)); seen.add(mid)
     return JSONResponse({"object": "list", "data": models})
 
 
