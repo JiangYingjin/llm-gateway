@@ -62,16 +62,17 @@ def _pricing_lite_preview(in_toks, out_toks, cr=0):
 
 
 def _pricing_dsv4f(in_toks, out_toks, cr=0):
-    """DeepSeek V4 Flash 峰谷定价（2026-08-17 生效，官方人民币价 ÷ 汇率转美元）：
-    高峰（每日北京时间 9:00-12:00、14:00-18:00）：缓存命中 ¥0.10/M、未命中输入 ¥3/M、输出 ¥9/M；
-    闲时：缓存命中 ¥0.05/M、未命中输入 ¥1.5/M、输出 ¥4.5/M。"""
+    """DeepSeek V4.1 Flash 峰谷定价（2026-09-10 12:00 生效，官方人民币价 ÷ 汇率转美元）：
+    高峰（北京时间周一至周五 9:00-12:00、14:00-18:00）：缓存命中 ¥0.04/M、未命中输入 ¥2/M、输出 ¥8/M；
+    闲时（含周末）：缓存命中 ¥0.02/M、未命中输入 ¥1/M、输出 ¥4/M。"""
     i = in_toks - cr
     cny = USD_TO_CNY_EXCHANGE_RATE
-    hour = time.localtime().tm_hour
-    if 9 <= hour < 12 or 14 <= hour < 18:
-        miss_p, out_p, cache_p = 3.0, 9.0, 0.10
+    t = time.localtime()
+    is_peak = t.tm_wday < 5 and (9 <= t.tm_hour < 12 or 14 <= t.tm_hour < 18)
+    if is_peak:
+        miss_p, out_p, cache_p = 2.0, 8.0, 0.04
     else:
-        miss_p, out_p, cache_p = 1.5, 4.5, 0.05
+        miss_p, out_p, cache_p = 1.0, 4.0, 0.02
     return {"total_usd": (miss_p / cny) * 1e-6 * i + (out_p / cny) * 1e-6 * out_toks + (cache_p / cny) * 1e-6 * cr,
             "input_usd": (miss_p / cny) * 1e-6 * i, "completion_usd": (out_p / cny) * 1e-6 * out_toks,
             "cache_read_usd": (cache_p / cny) * 1e-6 * cr}
@@ -201,7 +202,7 @@ MODEL_CONFIGS = {
     #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
     #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
     #     叶子定义、channel.py CHANNELS["ark-zdht"]、MODEL_ALIASES、secrets.py ZDHT_API_KEY。
-    "dsv4f": {"model_name": "deepseek-v4-flash",
+    "dsv4f": {"model_name": "deepseek-v4.1-flash",
               "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
@@ -231,22 +232,22 @@ MODEL_CONFIGS = {
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "oc/dsv4f": {"model_name": "deepseek-v4-flash", "protocol": "openai-chat-completions", "channel": "opencode",
+    "oc/dsv4f": {"model_name": "deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "opencode",
                    "reasoning": {"enabled": True},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "or/dsv4f": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
+    "or/dsv4f": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini"},
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter"},
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter"},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
-    "dsv4f:none": {"model_name": "deepseek-v4-flash",
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+    "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
                    "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "dsv4f:max": {"model_name": "deepseek/deepseek-v4-flash-0731", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+    "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
     "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}},
     "glm53f": {"model_name": "z-ai/glm-5.3-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_glm53f},
@@ -254,9 +255,9 @@ MODEL_CONFIGS = {
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
                "max_tokens": 384000, "pricing": _pricing_spark},
-    "ds/flash": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ds/flash:none": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ds/flash:max": {"model_name": "deepseek-v4-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
     "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
     "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
