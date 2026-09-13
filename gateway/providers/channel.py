@@ -39,7 +39,7 @@ class Channel:
     transport: str = "sse"             # sse / websocket / auto（WS 增量续聊时启用）
     path: Optional[str] = None         # 覆盖上游路径（如 /codex/responses，默认协议端点）
     oauth_provider: Optional[str] = None  # 命名 OAuth 账号（如 openai-codex → OAuthRefreshProvider）
-    credential_path: Optional[str] = None # OAuth 凭证文件路径（默认 ~/.pi/agent/auth.json）
+    credential_path: Optional[str] = None # OAuth 凭证文件路径（默认官方 Codex 软件 ~/.codex/auth.json）
     use_zstd: bool = False             # 请求体 zstd 压缩（Codex 可选优化）
     # 路由决策元数据（PROP-060 策略路由，原 Upstream 承载）
     cost_level: float = 0.5             # 成本优先级（0~1，越高越优先）
@@ -107,11 +107,13 @@ CHANNELS: dict[str, Channel] = {
 #     cost_level=1.0,  # 公司付费=免费，全天最高
 # ),  # zdht 账号停用（2026-09-05），恢复候选项时一并启用
     # PROP-081/084：OpenAI Codex 订阅（ChatGPT OAuth），走 backend-api /codex/responses
-    # OAuth 凭证由 credentials.OAuthRefreshProvider 自动刷新（~/.pi/agent/auth.json）
+    # OAuth 凭证复用官方 Codex 软件 ~/.codex/auth.json（credentials.OAuthRefreshProvider
+    # 自动识别官方格式并刷新写回；兼容 Pi 旧格式），originator 随之使用 codex_cli_rs
     "codex": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
         provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
+        credential_path="~/.codex/auth.json",
     ),
     # 本地 CLIProxyAPI（CPA，OpenAI Codex 订阅代理）数据面：让 /v1 直接消费 CPA 的
     # Codex 订阅（与内建 codex channel 的官方 OAuth 直连并列，账号/订阅可不同）。

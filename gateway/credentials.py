@@ -2,13 +2,15 @@
 
 协议/传输层只问「给我认证头」，不关心来源（静态 api_key / OAuth 自动刷新 / vault）。
 - StaticKeyProvider：现状（config 的 api_key 静态注入），为当前唯一来源
-- OAuthRefreshProvider：Pi 式 OAuth（PROP-081 codex_auth：过期→refresh→写回，文件锁），
+- OAuthRefreshProvider：OAuth 自动刷新（PROP-081 codex_auth：过期→refresh→写回，文件锁），
   供 Codex 订阅上游（PROP-084 Step A）等 OAuth 上游复用；auth_headers() 返回认证相关头。
+  按内容自动识别两种凭证文件格式：官方 Codex 软件 `~/.codex/auth.json`（默认）与 Pi 旧格式。
 - build_credential_provider：按通道配置选择凭证提供器（oauth_provider 字段分发）
 """
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import json
 import logging
@@ -17,16 +19,40 @@ import time
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
 OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"  # 官方 Codex CLI OAuth client id
-DEFAULT_CREDENTIAL_PATH = "~/.pi/agent/auth.json"
+DEFAULT_CREDENTIAL_PATH = "~/.codex/auth.json"  # 官方 Codex 软件凭证（ChatGPT 订阅 OAuth）
+CODEX_ORIGINATOR = "codex_cli_rs"  # 官方 Codex CLI 的 originator（default_client.rs）
+PI_ORIGINATOR = "pi"               # Pi 客户端的 originator（兼容旧凭证）
 
-# 进程级 token 缓存（高频请求零文件 IO）：expires/access/account_id
-_token_cache: dict = {"expires": 0, "access": "", "account_id": ""}
+# 进程级 token 缓存（高频请求零文件 IO）：expires/access/account_id/originator
+_token_cache: dict = {"expires": 0, "access": "", "account_id": "", "originator": ""}
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _is_codex_auth(data: object) -> bool:
+    """官方 Codex auth.json：顶层含 tokens 对象（access_token/refresh_token/account_id）。"""
+    return isinstance(data, dict) and isinstance(data.get("tokens"), dict)
+
+
+def _jwt_exp_ms(token: str) -> int:
+    """从 JWT access_token 的 payload 解出 exp（毫秒）；非 JWT 或解析失败返回 0。"""
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        return int(claims["exp"]) * 1000
+    except Exception:  # noqa: BLE001  # 非 JWT / 字段缺失 → 交由刷新逻辑兜底
+        return 0
+
 
 
 class CredentialProvider(ABC):
@@ -55,8 +81,14 @@ class StaticKeyProvider(CredentialProvider):
 class OAuthRefreshProvider(CredentialProvider):
     """OAuth 自动刷新（PROP-081/084）：access 过期 → refresh → 写回凭证文件（文件锁防并发刷新竞态）。
 
-    凭证文件为 Pi 风格 auth.json（{account: {type: oauth, access, refresh, expires, accountId}}）：
-    - expires 为绝对毫秒时间戳，Date.now() >= expires 判定过期
+    按内容自动识别两种凭证文件格式（默认官方 Codex 软件路径 ~/.codex/auth.json）：
+    - 官方 Codex 软件 auth.json（{auth_mode, tokens:{access_token, refresh_token, account_id,
+      id_token}, last_refresh}）：无 expires 字段，由 access_token 的 JWT `exp` 推断；刷新时
+      refresh token 轮换、id_token 一并写回，并更新 last_refresh。
+    - Pi 旧格式 auth.json（{account: {type: oauth, access, refresh, expires, accountId}}）：
+      expires 为绝对毫秒时间戳，Date.now() >= expires 判定过期。
+
+    通用约定：
     - 刷新 POST auth.openai.com/oauth/token（grant_type=refresh_token），refresh 也会轮换，须一并写回
     - 文件锁（fcntl）包住「读→判过期→刷新→写回」整段，防多实例并发刷新导致 invalid_grant
     - 进程级缓存：未过期的高频调用零文件 IO；刷新后回填缓存
@@ -71,34 +103,80 @@ class OAuthRefreshProvider(CredentialProvider):
         self._credential_path = credential_path or DEFAULT_CREDENTIAL_PATH
         self._account = account
         self._refresh_impl = refresh_impl or self._default_refresh
+        self._is_codex: Optional[bool] = None  # 格式缓存（首次读取时确定）
 
     # ---- 凭证读写 ----
-    def _read_cred(self) -> dict:
+    def _raw(self) -> dict:
         with open(self._credential_path) as f:
-            data = json.load(f)
+            return json.load(f)
+
+    def _codex_format(self) -> bool:
+        """凭证文件是否为官方 Codex 格式（结果缓存，供 auth_headers 选择 originator）。"""
+        if self._is_codex is None:
+            try:
+                self._is_codex = _is_codex_auth(self._raw())
+            except Exception:  # noqa: BLE001  # 读失败时按 Pi 处理，交由调用方报错
+                self._is_codex = False
+        return self._is_codex
+
+    def _originator(self) -> str:
+        """认证身份头 originator：官方 Codex 凭证 → codex_cli_rs，Pi 凭证 → pi。"""
+        return CODEX_ORIGINATOR if self._codex_format() else PI_ORIGINATOR
+
+    def _read_cred(self) -> dict:
+        """读取并归一化为 {access, refresh, expires, account_id}（屏蔽两种文件格式差异）。"""
+        data = self._raw()
+        if _is_codex_auth(data):
+            self._is_codex = True
+            tokens = data.get("tokens") or {}
+            access = tokens.get("access_token") or ""
+            if not access:
+                raise RuntimeError(f"凭证文件 {self._credential_path} 缺少 tokens.access_token")
+            # 官方格式无 expires 字段：从 JWT exp 推断（缺失则 0，由刷新逻辑兜底）
+            expires = _jwt_exp_ms(access) or 0
+            return {"access": access, "refresh": tokens.get("refresh_token") or "",
+                    "expires": expires, "account_id": tokens.get("account_id") or ""}
+        self._is_codex = False
         cred = data.get(self._account)
         if not cred or not isinstance(cred, dict):
             raise RuntimeError(f"凭证文件 {self._credential_path} 中无 {self._account} OAuth 条目")
-        return cred
+        return {"access": cred.get("access") or "", "refresh": cred.get("refresh") or "",
+                "expires": cred.get("expires", 0) or 0, "account_id": cred.get("accountId") or ""}
 
-    def _write_back(self, access: str, refresh: str, expires: int) -> None:
-        with open(self._credential_path) as f:
-            data = json.load(f)
-        cred = dict(data.get(self._account) or {})
-        cred["type"] = "oauth"
-        cred["access"] = access
-        cred["refresh"] = refresh
-        cred["expires"] = expires
-        data[self._account] = cred
+    def _write_back(self, access: str, refresh: str, expires: int, id_token: Optional[str] = None) -> None:
+        """把刷新结果写回原文件，保持原格式（Codex 官方 / Pi）。"""
+        data = self._raw()
+        if _is_codex_auth(data):
+            tokens = dict(data.get("tokens") or {})
+            tokens["access_token"] = access
+            tokens["refresh_token"] = refresh
+            if id_token:
+                tokens["id_token"] = id_token
+            data["tokens"] = tokens
+            data["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        else:
+            cred = dict(data.get(self._account) or {})
+            cred["type"] = "oauth"
+            cred["access"] = access
+            cred["refresh"] = refresh
+            cred["expires"] = expires
+            data[self._account] = cred
         tmp = f"{self._credential_path}.tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, self._credential_path)
 
+    @staticmethod
+    def _unpack_refresh(result: tuple) -> tuple:
+        """兼容 3 元组 (access, refresh, expires) 与 4 元组 (+ id_token) 的刷新实现。"""
+        if len(result) >= 4:
+            return result[0], result[1], result[2], result[3]
+        return result[0], result[1], result[2], None
+
     # ---- 刷新 ----
     def _default_refresh(self, refresh: str) -> tuple:
-        """默认刷新实现：POST auth.openai.com/oauth/token。返回 (access, refresh, expires_ms)。"""
+        """默认刷新实现：POST auth.openai.com/oauth/token。返回 (access, refresh, expires_ms, id_token)。"""
         body = urllib.parse.urlencode({
             "grant_type": "refresh_token",
             "refresh_token": refresh,
@@ -110,8 +188,8 @@ class OAuthRefreshProvider(CredentialProvider):
             j = json.loads(resp.read().decode())
         if not j.get("access_token") or not j.get("refresh_token"):
             raise RuntimeError(f"OAuth refresh 响应缺字段: {sorted(j)}")
-        new_expires = int(time.time() * 1000) + int(j["expires_in"]) * 1000
-        return j["access_token"], j["refresh_token"], new_expires
+        new_expires = _now_ms() + int(j["expires_in"]) * 1000
+        return j["access_token"], j["refresh_token"], new_expires, j.get("id_token")
 
     def _refresh_with_lock(self) -> str:
         """文件锁内「重读→判过期→刷新→写回」。返回新 access。"""
@@ -121,13 +199,13 @@ class OAuthRefreshProvider(CredentialProvider):
             try:
                 # 锁内重读：可能其它实例已刷新成功
                 cred = self._read_cred()
-                if time.time() * 1000 < cred.get("expires", 0):
+                if _now_ms() < cred.get("expires", 0):
                     return cred.get("access") or ""
                 refresh = cred.get("refresh") or ""
                 if not refresh:
                     raise RuntimeError("OAuth 凭证无 refresh token，无法自动刷新")
-                access, new_refresh, expires = self._refresh_impl(refresh)
-                self._write_back(access, new_refresh, expires)
+                access, new_refresh, expires, id_token = self._unpack_refresh(self._refresh_impl(refresh))
+                self._write_back(access, new_refresh, expires, id_token)
                 logger.info("OAuth access token 已刷新（%s），新 expires=%s", self._account, expires)
                 return access
             finally:
@@ -135,7 +213,7 @@ class OAuthRefreshProvider(CredentialProvider):
 
     def get_access_token(self) -> str:
         """获取有效 access token：进程缓存未过期直接用；否则读凭证判过期，过期则刷新（文件锁）并写回。"""
-        now_ms = int(time.time() * 1000)
+        now_ms = _now_ms()
         if _token_cache.get("expires", 0) > now_ms:
             return _token_cache["access"]
         cred = self._read_cred()
@@ -143,12 +221,15 @@ class OAuthRefreshProvider(CredentialProvider):
             access = cred.get("access") or ""
             if not access:
                 raise RuntimeError(f"OAuth 凭证 {self._account} 缺少 access")
-            _token_cache.update(expires=cred["expires"], access=access, account_id=cred.get("accountId") or "")
+            _token_cache.update(expires=cred["expires"], access=access,
+                                account_id=cred.get("account_id") or "",
+                                originator=self._originator())
             return access
         access = self._refresh_with_lock()
         cred = self._read_cred()
         _token_cache.update(expires=cred.get("expires", 0), access=access,
-                            account_id=cred.get("accountId") or "")
+                            account_id=cred.get("account_id") or "",
+                            originator=self._originator())
         return access
 
     def force_refresh(self) -> str:
@@ -167,18 +248,20 @@ class OAuthRefreshProvider(CredentialProvider):
                 cred = self._read_cred()
                 cached = _token_cache.get("access") or ""
                 if cred.get("access") and cred["access"] != cached:
-                    # 外部已把文件 access 刷新（进程缓存旧）→ 直接采用，无需再刷
+                    # 外部已把文件 access 刷新（进程缓存旧，如官方 Codex CLI 登录/续期）→ 直接采用，无需再刷
                     _token_cache.update(expires=cred.get("expires", 0), access=cred["access"],
-                                        account_id=cred.get("accountId") or "")
+                                        account_id=cred.get("account_id") or "",
+                                        originator=self._originator())
                     logger.info("OAuth 凭证文件已被外部刷新（%s），直接采用新 access", self._account)
                     return cred["access"]
                 refresh = cred.get("refresh") or ""
                 if not refresh:
                     raise RuntimeError("OAuth 凭证无 refresh token，无法强制刷新")
-                access, new_refresh, expires = self._refresh_impl(refresh)
-                self._write_back(access, new_refresh, expires)
+                access, new_refresh, expires, id_token = self._unpack_refresh(self._refresh_impl(refresh))
+                self._write_back(access, new_refresh, expires, id_token)
                 _token_cache.update(expires=expires, access=access,
-                                    account_id=cred.get("accountId") or "")
+                                    account_id=cred.get("account_id") or "",
+                                    originator=self._originator())
                 logger.info("OAuth access token 已强制刷新（%s，服务端 401 恢复），新 expires=%s",
                             self._account, expires)
                 return access
@@ -186,16 +269,19 @@ class OAuthRefreshProvider(CredentialProvider):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def auth_headers(self, config: dict) -> dict:
-        """返回认证相关头：Authorization + chatgpt-account-id + originator（复刻 Pi）。"""
+        """返回认证相关头：Authorization + chatgpt-account-id + originator。
+
+        originator 随凭证来源对齐：官方 Codex 软件凭证 → codex_cli_rs；Pi 旧凭证 → pi。
+        """
         access = self.get_access_token()
         account_id = _token_cache.get("account_id") or ""
         if not account_id:
-            cred = self._read_cred()
-            account_id = cred.get("accountId") or ""
+            account_id = self._read_cred().get("account_id") or ""
+        originator = _token_cache.get("originator") or self._originator()
         return {
             "Authorization": f"Bearer {access}",
             "chatgpt-account-id": account_id,
-            "originator": "pi",
+            "originator": originator,
         }
 
 

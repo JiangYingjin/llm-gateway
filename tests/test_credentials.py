@@ -153,6 +153,82 @@ def test_force_refresh_reuse_externally_refreshed():
     _reset_cache()
 
 
+def _jwt(exp_ms):
+    """构造仅含 exp 的假 JWT（供官方 Codex 格式的 expires 推断）。"""
+    import base64
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": exp_ms // 1000}).encode()).rstrip(b"=").decode()
+    return f"header.{payload}.sig"
+
+
+def _write_codex_cred(path, *, access=None, refresh="rt_codex", expires_ms=None,
+                      account_id="acct_codex", id_token="idt_old"):
+    """官方 Codex 软件 auth.json：{auth_mode, tokens:{access_token,refresh_token,account_id,id_token}, last_refresh}。"""
+    if access is None:
+        access = _jwt(expires_ms if expires_ms is not None else int(time.time() * 1000) + 3600_000)
+    data = {
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": {"id_token": id_token, "access_token": access,
+                   "refresh_token": refresh, "account_id": account_id},
+        "last_refresh": "2026-09-04T15:32:19.495366636Z",
+    }
+    with open(path, "w") as f:
+        json.dump(data, f)
+
+
+def test_codex_default_path_is_official():
+    """默认凭证路径为官方 Codex 软件路径。"""
+    from gateway.credentials import DEFAULT_CREDENTIAL_PATH
+    assert DEFAULT_CREDENTIAL_PATH == "~/.codex/auth.json"
+
+
+def test_codex_format_headers_and_originator():
+    """官方 Codex 格式：从 tokens 读 access/account_id，originator 用 codex_cli_rs，未过期不刷新。"""
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "auth.json")
+        _write_codex_cred(p)
+        calls = []
+        prov = OAuthRefreshProvider(p, account="openai-codex",
+                                    refresh_impl=lambda r: calls.append(r) or ("x", "x", 1))
+        _reset_cache()
+        h = prov.auth_headers({})
+        assert h["Authorization"].startswith("Bearer header."), h
+        assert h["chatgpt-account-id"] == "acct_codex"
+        assert h["originator"] == "codex_cli_rs"
+        assert calls == [], "官方格式未过期不应触发刷新"
+    _reset_cache()
+
+
+def test_codex_format_expired_refresh_and_write_back():
+    """官方 Codex 格式过期：按 JWT exp 判定，刷新后按原格式写回 tokens + id_token + last_refresh。"""
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "auth.json")
+        _write_codex_cred(p, expires_ms=int(time.time() * 1000) - 1000)
+        seen = {}
+
+        def fake_refresh(refresh):
+            seen["refresh"] = refresh
+            new_jwt = _jwt(int(time.time() * 1000) + 1800_000)
+            return new_jwt, "rt_new", int(time.time() * 1000) + 1800_000, "idt_new"
+
+        prov = OAuthRefreshProvider(p, account="openai-codex", refresh_impl=fake_refresh)
+        _reset_cache()
+        token = prov.get_access_token()
+        assert token.startswith("header.")
+        assert seen["refresh"] == "rt_codex"
+        with open(p) as f:
+            data = json.load(f)
+        # 保持官方结构，其它字段不被破坏
+        assert data["auth_mode"] == "chatgpt"
+        assert data["tokens"]["refresh_token"] == "rt_new"
+        assert data["tokens"]["id_token"] == "idt_new"
+        assert data["tokens"]["access_token"] == token
+        assert data["tokens"]["account_id"] == "acct_codex"
+        assert data["last_refresh"] != "2026-09-04T15:32:19.495366636Z"
+    _reset_cache()
+
+
 def main():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
