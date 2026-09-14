@@ -73,13 +73,27 @@ check("codex/luna → 普通 Luna 叶子",
 
 provider, cfg, pn, preset, _ = route("codex/luna-fast")
 check("codex/luna-fast → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast" and cfg.get("service_tier") == "priority",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:medium" and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("luna-fast")
 check("luna-fast 别名 → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast" and cfg.get("service_tier") == "priority",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:medium" and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+
+provider, cfg, pn, preset, _ = route("luna-fast:high")
+check("luna-fast:high → Fast 高推理叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:high"
+      and cfg.get("service_tier") == "priority"
+      and cfg.get("reasoning", {}).get("effort") == "high",
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
+
+provider, cfg, pn, preset, _ = route("codex/luna-fast:high")
+check("codex/luna-fast:high → Fast 高推理叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:high"
+      and cfg.get("service_tier") == "priority"
+      and cfg.get("reasoning", {}).get("effort") == "high",
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 # ---- rawchat force_channel / join_key=False ----
 provider, cfg, pn, preset, _ = route("rawchat/luna")

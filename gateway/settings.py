@@ -182,6 +182,8 @@ for _effort in LUNA_EFFORTS:
     MODEL_ALIASES[f"rawchat/luna:{_effort}"] = f"or/luna:{_effort}"
 MODEL_ALIASES["rawchat/luna"] = "or/luna"
 MODEL_ALIASES["luna-fast"] = "codex/luna-fast"  # 普通模型名下的 Codex Fast 路由别名
+for _effort in LUNA_EFFORTS:
+    MODEL_ALIASES[f"luna-fast:{_effort}"] = f"codex/luna-fast:{_effort}"
 
 
 def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
@@ -369,14 +371,16 @@ MODEL_CONFIGS["codex-jyjcx/luna"] = {
 }
 # Codex Fast mode（2026-09）：不是独立模型，而是 gpt-5.6-luna + service_tier=priority
 # （官方 priority 服务层级，社区 pi-openai-fast 同实现；响应更快、耗 credits 更高）。
-MODEL_CONFIGS["codex-jyjcx/luna-fast"] = {
-    "model_name": "gpt-5.6-luna",
-    "protocol": "openai-responses",
-    "channel": "codex",
-    "reasoning": {"effort": "medium"},
-    "service_tier": "priority",
-    "pricing": _pricing_luna_fast,
-}
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"codex-jyjcx/luna-fast:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "protocol": "openai-responses",
+        "channel": "codex",
+        "reasoning": {"effort": _effort},
+        "service_tier": "priority",
+        "pricing": _pricing_luna_fast,
+    }
+MODEL_CONFIGS["codex-jyjcx/luna-fast"] = MODEL_CONFIGS["codex-jyjcx/luna-fast:medium"].copy()
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
         "model_name": "gpt-5.6-luna",
@@ -390,12 +394,14 @@ MODEL_CONFIGS["codex/luna"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
-MODEL_CONFIGS["codex/luna-fast"] = {
-    "model_name": "gpt-5.6-luna",
-    "candidates": ["codex-jyjcx/luna-fast"],
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_luna_fast,
-}
+for _effort in LUNA_EFFORTS:
+    MODEL_CONFIGS[f"codex/luna-fast:{_effort}"] = {
+        "model_name": "gpt-5.6-luna",
+        "candidates": [f"codex-jyjcx/luna-fast:{_effort}"],
+        "reasoning": {"effort": _effort},
+        "pricing": _pricing_luna_fast,
+    }
+MODEL_CONFIGS["codex/luna-fast"] = MODEL_CONFIGS["codex/luna-fast:medium"].copy()
 # codex-cpa：经本地 CPA（CLIProxyAPI 宿主机数据面 8034，容器内 8317）消费 ChatGPT Codex 订阅——等价于
 # 「/v1 交给 /codex 后端处理」。与内建 codex channel（官方 OAuth 直连）并列，
 # 账号/订阅由 CPA 侧管理，网关按普通上游对接（鉴权/日志/路由能力照常）。
@@ -430,8 +436,9 @@ CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.7", "kimi/k2.7-fast", "kimi/k2.7-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash",
-    "luna:none", "luna:low", "luna:medium", "luna:high", "or/luna",
-    "codex-cpa/luna",
+    "luna:none", "luna:low", "luna:medium", "luna:high",
+    "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
+    "or/luna", "codex-cpa/luna",
 ]
 for _cm in CODEX_MODEL_SLUGS:
     if _cm not in MODEL_CONFIGS and _cm not in MODEL_ALIASES:
