@@ -81,10 +81,14 @@ def _sse_error_message(chunk: dict) -> str | None:
 
     response = chunk.get("response") or {}
     status = str(response.get("status") or "").lower()
+    # ⚠️ response.incomplete 不是错误：它是「生成提前停止」的正常终态（OpenAI Responses 规范），
+    # 常见原因是 max_output_tokens 截断（推理模型尤甚：预算被 reasoning token 吃光）。
+    # 之前把它当错误会把已产出的内容/用量整体丢弃并触发 failover，代价是重复计费与更长延迟。
+    # 只有 response.failed / cancelled / error 才是真错误（其 response.error 带原因）。
     is_error = (
         typ == "error"
-        or typ.endswith((".error", ".failed", ".cancelled", ".incomplete"))
-        or status in {"failed", "cancelled", "incomplete", "error"}
+        or typ.endswith((".error", ".failed", ".cancelled"))
+        or status in {"failed", "cancelled", "error"}
     )
     if not is_error:
         return None
@@ -92,6 +96,13 @@ def _sse_error_message(chunk: dict) -> str | None:
     error = response.get("error") or chunk.get("error") or {}
     message = error.get("message") if isinstance(error, dict) else str(error)
     return message or f"Responses SSE error event: {typ or status or 'unknown'}"
+
+
+def _incomplete_reason(chunk: dict) -> str:
+    """response.incomplete 的停止原因（如 max_output_tokens / content_filter）。"""
+    response = chunk.get("response") or {}
+    details = response.get("incomplete_details") or chunk.get("incomplete_details") or {}
+    return str(details.get("reason") or "") if isinstance(details, dict) else ""
 
 
 def usage_from_responses(u: dict | None) -> dict:
@@ -414,6 +425,14 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
         if typ == "response.completed":
             completed = True
             last_raw_usage = (chunk.get("response") or {}).get("usage")
+            yield Event(EventKind.USAGE, usage_from_responses(last_raw_usage))
+        elif typ == "response.incomplete":
+            # 正常终态（生成提前停止）：保留已产出内容与用量，不触发 failover。
+            completed = True
+            incomplete_reason = _incomplete_reason(chunk)
+            last_raw_usage = (chunk.get("response") or {}).get("usage")
+            logger.warning("上游 Responses 提前结束（incomplete，reason=%s）——保留已产出内容",
+                           incomplete_reason or "unknown")
             yield Event(EventKind.USAGE, usage_from_responses(last_raw_usage))
         elif typ == "response.output_item.added":
             item = chunk.get("item") or {}

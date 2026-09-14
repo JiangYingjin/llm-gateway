@@ -196,8 +196,16 @@ class ChatCompletions:
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]
 
+        def _safe_leaf(cur_cfg, model_key):
+            """兜底取叶子模型名：cur_cfg 可能尚未绑定（上游预检失败即断开）。"""
+            try:
+                return (cur_cfg or {}).get("_leaf_model") or resolve_leaf_model(model_key)
+            except Exception:
+                return resolve_leaf_model(model_key)
+
         async def gen(ds, cfg=None, prov=None, result_box=None, executor=None):
             nonlocal last_usage, ttft_s, _gid
+            _logged = {"done": False}
             if cfg is None: cfg = config
             if prov is None: prov = provider
             if executor is None:
@@ -211,113 +219,137 @@ class ChatCompletions:
             else:
                 # 非流式：共享外层 executor（首次已消费），当前候选已传入
                 prov_cur, cfg_cur = prov, cfg
-            while True:
-                cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
-                emitted = False; fo = False
-                _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
-                _channel = cfg_cur.get("channel") or ""
-                try:
-                    # P2 消费端直消费事件流（PROP-083）：协议统一产出 Event
-                    async for ev in prov_cur.generate(cfg_cur):
-                        if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
-                        if ev.usage: last_usage = ev.usage
-                        k = ev.kind
-                        if k is EventKind.UPSTREAM_ERROR:
-                            upstream_error = str(ev.payload)
-                            cc.append(upstream_error)
-                            if _channel: up_mark_failure(_channel, upstream_error)
-                            if emitted or ev.meta.get("phase") == "after_emit":
-                                # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
-                                if ds:
-                                    yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
+            try:
+                while True:
+                    cc, cr, tcl, cim = [], [], [], []; _std = False; upstream_error = ""
+                    emitted = False; fo = False
+                    _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
+                    _channel = cfg_cur.get("channel") or ""
+                    try:
+                        # P2 消费端直消费事件流（PROP-083）：协议统一产出 Event
+                        async for ev in prov_cur.generate(cfg_cur):
+                            if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
+                            if ev.usage: last_usage = ev.usage
+                            k = ev.kind
+                            if k is EventKind.UPSTREAM_ERROR:
+                                upstream_error = str(ev.payload)
+                                cc.append(upstream_error)
+                                if _channel: up_mark_failure(_channel, upstream_error)
+                                if emitted or ev.meta.get("phase") == "after_emit":
+                                    # 已向客户端输出过内容，无法安全重跑 → 透传错误/中断
+                                    if ds:
+                                        yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
+                                    break
+                                # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游（P4 executor 收口）
+                                nxt = executor.next() if _leaf else None
+                                if nxt is None:
+                                    if ds:
+                                        yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
+                                    break
+                                nxt_prov, nxt_cfg, _nxt_pn = nxt
+                                logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
+                                               _leaf, str(upstream_error)[:500], nxt_cfg.get("_leaf_model"))
+                                notify_failover(log_m or request_model or "", _leaf,
+                                               nxt_cfg.get("_leaf_model"), str(upstream_error))
+                                cfg_cur = nxt_cfg
+                                prov_cur = nxt_prov
+                                _gid = ""  # 重置 generation id，新上游会有新 id
+                                fo = True
                                 break
-                            # HTTP 阶段失败（429/5xx，未输出任何内容）→ 切换下一候选上游（P4 executor 收口）
-                            nxt = executor.next() if _leaf else None
-                            if nxt is None:
-                                if ds:
-                                    yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
-                                break
-                            nxt_prov, nxt_cfg, _nxt_pn = nxt
-                            logger.warning("流式/聚合 failover: %s 失败(%s) → %s",
-                                           _leaf, str(upstream_error)[:500], nxt_cfg.get("_leaf_model"))
-                            notify_failover(log_m or request_model or "", _leaf,
-                                           nxt_cfg.get("_leaf_model"), str(upstream_error))
-                            cfg_cur = nxt_cfg
-                            prov_cur = nxt_prov
-                            _gid = ""  # 重置 generation id，新上游会有新 id
-                            fo = True
+                            if k is EventKind.TEXT_DELTA:
+                                # 累积看 payload 非空；透传无条件（空 content 哨兵帧带 final usage，需传给 response）
+                                if ev.payload:
+                                    cc.append(str(ev.payload)); emitted = True
+                                if ds: yield ev
+                            elif k is EventKind.REASONING_DELTA:
+                                if ev.payload:
+                                    cr.append(str(ev.payload)); emitted = True
+                                if ds: yield ev
+                            elif k is EventKind.TOOL_CALL_END and ev.payload:
+                                tcl.append(ev.payload); emitted = True
+                                if ds and not _std: yield ev
+                            elif k is EventKind.TOOL_CALL_START and ev.payload:
+                                # tool_call 首帧（带 name）须透传，供 response 组装出符合
+                                # OpenAI 流式协议的首帧（KiloCode/AI SDK 强校验 function.name）
+                                emitted = True
+                                if ds: yield ev
+                            elif k is EventKind.TOOL_CALL_DELTA and ev.payload:
+                                _std = True; emitted = True
+                                if ds: yield ev
+                            elif k is EventKind.IMAGE_PART and ev.payload:
+                                if isinstance(ev.payload, list): cim.extend(ev.payload)
+                                else: cim.append(ev.payload)
+                                emitted = True
+                                if ds: yield ev
+                            elif k is EventKind.GENERATION_ID and ev.payload:
+                                _gid = ev.payload
+                    except Exception as e:
+                        ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
+                        if _channel: up_mark_failure(_channel, str(e))
+                        record_metric(RequestContext(request_id=rid, model=log_m,
+                                                     leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
+                                                     protocol=provider_name or "", elapsed=ee, ttft=te,
+                                                     status="error", error=str(e)))
+                        write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
+                                             response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
+                                             status="error", provider=provider_name or None, preset=preset or None,
+                                             error_message=str(e), user_id=self.log_user_id)
+                        raise
+                    if fo:
+                        continue
+                    u, el = last_usage, round(max(0.0, time.time() - start), 3)
+                    tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
+                    if upstream_error:
+                        record_metric(RequestContext(request_id=rid, model=log_m,
+                                                     leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
+                                                     protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
+                                                     status="error", error=upstream_error, generation_id=_gid or None))
+                        write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
+                                             response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
+                                             ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
+                                             error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
+                        if ds:
                             break
-                        if k is EventKind.TEXT_DELTA:
-                            # 累积看 payload 非空；透传无条件（空 content 哨兵帧带 final usage，需传给 response）
-                            if ev.payload:
-                                cc.append(str(ev.payload)); emitted = True
-                            if ds: yield ev
-                        elif k is EventKind.REASONING_DELTA:
-                            if ev.payload:
-                                cr.append(str(ev.payload)); emitted = True
-                            if ds: yield ev
-                        elif k is EventKind.TOOL_CALL_END and ev.payload:
-                            tcl.append(ev.payload); emitted = True
-                            if ds and not _std: yield ev
-                        elif k is EventKind.TOOL_CALL_START and ev.payload:
-                            # tool_call 首帧（带 name）须透传，供 response 组装出符合
-                            # OpenAI 流式协议的首帧（KiloCode/AI SDK 强校验 function.name）
-                            emitted = True
-                            if ds: yield ev
-                        elif k is EventKind.TOOL_CALL_DELTA and ev.payload:
-                            _std = True; emitted = True
-                            if ds: yield ev
-                        elif k is EventKind.IMAGE_PART and ev.payload:
-                            if isinstance(ev.payload, list): cim.extend(ev.payload)
-                            else: cim.append(ev.payload)
-                            emitted = True
-                            if ds: yield ev
-                        elif k is EventKind.GENERATION_ID and ev.payload:
-                            _gid = ev.payload
-                except Exception as e:
-                    ee = round(max(0.0, time.time() - start), 3); te = round(ttft_s, 3) if ttft_s else None
-                    if _channel: up_mark_failure(_channel, str(e))
-                    record_metric(RequestContext(request_id=rid, model=log_m,
-                                                 leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
-                                                 protocol=provider_name or "", elapsed=ee, ttft=te,
-                                                 status="error", error=str(e)))
-                    write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content="",
-                                         response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
-                                         status="error", provider=provider_name or None, preset=preset or None,
-                                         error_message=str(e), user_id=self.log_user_id)
-                    raise
-                if fo:
-                    continue
-                u, el = last_usage, round(max(0.0, time.time() - start), 3)
-                tt = ttft_s or 0.0; fc = "".join(cc).strip(); fr = "".join(cr).strip()
-                if upstream_error:
+                        raise FailoverError(upstream_error)
+                    if _channel: up_mark_success(_channel)
                     record_metric(RequestContext(request_id=rid, model=log_m,
                                                  leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
                                                  protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
-                                                 status="error", error=upstream_error, generation_id=_gid or None))
-                    write_chat_log_mongo(request_id=rid, model=log_m, request_body=self.data, response_content=fc,
-                                         response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
-                                         ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
-                                         error_message=upstream_error, user_id=self.log_user_id, generation_id=_gid or None)
+                                                 status="ok", generation_id=_gid or None))
                     if ds:
-                        break
-                    raise FailoverError(upstream_error)
-                if _channel: up_mark_success(_channel)
-                record_metric(RequestContext(request_id=rid, model=log_m,
-                                             leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
-                                             protocol=provider_name or "", elapsed=el, ttft=tt, usage=u or {},
-                                             status="ok", generation_id=_gid or None))
-                if ds:
-                    comp = (u or {}).get("completion_tokens", 0) or 0
+                        comp = (u or {}).get("completion_tokens", 0) or 0
+                        gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
+                        _logged["done"] = True
+                        threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
+                                         mem0_user_id, last_user_content, fc, cim, tcl, fr),
+                                         kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None,
+                                                 "leaf_model": _leaf},
+                                         daemon=False).start()
+                    else:
+                        result_box["result"] = GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, leaf_model=_leaf)
+                    break
+
+            finally:
+                # 客户端提前断开（Codex/Kilo 拿到结果即断连）时 CancelledError 继承 BaseException，
+                # 上面的 except Exception 捕不到，成功落库点在 break 之后同样被跳过 —— 曾致
+                # MySQL llm_usage_logs 缺失约 50% 请求（2026-09-14 实测）。此处兜底落库：
+                # 仅在正常路径未落库（_logged["done"] 为假）且已拿到 usage 时补写，避免重复计数。
+                if ds and not _logged["done"] and last_usage:
+                    if ttft_s is None: ttft_s = round(max(0.0, time.time() - start), 3)
+                    el = round(max(0.0, time.time() - start), 3)
+                    tt = ttft_s or 0.0
+                    comp = (last_usage or {}).get("completion_tokens", 0) or 0
                     gt = el - tt; tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
-                    threading.Thread(target=self._finalize_and_log, args=(rid, log_m, u, el, tt, tps,
-                                     mem0_user_id, last_user_content, fc, cim, tcl, fr),
-                                     kwargs={"provider_name": provider_name, "preset": preset, "generation_id": _gid or None,
-                                             "leaf_model": _leaf},
-                                     daemon=False).start()
-                else:
-                    result_box["result"] = GenResult(content=fc, reasoning=fr, usage=u, elapsed=el, ttft=tt, tool_calls=tcl, images=cim, leaf_model=_leaf)
-                break
+                    _logged["done"] = True
+                    try:
+                        self._finalize_and_log(
+                            rid, log_m, last_usage, el, tt, tps, mem0_user_id,
+                            last_user_content, "", [], [], "",
+                            provider_name=provider_name, preset=preset,
+                            generation_id=_gid or None,
+                            leaf_model=_safe_leaf(cfg_cur, log_m))
+                    except Exception as _e:
+                        logger.warning("disconnect fallback logging failed: %s", _e)
 
         if stream:
             # 原生异步流式：provider async 生成器直接喂 StreamingResponse（stream_async），

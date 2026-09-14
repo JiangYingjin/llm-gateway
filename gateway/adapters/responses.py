@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 import json
+import logging
 import time
 import uuid
 from starlette.responses import Response, StreamingResponse
 from ..chat import ChatCompletions
 from ..logging.completions import write_async as write_chat_log_mongo
-from ..logging.usage import gen_request_id
+from ..logging.usage import gen_request_id, write_async as write_usage_log
 from ..observability import RequestContext, record_metric
 from ..providers.base import stream_log
 from ..providers.channel import resolve_channel
@@ -20,6 +21,8 @@ from ..providers.openai_responses import (
 from ..settings import resolve_leaf_model
 from ..upstream_health import mark_failure as up_mark_failure
 from ..upstream_health import mark_success as up_mark_success
+
+logger = logging.getLogger(__name__)
 
 
 def _response_tools_to_chat(tools):
@@ -197,6 +200,27 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
         channel=channel, protocol=provider_name, ttft=ttft, elapsed=elapsed,
         usage=usage, status=status, error=error, generation_id=generation_id,
     ))
+    # MySQL 用量落库：/codex/responses 面此前只写 MongoDB，导致
+    # llm_usage_logs 完全没有该面记录（日志详情页「用量与成本」读 MySQL → 显示无用量）。
+    # 口径与 chat.py::_after_generation 保持一致：cost_prompt = 未命中输入 + 缓存命中。
+    if usage and usage.get("prompt_tokens") is not None:
+        try:
+            cb = usage.get("cost_breakdown") or {}
+            comp_tok = usage.get("completion_tokens", 0) or 0
+            cpu = cb.get("input_usd", 0) + cb.get("cache_read_usd", 0)
+            it = (usage.get("completion_tokens_details") or {}).get("image_tokens", 0) or 0
+            write_usage_log(
+                model_name=data.get("model", ""), prompt_tokens=usage["prompt_tokens"],
+                completion_tokens=comp_tok, ttft=ttft, elapsed_time=elapsed,
+                tps=None, cost_usd=cb.get("total_usd", 0),
+                cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
+                request_id=rid, cache_read_tokens=usage.get("cache_read_tokens", 0),
+                log_type="image_generation" if it > 0 else "",
+                leaf_model=leaf, status=status if status in ("ok", "error") else "ok",
+            )
+        except Exception as _e:  # noqa: BLE001
+            logger.warning("native usage_log.write failed: %s", _e)
+
     write_chat_log_mongo(
         request_id=rid, model=data.get("model", ""), request_body=data,
         response_content=content, response_reasoning=reasoning,
