@@ -5,7 +5,7 @@ from PIL import Image
 
 from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
 from .response import ChatResponse, normalize_usage
-from .messages import extract_prompt_from_messages, sanitize_tool_messages
+from .messages import extract_prompt_from_messages, sanitize_tool_messages, messages_include_image
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
@@ -105,6 +105,8 @@ class ChatCompletions:
         # 归一化不完整 tool_calls/tool 序列（补齐缺失结果、降级孤立结果），
         # 避免请求本身非法导致所有叶子 400 并连环 failover。self.data 保留原始请求供日志。
         self.messages = sanitize_tool_messages(self.data.get("messages", []))
+        # 请求含图时只允许路由到支持图像输入的叶子（见 filter_candidates_by_input）
+        self.require_input = "image" if messages_include_image(self.messages) else None
         self.tools = self.data.get("tools", []); self.tool_choice = self.data.get("tool_choice", "auto")
         self.prompt = extract_prompt_from_messages(self.messages)
         uid = str(self.data.get("user_id") or self.data.get("mem0_user_id") or "").strip() or None
@@ -200,7 +202,8 @@ class ChatCompletions:
             if prov is None: prov = provider
             if executor is None:
                 # 流式：gen 内自建 RequestExecutor，首次候选即当前 cfg/prov（不重建）
-                executor = RequestExecutor(prov, cfg, config, self._create_provider, self._affinity_key)
+                executor = RequestExecutor(prov, cfg, config, self._create_provider, self._affinity_key,
+                                           require_input=self.require_input)
                 cand = executor.next()
                 if cand is None:
                     raise FailoverError("无可用候选上游")
@@ -324,7 +327,8 @@ class ChatCompletions:
             r.headers["X-Request-Id"] = rid
             return r
         # 非流式：failover 由 RequestExecutor 统一管理（P4），gen 内试全部候选
-        executor = RequestExecutor(provider, config, config, self._create_provider, self._affinity_key)
+        executor = RequestExecutor(provider, config, config, self._create_provider, self._affinity_key,
+                                   require_input=self.require_input)
         executor.next()  # 消费首次（= 当前 config/provider，已尝试）
         cfg_cur, pn_cur = config, provider
         result = None
@@ -395,6 +399,7 @@ class ChatCompletions:
             attribution_headers=self._openrouter_attribution_headers,
             affinity_key=self._affinity_key,
             session=self.jchat_session_id,
+            require_input=self.require_input,
         )
         provider, cfg, pn, preset, _rule = router.route()
         return provider, cfg, pn, preset

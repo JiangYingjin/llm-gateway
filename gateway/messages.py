@@ -67,6 +67,38 @@ def find_function_name_by_tool_call_id(messages: list, tool_call_id: str) -> str
     return ""
 
 
+def messages_include_image(messages: list) -> bool:
+    """请求消息中是否携带图像输入。
+
+    覆盖 Chat Completions 的 image_url 与 Responses 的 input_image 内容块，
+    以及 function_call_output / custom_tool_call_output 的 output 中携带的图片
+    （后者是工具返回截图的常见路径）。
+    """
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        for field in ("content", "output"):
+            parts = m.get(field)
+            if not isinstance(parts, list):
+                continue
+            for item in parts:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") not in ("image_url", "input_image"):
+                    continue
+                iv = item.get("image_url")
+                # image_url 可能是字符串（Responses）或 {"url": ...} 字典（Chat Completions）；
+                # 空 url 视为无图，避免把占位块误判成图像输入。
+                if isinstance(iv, dict):
+                    if iv.get("url"):
+                        return True
+                elif iv:
+                    return True
+                if item.get("file_id"):
+                    return True
+    return False
+
+
 def _parse_image_url(url: str):
     from google.genai import types
     from google.genai.types import Part, Blob

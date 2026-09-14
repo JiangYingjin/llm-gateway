@@ -195,10 +195,20 @@ def resolve_leaf_model(initial_model: str, leaf_model: str = "") -> str:
     return leaf_model or resolve_alias(initial_model or "") or initial_model
 
 
+# ---- 模型模态能力（input/output modalities）----
+# 命名对齐 OpenAI 模型 catalog / OpenRouter 的 architecture 字段。
+# 与请求侧 params["modalities"] 严格区分：后者是客户端要求「输出」什么模态，本处是模型「能力」声明。
+# 判定依据（实测 + 权威文档）见 docs/image-input-capabilities.md。
+# 保守默认：未显式声明 input_modalities 的叶子按纯文本处理——新增模型若支持图像必须显式声明，
+# 避免「新模型被静默当成支持图像」而导致运行期静默降级。
+TEXT_ONLY = ("text",)
+TEXT_IMAGE = ("text", "image")
+IMAGE_OUTPUT = ("text", "image")
+
 MODEL_CONFIGS = {
-    "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
-    "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini"},
-    "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini"},
+    "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini", "input_modalities": TEXT_IMAGE},
+    "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini", "input_modalities": TEXT_IMAGE},
+    "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
     #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
     #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
@@ -211,59 +221,59 @@ MODEL_CONFIGS = {
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
                            "channel": "ark-jiangyj",
-                           "max_tokens": 384000, "pricing": _pricing_dsv4f},
+                           "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     "ark-feishu/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
                           "channel": "ark-feishu",
-                          "max_tokens": 384000, "pricing": _pricing_dsv4f},
+                          "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     "ark-doubao/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-responses",
                           "channel": "ark-doubao",
-                          "max_tokens": 384000, "pricing": _pricing_dsv4f},
+                          "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
     # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
     # pricing 使用 Kimi Open Platform API 参考价；Coding Plan 本身按订阅额度扣减，
     # 不等同于这里记录的逐 token API 成本。HighSpeed 没有单独 API SKU，按 Coding Plan 3 倍额度折算。
     "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
-                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api},
+                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
     "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
-                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api},
+                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
     "kimi/k2.7": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
-                  "pricing": _pricing_kimi_k27_api},
+                  "pricing": _pricing_kimi_k27_api, "input_modalities": TEXT_IMAGE},
     "kimi/k2.7-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
-                             "pricing": _pricing_kimi_k27_highspeed},
+                             "pricing": _pricing_kimi_k27_highspeed, "input_modalities": TEXT_IMAGE},
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "oc/dsv4f": {"model_name": "deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "opencode",
                    "reasoning": {"enabled": True},
-                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "or/dsv4f": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}},
-    "flash:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
-    "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter"},
-    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter"},
-    "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini"},
-    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter"},
-    "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter"},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
+                   "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "or/dsv4f": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "input_modalities": TEXT_IMAGE},
+    "flash:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini", "input_modalities": TEXT_IMAGE},
+    "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "dsv4-flash": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
                    "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
-    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter"},
-    "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}},
-    "glm53f": {"model_name": "z-ai/glm-5.3-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_glm53f},
-    "qwen38f": {"model_name": "qwen/qwen3.8-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_qwen38f},
+    "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_ONLY},
+    "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}, "input_modalities": TEXT_ONLY},
+    "glm53f": {"model_name": "z-ai/glm-5.3-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_glm53f, "input_modalities": TEXT_IMAGE},
+    "qwen38f": {"model_name": "qwen/qwen3.8-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_qwen38f, "input_modalities": TEXT_IMAGE},
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
-               "max_tokens": 384000, "pricing": _pricing_spark},
-    "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
-    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
-    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
-    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
-    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter"},
+               "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
+    "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
+    "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
+    "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
+    "gemini-flash-image": {"openrouter_model_name": "google/gemini-2.5-flash-image", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
+    "gemini-flash-image-2": {"openrouter_model_name": "google/gemini-3.1-flash-image-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
 }
 
 for _effort in LUNA_EFFORTS:
@@ -439,6 +449,46 @@ MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用
 """
 MEM0_MAX_RETRIES = 3
 MEM0_RETRY_BACKOFF_BASE = 1.0
+
+# GPT-5.6 系（luna / terra / sol 全部档位）原生多模态：按上游 model_name 统一补齐声明，
+# 一次覆盖 luna/terra/sol 及其 codex / codex-cpa / aicm / or / rawchat 各通道的 :effort 变体。
+# 按 model_name 末段匹配，兼容 OpenRouter 通道带厂商前缀的写法（如 openai/gpt-5.6-luna）。
+for _mk, _cfg in MODEL_CONFIGS.items():
+    if str(_cfg.get("model_name") or "").rsplit("/", 1)[-1] in ("gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"):
+        _cfg.setdefault("input_modalities", TEXT_IMAGE)
+
+
+def input_modalities_of(model_key: str) -> list:
+    """模型可接受的输入模态。
+
+    - 叶子：读自身 input_modalities（未声明 = 纯文本，保守默认）
+    - 路由：取候选并集——表示「该模型可接受这些模态」；实际是否落到某个叶子，
+      由 resolve_and_merge / next_failover 的 require_input 过滤保证只选支持的叶子。
+    """
+    key = resolve_alias(model_key or "") or model_key
+    cfg = MODEL_CONFIGS.get(key) or MODEL_CONFIGS.get(model_key) or {}
+    cands = cfg.get("candidates")
+    if cands:
+        out: list = []
+        for c in cands:
+            for m in input_modalities_of(c):
+                if m not in out:
+                    out.append(m)
+        return out
+    return list(cfg.get("input_modalities") or TEXT_ONLY)
+
+
+def output_modalities_of(model_key: str) -> list:
+    """模型可产生的输出模态（未声明 = 纯文本）。"""
+    key = resolve_alias(model_key or "") or model_key
+    cfg = MODEL_CONFIGS.get(key) or MODEL_CONFIGS.get(model_key) or {}
+    return list(cfg.get("output_modalities") or ("text",))
+
+
+def supports_image_input(model_key: str) -> bool:
+    """该模型能否处理图像输入（路由按候选并集判定）。"""
+    return "image" in input_modalities_of(model_key)
+
 
 # 启动校验：模型路由候选必须是已注册叶子模型；叶子必须显式声明通道。
 

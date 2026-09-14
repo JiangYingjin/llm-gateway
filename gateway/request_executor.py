@@ -14,11 +14,13 @@ from .routing import score
 from .affinity import set as affinity_set
 from .upstream_health import is_healthy as channel_is_healthy
 from .settings import MODEL_CONFIGS
+from .router import filter_candidates_by_input
 
 
-def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optional[str]]) -> Optional[tuple]:
+def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optional[str]],
+                  require_input: Optional[str] = None) -> Optional[tuple]:
     """按得分顺序寻找下一个未尝试且健康的叶子候选。"""
-    candidates = base_cfg.get("candidates") or []
+    candidates = filter_candidates_by_input(base_cfg.get("candidates") or [], require_input)
     ordered = sorted(((score(leaf), leaf) for leaf in candidates if leaf not in tried), key=lambda x: -x[0])
     for _, leaf in ordered:
         leaf_cfg = MODEL_CONFIGS.get(leaf)
@@ -66,7 +68,9 @@ class RequestExecutor:
         create_provider: Callable[[str, dict], object],
         affinity_key: Callable[[], Optional[str]],
         tried: Optional[set] = None,
+        require_input: Optional[str] = None,
     ):
+        self.require_input = require_input
         self._pending_first = (first_provider, first_cfg)
         self.base_cfg = base_cfg
         self.create_provider = create_provider
@@ -80,7 +84,7 @@ class RequestExecutor:
             self._pending_first = None
             pn = None
         else:
-            nxt = next_failover(self.base_cfg, self.tried, self.affinity_key)
+            nxt = next_failover(self.base_cfg, self.tried, self.affinity_key, self.require_input)
             if nxt is None:
                 return None
             cfg, pn = nxt

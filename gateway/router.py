@@ -16,6 +16,7 @@ from .providers.registry import DEFAULT_PROTOCOL, create_provider
 from .providers.context import ProtocolContext
 from .settings import (
     MODEL_CONFIGS,
+    input_modalities_of,
     resolve_alias,
     ARK_CODING_BASE_URL,
     ARK_JIANGYJ_API_KEY,
@@ -48,12 +49,27 @@ class RouteRule:
     web_search: bool = False
 
 
-def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]]) -> tuple:
+def filter_candidates_by_input(candidates: list, require_input: Optional[str]) -> list:
+    """按请求所需输入模态过滤候选。
+
+    require_input="image" 时只保留 input_modalities 含 image 的叶子，避免图片请求被
+    路由或故障切换落到纯文本叶子——那会因上游「忽略图片」而静默降级（比报错更糟）。
+    过滤后为空则回退原候选：宁可让上游明确报错，也不让请求无候选可用。
+    """
+    if not require_input:
+        return list(candidates)
+    kept = [c for c in candidates if require_input in input_modalities_of(c)]
+    return kept or list(candidates)
+
+
+def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
+                      require_input: Optional[str] = None) -> tuple:
     """从叶子候选选择一个叶子并返回其可执行配置。"""
     candidates = cfg.get("candidates")
     if not candidates:
         pn = cfg.get("protocol") or cfg.get("provider") or DEFAULT_PROTOCOL
         return cfg, pn
+    candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
     ak = affinity_key()
     chosen, reason = choose(candidates, model, ak)
@@ -105,8 +121,10 @@ class ModelRouter:
         attribution_headers: Optional[dict] = None,
         affinity_key: Callable[[], Optional[str]] = lambda: None,
         session: Optional[str] = None,
+        require_input: Optional[str] = None,
     ):
         self.req = req
+        self.require_input = require_input
         self.msgs = msgs
         self.tools = tools
         self.tool_choice = tool_choice
@@ -165,7 +183,7 @@ class ModelRouter:
         cfg.update(self.params)
         if rule.force_channel and isinstance(cfg.get("channel"), str) and cfg.get("channel") != rule.force_channel:
             cfg["channel"] = rule.force_channel
-        cfg, pn = resolve_and_merge(cfg, self._affinity_key)
+        cfg, pn = resolve_and_merge(cfg, self._affinity_key, self.require_input)
         provider = self._make_provider(pn, cfg)
         if rule.web_search and self.web_search:
             if pn == "ark":

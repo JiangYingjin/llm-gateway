@@ -1,7 +1,8 @@
 import json
 from starlette.responses import Response, JSONResponse
 
-from .settings import MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS
+from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
+                       input_modalities_of, output_modalities_of)
 from .chat import ChatCompletions
 
 CHAT_MODELS = [
@@ -11,7 +12,28 @@ CHAT_MODELS = [
 
 
 def _model_entry(mid: str) -> dict:
-    return {"id": mid, "object": "model", "created": 1740000000}
+    """模型条目元信息。
+
+    模态字段对齐 OpenAI 模型 catalog / OpenRouter 的 architecture 约定：
+    - ``input_modalities``：模型可接受的输入模态（含 "image" 即可收图）
+    - ``output_modalities``：模型可产生的输出模态
+    - ``architecture.modality``：OpenRouter 风格的简写串（如 ``text+image->text``）
+    路由模型按候选并集给出「可接受」的模态；实际落点由候选过滤保证只选支持的叶子。
+    """
+    in_mods = input_modalities_of(mid)
+    out_mods = output_modalities_of(mid)
+    return {
+        "id": mid,
+        "object": "model",
+        "created": 1740000000,
+        "input_modalities": in_mods,
+        "output_modalities": out_mods,
+        "architecture": {
+            "input_modalities": in_mods,
+            "output_modalities": out_mods,
+            "modality": f"{'+'.join(in_mods)}->{'+'.join(out_mods)}",
+        },
+    }
 
 
 async def list_models(request):
