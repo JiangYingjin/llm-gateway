@@ -113,7 +113,9 @@ class ChatCompletions:
         self.log_user_id = uid; self.session_type = self.data.get("session_type")
         self.use_memory = self.data.get("use_memory") is True
         self.mem0_user_id = uid if (self.use_memory and uid) else None
-        self.stream = self.data.get("stream", True)
+        # 下游协议默认返回完整 JSON；需要 SSE 的客户端必须显式传 stream=true。
+        # provider 层不受此开关影响：上游仍统一采用流式传输，由这里负责聚合或透传。
+        self.stream = self.data.get("stream", False)
         self._req_model = (self.data.get("model") or "").strip()
         sid = self.data.get("session_id"); self.jchat_session_id = (str(sid).strip() if sid else None) or None
 
@@ -177,7 +179,7 @@ class ChatCompletions:
         if collected_images: save_images(request_id, collected_images)
 
     async def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
-                                last_user_content=None, stream=True, *, provider_name="", preset="",
+                                last_user_content=None, stream=False, *, provider_name="", preset="",
                                 msgs=None) -> Response:
         start = time.time(); rid = gen_request_id()
         try: config["_request_id"] = rid
