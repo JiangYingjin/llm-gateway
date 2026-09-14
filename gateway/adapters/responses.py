@@ -480,7 +480,18 @@ def _convert_input(items):
                                                  "type": "function",
                                                  "function": {"name": fn_name, "arguments": fn_args}}]})
             elif typ == "function_call_output":
-                messages.append({"role": "tool", "content": str(content),
+                # Responses API 的工具结果字段是 `output`（字符串或内容块数组），不是 `content`。
+                # 此前误读 content 会把工具结果转成空 tool 消息，上游模型便「看不到工具调用结果」
+                # （Codex /codex/responses 落到 chat 叶子走兼容面时命中，2026-09-14 修复）。
+                out = item.get("output")
+                if out is None:
+                    out = item.get("content", "")
+                if isinstance(out, list):
+                    out = "\n".join(
+                        str(p.get("text", "")) if isinstance(p, dict) else str(p)
+                        for p in out
+                    )
+                messages.append({"role": "tool", "content": str(out) if out is not None else "",
                                  "tool_call_id": item.get("call_id", "")})
             elif isinstance(content, list):
                 texts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "input_text"]
