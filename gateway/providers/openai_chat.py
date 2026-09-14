@@ -60,7 +60,14 @@ class OpenAIChatProtocol:
             raise ValueError("model_name or openrouter_model_name is required in config")
 
         messages_to_send = list(self.messages)
-        payload = {"model": model_name, "messages": build_openai_compatible_messages(messages_to_send), "stream": True,
+        # thinking 模式判定：reasoning 显式开启 / effort 非 none 时为真。
+        # 供 build_openai_compatible_messages 为带 tool_calls 的 assistant 补 reasoning_content
+        # （DeepSeek thinking 模式的必回传校验，2026-09-14 修复）。
+        _rc = config.get("reasoning")
+        thinking = bool(isinstance(_rc, dict) and not (
+            _rc.get("enabled") is False or str(_rc.get("effort", "")).lower() == "none"
+        ))
+        payload = {"model": model_name, "messages": build_openai_compatible_messages(messages_to_send, thinking=thinking), "stream": True,
                    "stream_options": {"include_usage": True}}
         for k in ("max_tokens", "temperature", "reasoning", "modalities", "stop", "extra_body"):
             v = config.get(k)

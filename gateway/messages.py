@@ -325,7 +325,7 @@ def sanitize_tool_messages(messages: list) -> list:
     return out
 
 
-def build_openai_compatible_messages(messages: list):
+def build_openai_compatible_messages(messages: list, *, thinking: bool = False):
     oai = []
     for msg in messages:
         role = msg.get("role", "user")
@@ -345,9 +345,18 @@ def build_openai_compatible_messages(messages: list):
             tcs = msg.get("tool_calls", [])
             if tcs:
                 om["tool_calls"] = [_tool_call_to_openai(tc) for tc in tcs if isinstance(tc, dict)]
+            # DeepSeek chat-completions thinking 模式：带 tool_calls 的 assistant 必须回传
+            # reasoning_content，否则 400 "The `reasoning_content` in the thinking mode must be
+            # passed back to the API."（工具调用循环里上游某轮无思考文本时客户端无从回传）。
+            # 有则透传，无则注入占位（空格即可通过，实测空串仍 400）。
             rc = msg.get("reasoning_content")
+            if not isinstance(rc, str) or not rc.strip():
+                alt = msg.get("reasoning")
+                rc = alt if isinstance(alt, str) and alt.strip() else None
             if rc:
                 om["reasoning_content"] = rc
+            elif thinking and tcs:
+                om["reasoning_content"] = " "
         if role == "tool":
             tc_id = msg.get("tool_call_id", "")
             name = msg.get("name", "")
