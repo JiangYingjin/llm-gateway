@@ -239,6 +239,31 @@ def build_gemini_contents(messages: list, session_key: str | None = None):
     return contents
 
 
+def _normalize_tool_arguments(args) -> str:
+    """把 tool_call 的 arguments 归一化为合法 JSON **对象**字符串。
+
+    OpenAI 规范里 function.arguments 是「序列化后的 JSON 对象」。历史中若混入
+    非对象 JSON（如整数 ``2``、数组/裸串）或非法碎片（如流式碎裂残留的 ``head``），
+    部分上游（方舟）会 ``json.loads`` 后对 int 调 ``.items()`` →
+    ``'int' object has no attribute 'items'``，或报 missing input.arguments。
+    这里统一兜底为 ``{}``，避免上游解析崩溃（2026-09-14 修复）。
+    """
+    if isinstance(args, dict):
+        return json.dumps(args, ensure_ascii=False)
+    if isinstance(args, str):
+        s = args.strip()
+        if not s:
+            return "{}"
+        try:
+            parsed = json.loads(s)
+        except (ValueError, TypeError):
+            return "{}"
+        if isinstance(parsed, dict):
+            return s
+        return "{}"
+    return "{}"
+
+
 def _tool_call_to_openai(tc):
     func = tc.get("function", {})
     return {
@@ -246,7 +271,7 @@ def _tool_call_to_openai(tc):
         "type": tc.get("type", "function"),
         "function": {
             "name": func.get("name", ""),
-            "arguments": func.get("arguments", "{}") if isinstance(func.get("arguments"), str) else json.dumps(func.get("arguments", {})),
+            "arguments": _normalize_tool_arguments(func.get("arguments", "{}")),
         },
     }
 
@@ -500,8 +525,7 @@ def build_responses_input(messages: list, *, thinking: bool = False) -> list:
                 items.append({"type": "function_call",
                               "call_id": tc.get("id", ""),
                               "name": fn.get("name", ""),
-                              "arguments": fn.get("arguments", "{}") if isinstance(fn.get("arguments"), str)
-                                           else json.dumps(fn.get("arguments", {}), ensure_ascii=False)})
+                              "arguments": _normalize_tool_arguments(fn.get("arguments", "{}"))})
     return items
 
 
