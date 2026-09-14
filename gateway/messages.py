@@ -257,21 +257,24 @@ _INTERRUPTED_TOOL_RESULT = "Error: tool call was interrupted before returning a 
 def sanitize_tool_messages(messages: list) -> list:
     """归一化不完整的 tool_calls / tool 消息序列，避免上游 400 与连环 failover。
 
-    背景：agent 在工具执行途中被打断（用户取消 / 进程退出 / 断连）时，客户端历史
-    常留下「assistant 带 tool_calls、但缺少部分对应 tool 结果」的残局。OpenAI 兼容
-    上游（方舟 / DeepSeek / OpenRouter / opencode）严格要求每个 tool_call_id 都有
-    紧跟的 tool 结果，否则 400：
+    背景：agent 在工具执行途中被打断（用户取消 / 进程退出 / 断连），或客户端收到
+    被错误拆分的流式 tool_calls（见 ``adapters/responses.py::_stream`` 修复）时，
+    历史会留下非法序列。OpenAI 兼容上游（方舟 / DeepSeek / OpenRouter / opencode）
+    要求「assistant 带 tool_calls 后，必须有**紧跟**的 tool 结果覆盖每个 tool_call_id」，
+    否则 400：
 
     - chat-completions：``An assistant message with 'tool_calls' must be followed by
       tool messages responding to each 'tool_call_id'. (insufficient tool messages...)``
     - responses：``No tool output found for tool call call_xxx``
 
-    此类 400 是请求本身非法，换任何叶子都一样失败，却会让网关对所有候选连环
-    failover 并把健康通道误标冷却（2026-09-14 dsv4f 连环故障即此）。
+    注意「紧跟」是硬要求：即使 tool 结果在历史后段存在，只要中间隔了别的消息
+    （如另一个 assistant），上游同样报错。此类请求非法，换任何叶子都一样失败，却会
+    触发对所有候选连环 failover 并误标冷却（2026-09-14 dsv4f 连环故障即此）。
 
     处理（幂等、不改动入参）：
-    - 为「有 tool_call、无对应结果」的调用补一条中断占位 tool 消息，紧跟其 assistant；
-    - 将「无对应 tool_call」的孤立 tool 结果降级为 user 文本，规避另一类 400。
+    - 把每个 tool 结果**就近重排**到声明它的 assistant 之后（满足紧跟要求）；
+    - 为「有 tool_call、无结果」的调用补一条中断占位 tool 消息；
+    - 将「无对应 tool_call」的孤立 / 重复 tool 结果降级为 user 文本，规避另一类 400。
     """
     if not messages:
         return messages
@@ -281,23 +284,25 @@ def sanitize_tool_messages(messages: list) -> list:
             for tc in msg.get("tool_calls") or []:
                 if isinstance(tc, dict) and tc.get("id"):
                     declared_ids.add(tc["id"])
-    responded_ids = set()
+    tool_by_id: dict = {}
     for msg in messages:
         if msg.get("role") == "tool":
             cid = msg.get("tool_call_id")
-            if cid:
-                responded_ids.add(cid)
+            if cid and cid not in tool_by_id:
+                tool_by_id[cid] = msg
 
     out = []
     for msg in messages:
         role = msg.get("role")
         if role == "tool":
             cid = msg.get("tool_call_id", "")
-            if cid and cid not in declared_ids:
-                text = _content_to_str(msg.get("content", ""))
-                out.append({"role": "user", "content": f"工具返回结果：\n{text}"})
-            else:
-                out.append(msg)
+            first = tool_by_id.get(cid)
+            if cid in declared_ids and first is msg:
+                # 已就近插入到所属 assistant 之后，跳过原位置
+                continue
+            # 无 cid / 孤立 / 重复 / 未被任何 assistant 声明的结果 → 降级为 user 文本
+            text = _content_to_str(msg.get("content", ""))
+            out.append({"role": "user", "content": f"工具返回结果：\n{text}"})
             continue
         out.append(msg)
         if role == "assistant":
@@ -305,14 +310,18 @@ def sanitize_tool_messages(messages: list) -> list:
                 if not isinstance(tc, dict):
                     continue
                 cid = tc.get("id", "")
-                if not cid or cid in responded_ids:
+                if not cid:
                     continue
-                synthetic = {"role": "tool", "tool_call_id": cid,
-                             "content": _INTERRUPTED_TOOL_RESULT}
-                name = (tc.get("function") or {}).get("name", "")
-                if name:
-                    synthetic["name"] = name
-                out.append(synthetic)
+                real = tool_by_id.get(cid)
+                if real is not None:
+                    out.append(real)
+                else:
+                    synthetic = {"role": "tool", "tool_call_id": cid,
+                                 "content": _INTERRUPTED_TOOL_RESULT}
+                    name = (tc.get("function") or {}).get("name", "")
+                    if name:
+                        synthetic["name"] = name
+                    out.append(synthetic)
     return out
 
 

@@ -150,9 +150,11 @@ async def _collect_stream_as_response(provider, config: dict, data: dict):
                 })
         elif typ == "response.function_call_arguments.delta" and tool_calls:
             tool_calls[-1]["function"]["arguments"] += str(chunk.get("delta") or "")
-        elif typ == "response.completed":
+        elif typ in ("response.completed", "response.incomplete"):
+            # response.incomplete 是「生成提前停止」的正常终态（常见 max_output_tokens 截断），
+            # 不是错误；照常收下 response 对象，保留已产出的内容与用量。
             response = dict(chunk.get("response") or {})
-        elif typ == "error" or typ.endswith((".error", ".failed", ".cancelled", ".incomplete")):
+        elif typ == "error" or typ.endswith((".error", ".failed", ".cancelled")):
             error = str((chunk.get("error") or {}).get("message") or "Responses 上游返回失败")
     if not response:
         return {}, raw_events, text_parts, reasoning_parts, tool_calls, generation_id, error or "上游未返回 response.completed"
@@ -505,8 +507,7 @@ def _stream(resp):
 
     async def gen():
         nonlocal resp_id, msg_id
-        tool_call_ids = set()
-        tool_calls = {}
+        tool_calls: dict = {}  # key = tool_call index（OpenAI 流式规范：后续分片只带 index）
         text_parts = []
         final_usage = {}
         yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response'}})}\n\n"
@@ -531,13 +532,15 @@ def _stream(resp):
                 if text:
                     output.append({"type": "message", "id": msg_id, "role": "assistant",
                                    "content": [{"type": "output_text", "text": text}]})
-                output.extend(tool_calls.values())
+                output.extend({k: v for k, v in item.items() if not k.startswith("_")}
+                              for item in tool_calls.values())
                 yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','output_index': 0,'content_index': 0})}\n\n"
                 yield f"event: response.content_part.done\ndata: {json.dumps({'type': 'response.content_part.done','output_index': 0,'content_index': 0,'part': {'type': 'output_text','text': text}})}\n\n"
                 if text:
                     yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': 0,'item': output[0]})}\n\n"
                 for output_index, item in enumerate(tool_calls.values(), start=1):
-                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': output_index,'item': item})}\n\n"
+                    clean = {k: v for k, v in item.items() if not k.startswith("_")}
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': output_index,'item': clean})}\n\n"
                 yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id, 'usage': response_usage, 'output': output}})}\n\n"
                 return
             try:
@@ -558,16 +561,29 @@ def _stream(resp):
             tc = d.get("tool_calls")
             if tc:
                 for t in tc:
-                    fn = t.get("function", {})
-                    call_id = t.get("id", f"call_{uuid.uuid4().hex[:12]}")
-                    if call_id not in tool_call_ids:
-                        tool_call_ids.add(call_id)
-                        tool_calls[call_id] = {'type': 'function_call','id': call_id,'call_id': call_id,
-                                               'name': fn.get('name',''),'arguments': ''}
-                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': 0,'item': {'type': 'function_call','id': call_id,'call_id': call_id,'name': fn.get('name','')}})}\n\n"
+                    # OpenAI 流式规范：首个分片带 id/name，后续仅带 index + arguments 分片。
+                    # 必须按 index 聚合；按 id 聚合会因后续分片无 id 而给每个参数分片新建
+                    # function_call（2026-09-14 实测致 Codex 历史碎裂 → DeepSeek "No tool output"）。
+                    idx = t.get("index", 0)
+                    fn = t.get("function") or {}
+                    item = tool_calls.get(idx)
+                    if item is None:
+                        real_id = t.get("id") or f"call_{uuid.uuid4().hex[:12]}"
+                        item = {'type': 'function_call', 'id': real_id, 'call_id': real_id,
+                                'name': fn.get('name', '') or '', 'arguments': '',
+                                '_synth_id': not bool(t.get("id"))}
+                        tool_calls[idx] = item
+                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': idx + 1,'item': {'type': 'function_call','id': real_id,'call_id': real_id,'name': item['name']}})}\n\n"
+                    else:
+                        # 极少数上游首个分片不带 id：后续补到时替换合成 id（保持稳定聚合）
+                        if t.get("id") and item.get("_synth_id"):
+                            item['id'] = item['call_id'] = t["id"]
+                            item['_synth_id'] = False
+                        if fn.get('name') and not item['name']:
+                            item['name'] = fn['name']
                     args = fn.get("arguments", "")
                     if args:
-                        tool_calls[call_id]["arguments"] += args
-                        yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','delta': args})}\n\n"
+                        item["arguments"] += args
+                        yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','item_id': item['id'],'output_index': idx + 1,'delta': args})}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")

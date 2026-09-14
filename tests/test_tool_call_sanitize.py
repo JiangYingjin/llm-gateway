@@ -140,6 +140,35 @@ def test_responses_builder_after_sanitize_pairs_calls():
             assert idx > call_pos[i["call_id"]], items
 
 
+def test_non_adjacent_results_moved_adjacent():
+    """tool 结果在历史后段（中间隔了别的 assistant）→ 就近重排，满足「紧跟」要求。
+
+    复现 2026-09-14 真实现象：客户端把流式 tool_calls 拆成多个 assistant 消息
+    （每个带一个 tool_call），随后集中返回 tool 结果；上游报 insufficient/no output。
+    """
+    msgs = [{"role": "user", "content": "hi"},
+            _assistant_with_calls("call_a"),
+            _assistant_with_calls("call_b"),
+            {"role": "tool", "tool_call_id": "call_a", "content": "A"},
+            {"role": "tool", "tool_call_id": "call_b", "content": "B"}]
+    out = sanitize_tool_messages(msgs)
+    _openai_tool_call_validator(out)
+    roles = [(m.get("role"), m.get("tool_call_id")) for m in out]
+    assert roles == [("user", None), ("assistant", None), ("tool", "call_a"),
+                     ("assistant", None), ("tool", "call_b")], roles
+    assert out[2]["content"] == "A" and out[4]["content"] == "B", out
+
+
+def test_result_after_user_message_moved_adjacent():
+    msgs = [{"role": "user", "content": "hi"},
+            _assistant_with_calls("call_a"),
+            {"role": "user", "content": "打断"},
+            {"role": "tool", "tool_call_id": "call_a", "content": "A"}]
+    out = sanitize_tool_messages(msgs)
+    _openai_tool_call_validator(out)
+    assert out[2]["role"] == "tool" and out[2]["tool_call_id"] == "call_a", out
+
+
 if __name__ == "__main__":
     import traceback
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
