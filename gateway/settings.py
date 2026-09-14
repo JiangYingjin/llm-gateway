@@ -166,6 +166,7 @@ def _luna_config(channel, effort, protocol):
 
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
+    "dsf": "dsv4f",  # dsf 短名，与 kilo 同为 dsv4f 的别名（元信息/定价/候选完全同源）
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
     "ark/jiangyj": "ark-jiangyj/dsv4f",
