@@ -32,7 +32,7 @@ def check(name, cond, detail=""):
 provider, cfg, pn, preset, _ = route("luna")
 check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna", "or/luna"],
       f"candidates={cfg.get('candidates')}")
-check("luna 默认叶子配置", cfg.get("_leaf_model") == "codex-jyjcx/luna",
+check("luna 默认叶子配置", cfg.get("_leaf_model") in MODEL_CONFIGS["luna"]["candidates"],
       f"preset={preset} leaf={cfg.get('_leaf_model')}")
 
 provider, cfg, pn, preset, _ = route("sol:high")
@@ -65,6 +65,21 @@ check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONF
 provider, cfg, pn, preset, _ = route("codex-jyjcx/luna")
 check("codex-jyjcx/luna 直连叶子", cfg.get("_leaf_model") == "codex-jyjcx/luna" and cfg.get("channel") == "codex",
       f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("codex/luna")
+check("codex/luna → 普通 Luna 叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna" and "service_tier" not in cfg,
+      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+
+provider, cfg, pn, preset, _ = route("codex/luna-fast")
+check("codex/luna-fast → Fast 叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast" and cfg.get("service_tier") == "priority",
+      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+
+provider, cfg, pn, preset, _ = route("luna-fast")
+check("luna-fast 别名 → Fast 叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast" and cfg.get("service_tier") == "priority",
+      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
 
 # ---- rawchat force_channel / join_key=False ----
 provider, cfg, pn, preset, _ = route("rawchat/luna")

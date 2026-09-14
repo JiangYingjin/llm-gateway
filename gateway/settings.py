@@ -181,6 +181,7 @@ MODEL_ALIASES = {
 for _effort in LUNA_EFFORTS:
     MODEL_ALIASES[f"rawchat/luna:{_effort}"] = f"or/luna:{_effort}"
 MODEL_ALIASES["rawchat/luna"] = "or/luna"
+MODEL_ALIASES["luna-fast"] = "codex/luna-fast"  # 普通模型名下的 Codex Fast 路由别名
 
 
 def resolve_alias(key: str, depth: int = 0, max_depth: int = 10) -> str:
@@ -384,6 +385,12 @@ for _effort in LUNA_EFFORTS:
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["codex/luna"] = {
+    "model_name": "gpt-5.6-luna",
+    "candidates": ["codex-jyjcx/luna"],
+    "reasoning": {"effort": "medium"},
+    "pricing": _pricing_luna,
+}
+MODEL_CONFIGS["codex/luna-fast"] = {
     "model_name": "gpt-5.6-luna",
     "candidates": ["codex-jyjcx/luna-fast"],
     "reasoning": {"effort": "medium"},
