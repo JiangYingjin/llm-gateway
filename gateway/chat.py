@@ -5,7 +5,7 @@ from PIL import Image
 
 from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
 from .response import ChatResponse, normalize_usage
-from .messages import extract_prompt_from_messages
+from .messages import extract_prompt_from_messages, sanitize_tool_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
@@ -102,7 +102,9 @@ class ChatCompletions:
         return inst
 
     def _apply_data(self):
-        self.messages = self.data.get("messages", [])
+        # 归一化不完整 tool_calls/tool 序列（补齐缺失结果、降级孤立结果），
+        # 避免请求本身非法导致所有叶子 400 并连环 failover。self.data 保留原始请求供日志。
+        self.messages = sanitize_tool_messages(self.data.get("messages", []))
         self.tools = self.data.get("tools", []); self.tool_choice = self.data.get("tool_choice", "auto")
         self.prompt = extract_prompt_from_messages(self.messages)
         uid = str(self.data.get("user_id") or self.data.get("mem0_user_id") or "").strip() or None
