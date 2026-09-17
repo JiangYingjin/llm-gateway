@@ -11,7 +11,8 @@ import time
 
 sys.path.insert(0, "/opt/llm-gateway")
 
-from gateway.credentials import OAuthRefreshProvider, _token_cache  # noqa: E402
+import gateway.credentials as credentials  # noqa: E402
+from gateway.credentials import OAuthRefreshProvider  # noqa: E402
 
 
 def _write_cred(path, *, access="acc_old", refresh="rt_old", expires=None, account_id="acct_1"):
@@ -23,7 +24,7 @@ def _write_cred(path, *, access="acc_old", refresh="rt_old", expires=None, accou
 
 
 def _reset_cache():
-    _token_cache.update(expires=0, access="", account_id="")
+    credentials.invalidate_token_cache()
 
 
 def _new_provider(path, refresh_impl):
@@ -198,6 +199,30 @@ def test_codex_format_headers_and_originator():
         assert h["originator"] == "codex_cli_rs"
         assert calls == [], "官方格式未过期不应触发刷新"
     _reset_cache()
+
+
+def test_multi_account_refresh_syncs_source():
+    with tempfile.TemporaryDirectory() as d:
+        original = (credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH)
+        account_dir = os.path.join(d, "accounts")
+        credentials.ACCOUNT_DIR = account_dir
+        credentials.CURRENT_ACCOUNT_FILE = os.path.join(d, "current-account")
+        credentials.DEFAULT_CREDENTIAL_PATH = os.path.join(d, "auth.json")
+        try:
+            source = os.path.join(account_dir, "work", "auth.json")
+            os.makedirs(os.path.dirname(source), mode=0o700)
+            _write_codex_cred(source, expires_ms=int(time.time() * 1000) - 1000)
+            credentials.switch_account("work")
+            provider = OAuthRefreshProvider(
+                credentials.DEFAULT_CREDENTIAL_PATH,
+                refresh_impl=lambda r: (_jwt(int(time.time() * 1000) + 1800_000), "rt_synced", int(time.time() * 1000) + 1800_000, "idt_new"),
+            )
+            provider.get_access_token()
+            with open(source) as f:
+                assert json.load(f)["tokens"]["refresh_token"] == "rt_synced"
+        finally:
+            credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH = original
+            _reset_cache()
 
 
 def test_codex_format_expired_refresh_and_write_back():

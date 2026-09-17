@@ -15,9 +15,11 @@ import fcntl
 import json
 import logging
 import os
+import shutil
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -26,12 +28,126 @@ logger = logging.getLogger(__name__)
 
 OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"  # 官方 Codex CLI OAuth client id
-DEFAULT_CREDENTIAL_PATH = "~/.codex/auth.json"  # 官方 Codex 软件凭证（ChatGPT 订阅 OAuth）
-CODEX_ORIGINATOR = "codex_cli_rs"  # 官方 Codex CLI 的 originator（default_client.rs）
-PI_ORIGINATOR = "pi"               # Pi 客户端的 originator（兼容旧凭证）
+DEFAULT_CREDENTIAL_PATH = "~/.codex/auth.json"
+CODEX_ORIGINATOR = "codex_cli_rs"
+PI_ORIGINATOR = "pi"
+ACCOUNT_DIR = os.path.expanduser("~/.codex/accounts")
+CURRENT_ACCOUNT_FILE = os.path.expanduser("~/.codex/current-account")
 
-# 进程级 token 缓存（高频请求零文件 IO）：expires/access/account_id/originator
-_token_cache: dict = {"expires": 0, "access": "", "account_id": "", "originator": ""}
+_token_cache: dict = {
+    "expires": 0, "access": "", "account_id": "", "originator": "",
+    "account": "", "mtime_ns": 0,
+}
+
+
+def current_account_name() -> str:
+    try:
+        name = Path(CURRENT_ACCOUNT_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not name or Path(name).name != name:
+        return ""
+    return name
+
+
+def current_account_path() -> str:
+    name = current_account_name()
+    if not name:
+        return ""
+    return str(Path(ACCOUNT_DIR) / name / "auth.json")
+
+
+def _credential_mtime(path: str) -> int:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _sync_current_account(path: str) -> None:
+    source = current_account_path()
+    if not source or os.path.abspath(source) == os.path.abspath(path):
+        return
+    source_path = Path(source)
+    source_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = source_path.with_name(f".{source_path.name}.tmp.{os.getpid()}")
+    shutil.copyfile(path, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, source_path)
+
+
+def invalidate_token_cache() -> None:
+    _token_cache.update(expires=0, access="", account_id="", originator="", account="", mtime_ns=0)
+
+
+def _account_name_valid(name: str) -> bool:
+    return bool(name) and Path(name).name == name and name not in {".", ".."}
+
+
+def account_auth_path(name: str) -> str:
+    if not _account_name_valid(name):
+        raise ValueError("账户名只能是单层目录名")
+    return str(Path(ACCOUNT_DIR) / name / "auth.json")
+
+
+def list_account_names() -> list[str]:
+    root = Path(ACCOUNT_DIR)
+    try:
+        return sorted(
+            p.name for p in root.iterdir()
+            if p.is_dir() and _account_name_valid(p.name) and (p / "auth.json").is_file()
+        )
+    except OSError:
+        return []
+
+
+def _atomic_copy(source: str, target: str) -> None:
+    target_path = Path(target)
+    target_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}")
+    shutil.copyfile(source, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target_path)
+
+
+def switch_account(name: str) -> None:
+    source = account_auth_path(name)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"账户不存在: {name}")
+    with open(f"{DEFAULT_CREDENTIAL_PATH}.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(source, encoding="utf-8") as f:
+            data = json.load(f)
+        if not _is_codex_auth(data):
+            raise ValueError(f"账户 {name} 不是官方 Codex auth.json 格式")
+        _atomic_copy(source, DEFAULT_CREDENTIAL_PATH)
+        _set_current_account(name)
+        invalidate_token_cache()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _set_current_account(name: str) -> None:
+    marker = Path(CURRENT_ACCOUNT_FILE)
+    marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = marker.with_name(f".{marker.name}.tmp.{os.getpid()}")
+    tmp.write_text(name + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, marker)
+
+
+def import_current_account(name: str) -> None:
+    if not os.path.isfile(DEFAULT_CREDENTIAL_PATH):
+        raise FileNotFoundError(f"当前凭证不存在: {DEFAULT_CREDENTIAL_PATH}")
+    with open(DEFAULT_CREDENTIAL_PATH, encoding="utf-8") as f:
+        data = json.load(f)
+    if not _is_codex_auth(data):
+        raise ValueError("当前凭证不是官方 Codex auth.json 格式")
+    target = account_auth_path(name)
+    with open(f"{DEFAULT_CREDENTIAL_PATH}.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _atomic_copy(DEFAULT_CREDENTIAL_PATH, target)
+        _set_current_account(name)
+        fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _now_ms() -> int:
@@ -166,6 +282,7 @@ class OAuthRefreshProvider(CredentialProvider):
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, self._credential_path)
+        _sync_current_account(self._credential_path)
 
     @staticmethod
     def _unpack_refresh(result: tuple) -> tuple:
@@ -214,7 +331,15 @@ class OAuthRefreshProvider(CredentialProvider):
     def get_access_token(self) -> str:
         """获取有效 access token：进程缓存未过期直接用；否则读凭证判过期，过期则刷新（文件锁）并写回。"""
         now_ms = _now_ms()
-        if _token_cache.get("expires", 0) > now_ms:
+        cache_account = current_account_name() if self._credential_path == DEFAULT_CREDENTIAL_PATH else ""
+        cache_mtime = _credential_mtime(self._credential_path)
+        cache_matches = self._credential_path != DEFAULT_CREDENTIAL_PATH or (
+            _token_cache.get("account") == cache_account
+            and _token_cache.get("mtime_ns") == cache_mtime
+        )
+        if (_token_cache.get("expires", 0) > now_ms
+                and _token_cache.get("access")
+                and cache_matches):
             return _token_cache["access"]
         cred = self._read_cred()
         if now_ms < cred.get("expires", 0):
@@ -223,13 +348,15 @@ class OAuthRefreshProvider(CredentialProvider):
                 raise RuntimeError(f"OAuth 凭证 {self._account} 缺少 access")
             _token_cache.update(expires=cred["expires"], access=access,
                                 account_id=cred.get("account_id") or "",
-                                originator=self._originator())
+                                originator=self._originator(), account=cache_account,
+                                mtime_ns=_credential_mtime(self._credential_path))
             return access
         access = self._refresh_with_lock()
         cred = self._read_cred()
         _token_cache.update(expires=cred.get("expires", 0), access=access,
                             account_id=cred.get("account_id") or "",
-                            originator=self._originator())
+                            originator=self._originator(), account=cache_account,
+                            mtime_ns=_credential_mtime(self._credential_path))
         return access
 
     def force_refresh(self) -> str:
@@ -242,6 +369,7 @@ class OAuthRefreshProvider(CredentialProvider):
         直接采用文件新 token，不重复 refresh（避免 refresh token 轮换竞态 → invalid_grant）。
         """
         lock_path = f"{self._credential_path}.lock"
+        cache_account = current_account_name() if self._credential_path == DEFAULT_CREDENTIAL_PATH else ""
         with open(lock_path, "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
@@ -251,7 +379,9 @@ class OAuthRefreshProvider(CredentialProvider):
                     # 外部已把文件 access 刷新（进程缓存旧，如官方 Codex CLI 登录/续期）→ 直接采用，无需再刷
                     _token_cache.update(expires=cred.get("expires", 0), access=cred["access"],
                                         account_id=cred.get("account_id") or "",
-                                        originator=self._originator())
+                                        originator=self._originator(), account=cache_account,
+                                        mtime_ns=_credential_mtime(self._credential_path))
+                    _sync_current_account(self._credential_path)
                     logger.info("OAuth 凭证文件已被外部刷新（%s），直接采用新 access", self._account)
                     return cred["access"]
                 refresh = cred.get("refresh") or ""
@@ -261,7 +391,8 @@ class OAuthRefreshProvider(CredentialProvider):
                 self._write_back(access, new_refresh, expires, id_token)
                 _token_cache.update(expires=expires, access=access,
                                     account_id=cred.get("account_id") or "",
-                                    originator=self._originator())
+                                    originator=self._originator(), account=cache_account,
+                                    mtime_ns=_credential_mtime(self._credential_path))
                 logger.info("OAuth access token 已强制刷新（%s，服务端 401 恢复），新 expires=%s",
                             self._account, expires)
                 return access
