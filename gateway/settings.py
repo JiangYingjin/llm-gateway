@@ -49,6 +49,25 @@ def _pricing_flash(in_toks, out_toks, cr=0):
             "input_usd": 0.5e-6 * i, "completion_usd": 3e-6 * out_toks, "cache_read_usd": 0.05e-6 * cr}
 
 
+def _pricing_gemini_flash(in_toks, out_toks, cr=0):
+    """Gemini 3.8 Flash 官方价（$/1M token，含 thinking 输出）。
+
+    Google 当前给出的初始价持续到 2026-12-31；2027-01-01 起切换到标准价。
+    网关按请求发生时的日期计算，避免跨年度后继续使用旧价格。
+    """
+    i = in_toks - cr
+    introductory = (time.localtime().tm_year, time.localtime().tm_mon, time.localtime().tm_mday) <= (2026, 12, 31)
+    input_price, output_price, cache_price = (
+        (0.75, 3.75, 0.075) if introductory else (1.50, 7.50, 0.15)
+    )
+    return {
+        "total_usd": input_price * 1e-6 * i + output_price * 1e-6 * out_toks + cache_price * 1e-6 * cr,
+        "input_usd": input_price * 1e-6 * i,
+        "completion_usd": output_price * 1e-6 * out_toks,
+        "cache_read_usd": cache_price * 1e-6 * cr,
+    }
+
+
 def _pricing_lite(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.1e-6 * i + 0.4e-6 * out_toks + 0.01e-6 * cr,
@@ -220,7 +239,7 @@ MODEL_CONFIGS = {
     # Antigravity 叶子：模型 ID 已包含 high 档位，不额外注入 reasoning.effort。
     "google-csjiangyj/gemini-3.8-flash:high": {
         "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "cpa",
-        "pricing": _pricing_flash, "input_modalities": TEXT_IMAGE,
+        "max_tokens": 65536, "pricing": _pricing_gemini_flash, "input_modalities": TEXT_IMAGE,
     },
     # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
     #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
