@@ -42,6 +42,14 @@ check("sol:high 命中 → openai-responses + rawchat", type(provider).__name__ 
 provider, cfg, pn, preset, _ = route("flash")
 check("flash 命中 → gemini", type(provider).__name__ == "GeminiProtocol", f"provider={type(provider).__name__}")
 
+provider, cfg, pn, preset, _ = route("gemini-flash")
+check("gemini-flash 别名链 → CPA Responses 叶子",
+      type(provider).__name__ == "OpenAIResponsesProtocol"
+      and cfg.get("_leaf_model") == "google-csjiangyj/gemini-3.8-flash:high"
+      and cfg.get("model_name") == "gemini-3.8-flash-high"
+      and cfg.get("channel") == "codex-cpa",
+      f"provider={type(provider).__name__} leaf={cfg.get('_leaf_model')} model={cfg.get('model_name')} channel={cfg.get('channel')}")
+
 # ---- 前缀命中 ----
 provider, cfg, pn, preset, _ = route("ds/flash")
 check("ds/flash 命中 → openai-responses + deepseek", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "deepseek", f"channel={cfg.get('channel')}")

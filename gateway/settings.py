@@ -167,6 +167,11 @@ def _luna_config(channel, effort, protocol):
 MODEL_ALIASES = {
     "kilo": "dsv4f", "dsv4p": "dsv4-pro",
     "dsf": "dsv4f",  # dsf 短名，与 kilo 同为 dsv4f 的别名（元信息/定价/候选完全同源）
+    # Antigravity Gemini 3.8 Flash：对外保留逐级模型名，最终落到 CPA Responses 叶子。
+    "gemini-flash": "gemini-3.8-flash",
+    "gemini-3.8-flash": "google/gemini-3.8-flash",
+    "google/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash",
+    "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
     "ark/jiangyj": "ark-jiangyj/dsv4f",
@@ -212,6 +217,11 @@ MODEL_CONFIGS = {
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     "think": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": True}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini", "input_modalities": TEXT_IMAGE},
+    # Antigravity 叶子：模型 ID 已包含 high 档位，不额外注入 reasoning.effort。
+    "google-csjiangyj/gemini-3.8-flash:high": {
+        "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "codex-cpa",
+        "pricing": _pricing_flash, "input_modalities": TEXT_IMAGE,
+    },
     # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
     #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
     #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
@@ -435,7 +445,7 @@ MODEL_CONFIGS["aicm/sol"] = {
 CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.7", "kimi/k2.7-fast", "kimi/k2.7-highspeed",
-    "glm53f", "qwen38f", "ling", "spark", "flash",
+    "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
     "or/luna", "codex-cpa/luna",
