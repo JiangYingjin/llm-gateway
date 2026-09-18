@@ -135,19 +135,47 @@ def _set_current_account(name: str) -> None:
     os.replace(tmp, marker)
 
 
-def import_current_account(name: str) -> None:
-    if not os.path.isfile(DEFAULT_CREDENTIAL_PATH):
-        raise FileNotFoundError(f"当前凭证不存在: {DEFAULT_CREDENTIAL_PATH}")
-    with open(DEFAULT_CREDENTIAL_PATH, encoding="utf-8") as f:
+def _write_json_atomic(data: dict, target: str) -> None:
+    target_path = Path(target)
+    target_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target_path)
+
+
+def import_pi_account(name: str, source: str) -> None:
+    with open(source, encoding="utf-8") as f:
         data = json.load(f)
-    if not _is_codex_auth(data):
-        raise ValueError("当前凭证不是官方 Codex auth.json 格式")
+    if _is_codex_auth(data):
+        normalized = data
+    else:
+        cred = data.get("openai-codex") or {}
+        if not cred.get("access") or not cred.get("refresh") or not cred.get("accountId"):
+            raise ValueError("Pi auth.json 中缺少 openai-codex 凭证")
+        normalized = {
+            "auth_mode": "chatgpt",
+            "OPENAI_API_KEY": None,
+            "tokens": {
+                "access_token": cred["access"],
+                "refresh_token": cred["refresh"],
+                "account_id": cred["accountId"],
+            },
+            "last_refresh": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
     target = account_auth_path(name)
     with open(f"{DEFAULT_CREDENTIAL_PATH}.lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _atomic_copy(DEFAULT_CREDENTIAL_PATH, target)
+        _write_json_atomic(normalized, target)
+        _atomic_copy(target, DEFAULT_CREDENTIAL_PATH)
         _set_current_account(name)
+        invalidate_token_cache()
         fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def import_current_account(name: str) -> None:
+    import_pi_account(name, DEFAULT_CREDENTIAL_PATH)
 
 
 def _now_ms() -> int:

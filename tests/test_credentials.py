@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, "/opt/llm-gateway")
 
 import gateway.credentials as credentials  # noqa: E402
-from gateway.credentials import OAuthRefreshProvider  # noqa: E402
+from gateway.credentials import OAuthRefreshProvider, import_pi_account  # noqa: E402
 
 
 def _write_cred(path, *, access="acc_old", refresh="rt_old", expires=None, account_id="acct_1"):
@@ -199,6 +199,25 @@ def test_codex_format_headers_and_originator():
         assert h["originator"] == "codex_cli_rs"
         assert calls == [], "官方格式未过期不应触发刷新"
     _reset_cache()
+
+
+def test_import_pi_account_converts_and_activates():
+    with tempfile.TemporaryDirectory() as d:
+        original = (credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH)
+        credentials.ACCOUNT_DIR = os.path.join(d, "accounts")
+        credentials.CURRENT_ACCOUNT_FILE = os.path.join(d, "current-account")
+        credentials.DEFAULT_CREDENTIAL_PATH = os.path.join(d, "auth.json")
+        try:
+            source = os.path.join(d, "pi-auth.json")
+            with open(source, "w") as f:
+                json.dump({"openai-codex": {"access": "a", "refresh": "r", "accountId": "id"}}, f)
+            import_pi_account("personal", source)
+            assert credentials.current_account_name() == "personal"
+            with open(credentials.DEFAULT_CREDENTIAL_PATH) as f:
+                assert json.load(f)["tokens"]["account_id"] == "id"
+        finally:
+            credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH = original
+            _reset_cache()
 
 
 def test_multi_account_refresh_syncs_source():
