@@ -35,7 +35,7 @@ def set(model: str, affinity_key: str, leaf_model: str, ttl: int | None = None) 
     if not AFFINITY_ENABLED:
         return
     try:
-        rd.setex(_key(model, affinity_key), ttl or AFFINITY_TTL, leaf_model)
+        rd.set(_key(model, affinity_key), leaf_model, ex=ttl or AFFINITY_TTL)
     except Exception as e:
         logger.warning("affinity.set 失败: %s", e)
 
