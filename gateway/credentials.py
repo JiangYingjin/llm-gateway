@@ -70,13 +70,30 @@ def _sync_current_account(path: str) -> None:
         return
     source_path = Path(source)
     source_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if source_path.read_bytes() == Path(path).read_bytes():
+            return
+    except OSError:
+        pass
     tmp = source_path.with_name(f".{source_path.name}.tmp.{os.getpid()}")
     shutil.copyfile(path, tmp)
     os.chmod(tmp, 0o600)
     os.replace(tmp, source_path)
 
 
+def reconcile_current_account() -> None:
+    if not current_account_path() or not os.path.isfile(DEFAULT_CREDENTIAL_PATH):
+        return
+    with open(f"{DEFAULT_CREDENTIAL_PATH}.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            _sync_current_account(DEFAULT_CREDENTIAL_PATH)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def invalidate_token_cache() -> None:
+
     _token_cache.update(expires=0, access="", account_id="", originator="", account="", mtime_ns=0)
 
 
@@ -359,6 +376,8 @@ class OAuthRefreshProvider(CredentialProvider):
     def get_access_token(self) -> str:
         """获取有效 access token：进程缓存未过期直接用；否则读凭证判过期，过期则刷新（文件锁）并写回。"""
         now_ms = _now_ms()
+        if self._credential_path == DEFAULT_CREDENTIAL_PATH:
+            reconcile_current_account()
         cache_account = current_account_name() if self._credential_path == DEFAULT_CREDENTIAL_PATH else ""
         cache_mtime = _credential_mtime(self._credential_path)
         cache_matches = self._credential_path != DEFAULT_CREDENTIAL_PATH or (

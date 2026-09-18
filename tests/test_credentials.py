@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, "/opt/llm-gateway")
 
 import gateway.credentials as credentials  # noqa: E402
-from gateway.credentials import OAuthRefreshProvider, import_pi_account  # noqa: E402
+from gateway.credentials import OAuthRefreshProvider, import_pi_account, reconcile_current_account  # noqa: E402
 
 
 def _write_cred(path, *, access="acc_old", refresh="rt_old", expires=None, account_id="acct_1"):
@@ -199,6 +199,26 @@ def test_codex_format_headers_and_originator():
         assert h["originator"] == "codex_cli_rs"
         assert calls == [], "官方格式未过期不应触发刷新"
     _reset_cache()
+
+
+def test_reconcile_current_account_updates_source():
+    with tempfile.TemporaryDirectory() as d:
+        original = (credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH)
+        credentials.ACCOUNT_DIR = os.path.join(d, "accounts")
+        credentials.CURRENT_ACCOUNT_FILE = os.path.join(d, "current-account")
+        credentials.DEFAULT_CREDENTIAL_PATH = os.path.join(d, "auth.json")
+        try:
+            source = os.path.join(credentials.ACCOUNT_DIR, "work", "auth.json")
+            os.makedirs(os.path.dirname(source), mode=0o700)
+            _write_codex_cred(source, expires_ms=int(time.time() * 1000) + 100000)
+            credentials.switch_account("work")
+            with open(credentials.DEFAULT_CREDENTIAL_PATH, "w") as f:
+                json.dump({"tokens": {"access_token": "new", "refresh_token": "r", "account_id": "id"}}, f)
+            reconcile_current_account()
+            assert open(source).read() == open(credentials.DEFAULT_CREDENTIAL_PATH).read()
+        finally:
+            credentials.ACCOUNT_DIR, credentials.CURRENT_ACCOUNT_FILE, credentials.DEFAULT_CREDENTIAL_PATH = original
+            _reset_cache()
 
 
 def test_import_pi_account_converts_and_activates():
