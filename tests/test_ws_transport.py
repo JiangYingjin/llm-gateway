@@ -4,6 +4,7 @@
 mock Codex WS 上游：收到 response.create → 发 text delta + completed（含 id/usage）。
 """
 import asyncio
+import inspect
 import json
 import sys
 import uuid
@@ -43,7 +44,7 @@ async def _start_server():
     return srv, port
 
 
-async def test_no_session_new_conn_per_request():
+async def _test_no_session_new_conn_per_request():
     """无 session：每次新建连接（用完即关），不落入池。"""
     srv, port = await _start_server()
     pool = WebSocketPool()
@@ -61,7 +62,7 @@ async def test_no_session_new_conn_per_request():
         await srv.wait_closed()
 
 
-async def test_session_reuse_same_conn():
+async def _test_session_reuse_same_conn():
     """有 session：同 (session, account) 复用同一条连接；不同 account 隔离。"""
     srv, port = await _start_server()
     pool = WebSocketPool()
@@ -87,7 +88,7 @@ async def test_session_reuse_same_conn():
         await srv.wait_closed()
 
 
-async def test_events_roundtrip():
+async def _test_events_roundtrip():
     """事件流产出：text delta + completed 结束；多轮同连接可连续消费。"""
     srv, port = await _start_server()
     pool = WebSocketPool()
@@ -110,12 +111,26 @@ async def test_events_roundtrip():
         await srv.wait_closed()
 
 
+def test_no_session_new_conn_per_request():
+    asyncio.run(_test_no_session_new_conn_per_request())
+
+
+def test_session_reuse_same_conn():
+    asyncio.run(_test_session_reuse_same_conn())
+
+
+def test_events_roundtrip():
+    asyncio.run(_test_events_roundtrip())
+
+
 async def _run():
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("_test_") and callable(v)]
     failed = 0
     for fn in fns:
         try:
-            await fn()
+            result = fn()
+            if inspect.isawaitable(result):
+                await result
             print(f"PASS {fn.__name__}")
         except Exception as e:  # noqa: BLE001
             failed += 1

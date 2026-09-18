@@ -3,6 +3,10 @@
 import json, re, time, subprocess, sys, os
 import requests
 
+if "pytest" in sys.modules and os.environ.get("RUN_PROD_SMOKE") != "1":
+    import pytest
+    pytest.skip("生产 smoke test 需显式设置 RUN_PROD_SMOKE=1", allow_module_level=True)
+
 BASE = os.environ.get("GW_BASE", "http://127.0.0.1:8002/v1/chat/completions")
 AUTH = {"Authorization": "Bearer sk-jiangyj", "Content-Type": "application/json"}
 MODEL = "ark/flash"

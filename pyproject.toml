@@ -26,3 +26,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["gateway*"]
+
+[tool.pytest.ini_options]
+addopts = ["-p", "no:pylint"]
+asyncio_mode = "auto"

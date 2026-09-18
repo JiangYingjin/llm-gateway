@@ -41,23 +41,23 @@ class TestResetRecovery(unittest.TestCase):
     def test_mark_failure_waits_until_reset(self):
         """mark_failure 收到重置消息 → 精确冷却到重置时刻（而非指数退避）。"""
         uid = "ark-test-reset-e2e"
-        rd.delete(f"up:{uid}:health")
+        rd.delete(uh._key(uid))
         msg = "It will reset at 2026-08-19 19:56:07 +0800 CST."
         expected = uh._parse_reset_at(msg)
-        uh.mark_failure(uid, msg)
-        cu = float(rd.hget(f"up:{uid}:health", "cooldown_until") or 0)
+        now = uh._parse_reset_at("It will reset at 2026-08-19 19:00:00 +0800 CST.")
+        uh.mark_failure(uid, msg, now=now)
+        cu = float(rd.hget(uh._key(uid), "cooldown_until") or 0)
         self.assertAlmostEqual(cu, expected, delta=5)
-        rd.delete(f"up:{uid}:health")
+        rd.delete(uh._key(uid))
 
     def test_mark_failure_no_reset_uses_backoff(self):
         """无重置消息 → 用指数退避（初始窗口）。"""
         uid = "ark-test-backoff"
-        rd.delete(f"up:{uid}:health")
-        t0 = time.time()
+        rd.delete(uh._key(uid))
         uh.mark_failure(uid, "generic 429")
-        window = int(rd.hget(f"up:{uid}:health", "window") or 0)
+        window = int(rd.hget(uh._key(uid), "window") or 0)
         self.assertEqual(window, uh.UP_INITIAL_WINDOW)
-        rd.delete(f"up:{uid}:health")
+        rd.delete(uh._key(uid))
 
 
 if __name__ == "__main__":

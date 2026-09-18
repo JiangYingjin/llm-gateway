@@ -6,7 +6,11 @@ import time
 
 import requests
 
-KEY = os.environ["SF_KEY"]
+if "pytest" in sys.modules and not os.environ.get("SF_KEY"):
+    import pytest
+    pytest.skip("SiliconFlow benchmark 需要 SF_KEY", allow_module_level=True)
+
+KEY = os.environ.get("SF_KEY", "")
 BASE = "https://api.siliconflow.cn/v1/chat/completions"
 MODEL = "deepseek-ai/DeepSeek-V4-Flash"
 
