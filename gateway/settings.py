@@ -219,7 +219,7 @@ MODEL_CONFIGS = {
     "lite": {"model_name": "gemini-flash-lite-latest", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     # Antigravity 叶子：模型 ID 已包含 high 档位，不额外注入 reasoning.effort。
     "google-csjiangyj/gemini-3.8-flash:high": {
-        "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "codex-cpa",
+        "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "cpa",
         "pricing": _pricing_flash, "input_modalities": TEXT_IMAGE,
     },
     # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
@@ -412,21 +412,21 @@ for _effort in LUNA_EFFORTS:
         "pricing": _pricing_luna_fast,
     }
 MODEL_CONFIGS["codex/luna-fast"] = MODEL_CONFIGS["codex/luna-fast:medium"].copy()
-# codex-cpa：经本地 CPA（CLIProxyAPI 宿主机数据面 8034，容器内 8317）消费 ChatGPT Codex 订阅——等价于
-# 「/v1 交给 /codex 后端处理」。与内建 codex channel（官方 OAuth 直连）并列，
+# codex-cpa 模型：经本地 CPA（CLIProxyAPI 宿主机数据面 8034，容器内 8317）消费订阅——等价于
+# 「/v1 交给 CPA Responses 后端处理」。与内建 codex channel（官方 OAuth 直连）并列，
 # 账号/订阅由 CPA 侧管理，网关按普通上游对接（鉴权/日志/路由能力照常）。
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex-cpa/luna:{_effort}"] = {
         "model_name": "gpt-5.6-luna",
         "protocol": "openai-responses",
-        "channel": "codex-cpa",
+        "channel": "cpa",
         "reasoning": {"effort": _effort},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["codex-cpa/luna"] = {
     "model_name": "gpt-5.6-luna",
     "protocol": "openai-responses",
-    "channel": "codex-cpa",
+    "channel": "cpa",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }

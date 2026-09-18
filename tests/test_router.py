@@ -47,7 +47,7 @@ check("gemini-flash 别名链 → CPA Responses 叶子",
       type(provider).__name__ == "OpenAIResponsesProtocol"
       and cfg.get("_leaf_model") == "google-csjiangyj/gemini-3.8-flash:high"
       and cfg.get("model_name") == "gemini-3.8-flash-high"
-      and cfg.get("channel") == "codex-cpa",
+      and cfg.get("channel") == "cpa",
       f"provider={type(provider).__name__} leaf={cfg.get('_leaf_model')} model={cfg.get('model_name')} channel={cfg.get('channel')}")
 
 # ---- 前缀命中 ----
@@ -72,6 +72,11 @@ check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONF
 
 provider, cfg, pn, preset, _ = route("codex-jyjcx/luna")
 check("codex-jyjcx/luna 直连叶子", cfg.get("_leaf_model") == "codex-jyjcx/luna" and cfg.get("channel") == "codex",
+      f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
+
+provider, cfg, pn, preset, _ = route("codex-cpa/luna")
+check("codex-cpa/luna 使用通用 CPA 通道",
+      cfg.get("_leaf_model") == "codex-cpa/luna" and cfg.get("channel") == "cpa",
       f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna")

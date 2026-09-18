@@ -115,10 +115,10 @@ CHANNELS: dict[str, Channel] = {
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
         credential_path="~/.codex/auth.json",
     ),
-    # 本地 CLIProxyAPI（CPA，OpenAI Codex 订阅代理）数据面：让 /v1 直接消费 CPA 的
-    # Codex 订阅（与内建 codex channel 的官方 OAuth 直连并列，账号/订阅可不同）。
+    # 本地 CLIProxyAPI（CPA）数据面：让 /v1 直接消费 CPA 提供的各类订阅模型，
+    # 包括 Codex、Antigravity 等（与内建 codex channel 的官方 OAuth 直连并列）。
     # CPA 只认 /v1/ 前缀，且自身管理 OAuth 与配额；网关按普通上游对接，proxy 走直连。
-    "codex-cpa": Channel(
+    "cpa": Channel(
         base_url="http://127.0.0.1:8034", api_key=CPA_API_KEY, proxy="",
         provider="openai-responses", path="/v1/responses", transport="sse",
         cost_level=1.0,
