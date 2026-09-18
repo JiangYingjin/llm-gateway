@@ -508,6 +508,7 @@ def _nonstream(resp, orig_data):
     choice = (oai.get("choices") or [{}])[0]
     msg = choice.get("message", {})
     content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
     tc = msg.get("tool_calls")
     usage = oai.get("usage", {})
     rid = f"resp_{uuid.uuid4().hex[:12]}"
@@ -524,6 +525,9 @@ def _nonstream(resp, orig_data):
     out = {"id": rid, "object": "response", "created": int(time.time()),
            "model": orig_data.get("model", "unknown"), "usage": response_usage}
     output = []
+    if reasoning:
+        output.append({"type": "reasoning", "id": f"rs_{uuid.uuid4().hex[:12]}",
+                       "summary": [{"type": "summary_text", "text": str(reasoning)}]})
     if content:
         output.append({"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
                         "content": [{"type": "output_text", "text": content}]})
@@ -539,11 +543,14 @@ def _nonstream(resp, orig_data):
 def _stream(resp):
     resp_id = f"resp_{uuid.uuid4().hex[:12]}"
     msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+    reasoning_id = f"rs_{uuid.uuid4().hex[:12]}"
 
     async def gen():
-        nonlocal resp_id, msg_id
+        nonlocal resp_id, msg_id, reasoning_id
         tool_calls: dict = {}  # key = tool_call index（OpenAI 流式规范：后续分片只带 index）
         text_parts = []
+        reasoning_parts = []
+        reasoning_started = False
         final_usage = {}
         yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response'}})}\n\n"
         yield f"event: response.in_progress\ndata: {json.dumps({'type': 'response.in_progress','response': {'id': resp_id}})}\n\n"
@@ -567,13 +574,22 @@ def _stream(resp):
                 if text:
                     output.append({"type": "message", "id": msg_id, "role": "assistant",
                                    "content": [{"type": "output_text", "text": text}]})
+                if reasoning_started:
+                    reasoning_text = "".join(reasoning_parts)
+                    reasoning_item = {"type": "reasoning", "id": reasoning_id,
+                                      "summary": [{"type": "summary_text", "text": reasoning_text}],
+                                      "status": "completed"}
+                    output.append(reasoning_item)
+                    yield f"event: response.reasoning_summary_text.done\ndata: {json.dumps({'type': 'response.reasoning_summary_text.done','item_id': reasoning_id,'output_index': 1,'summary_index': 0,'text': reasoning_text})}\n\n"
+                    yield f"event: response.reasoning_summary_part.done\ndata: {json.dumps({'type': 'response.reasoning_summary_part.done','item_id': reasoning_id,'output_index': 1,'summary_index': 0,'part': {'type': 'summary_text','text': reasoning_text}})}\n\n"
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': 1,'item': reasoning_item})}\n\n"
                 output.extend({k: v for k, v in item.items() if not k.startswith("_")}
                               for item in tool_calls.values())
-                yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','output_index': 0,'content_index': 0})}\n\n"
+                yield f"event: response.output_text.done\ndata: {json.dumps({'type': 'response.output_text.done','output_index': 0,'content_index': 0,'item_id': msg_id,'text': text})}\n\n"
                 yield f"event: response.content_part.done\ndata: {json.dumps({'type': 'response.content_part.done','output_index': 0,'content_index': 0,'part': {'type': 'output_text','text': text}})}\n\n"
                 if text:
                     yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': 0,'item': output[0]})}\n\n"
-                for output_index, item in enumerate(tool_calls.values(), start=1):
+                for output_index, item in enumerate(tool_calls.values(), start=2 if reasoning_started else 1):
                     clean = {k: v for k, v in item.items() if not k.startswith("_")}
                     yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': output_index,'item': clean})}\n\n"
                 yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id, 'usage': response_usage, 'output': output}})}\n\n"
@@ -588,10 +604,19 @@ def _stream(resp):
             if delta.get("usage"):
                 final_usage = delta["usage"]
             d = choices[0].get("delta", {})
+            reasoning = d.get("reasoning_content") or d.get("reasoning") or ""
+            if reasoning:
+                if not reasoning_started:
+                    reasoning_started = True
+                    yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': 1,'item': {'id': reasoning_id,'type': 'reasoning','summary': [],'status': 'in_progress'}})}\n\n"
+                    yield f"event: response.reasoning_summary_part.added\ndata: {json.dumps({'type': 'response.reasoning_summary_part.added','item_id': reasoning_id,'output_index': 1,'summary_index': 0,'part': {'type': 'summary_text'}})}\n\n"
+                reasoning = str(reasoning)
+                reasoning_parts.append(reasoning)
+                yield f"event: response.reasoning_summary_text.delta\ndata: {json.dumps({'type': 'response.reasoning_summary_text.delta','item_id': reasoning_id,'output_index': 1,'summary_index': 0,'delta': reasoning})}\n\n"
             content = d.get("content", "")
             if content:
                 text_parts.append(content)
-                yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta','delta': content})}\n\n"
+                yield f"event: response.output_text.delta\ndata: {json.dumps({'type': 'response.output_text.delta','output_index': 0,'content_index': 0,'item_id': msg_id,'delta': content})}\n\n"
 
             tc = d.get("tool_calls")
             if tc:
@@ -608,7 +633,8 @@ def _stream(resp):
                                 'name': fn.get('name', '') or '', 'arguments': '',
                                 '_synth_id': not bool(t.get("id"))}
                         tool_calls[idx] = item
-                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': idx + 1,'item': {'type': 'function_call','id': real_id,'call_id': real_id,'name': item['name']}})}\n\n"
+                        tool_output_index = idx + (2 if reasoning_started else 1)
+                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': tool_output_index,'item': {'type': 'function_call','id': real_id,'call_id': real_id,'name': item['name']}})}\n\n"
                     else:
                         # 极少数上游首个分片不带 id：后续补到时替换合成 id（保持稳定聚合）
                         if t.get("id") and item.get("_synth_id"):
@@ -619,6 +645,7 @@ def _stream(resp):
                     args = fn.get("arguments", "")
                     if args:
                         item["arguments"] += args
-                        yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','item_id': item['id'],'output_index': idx + 1,'delta': args})}\n\n"
+                        tool_output_index = idx + (2 if reasoning_started else 1)
+                        yield f"event: response.function_call_arguments.delta\ndata: {json.dumps({'type': 'response.function_call_arguments.delta','item_id': item['id'],'output_index': tool_output_index,'delta': args})}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")

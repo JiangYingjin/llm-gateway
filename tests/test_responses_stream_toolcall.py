@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, "/opt/llm-gateway")
 
-from gateway.adapters.responses import _stream  # noqa: E402
+from gateway.adapters.responses import _nonstream, _stream  # noqa: E402
 
 
 class _FakeResp:
@@ -130,6 +130,51 @@ def test_no_id_fallback_stable():
     completed = [e for e in parsed if e.get("type") == "response.completed"][-1]
     fcs = [i for i in completed["response"]["output"] if i["type"] == "function_call"]
     assert len(fcs) == 1 and fcs[0]["arguments"] == "ab", fcs
+
+
+def test_reasoning_delta_is_exposed_as_responses_summary():
+    """Chat 兼容叶子的 reasoning_content 必须转成 Responses reasoning summary 事件。"""
+    events = [
+        _chat_chunk({"choices": [{"index": 0, "delta": {
+            "reasoning_content": "先分析",
+        }}]}),
+        _chat_chunk({"choices": [{"index": 0, "delta": {
+            "reasoning": "再回答",
+        }}]}),
+        _chat_chunk({"choices": [{"index": 0, "delta": {
+            "content": "RESPONSES_OK",
+        }}]}),
+        _chat_chunk({"choices": [{"delta": {}, "index": 0, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}}),
+        b"data: [DONE]\n\n",
+    ]
+    parsed = _parse_events(_run_stream(events))
+    added = [e for e in parsed if e.get("type") == "response.output_item.added"
+             and e.get("item", {}).get("type") == "reasoning"]
+    assert len(added) == 1, added
+    deltas = [e for e in parsed if e.get("type") == "response.reasoning_summary_text.delta"]
+    assert [e["delta"] for e in deltas] == ["先分析", "再回答"], deltas
+    completed = [e for e in parsed if e.get("type") == "response.completed"][-1]
+    reasoning = [i for i in completed["response"]["output"] if i["type"] == "reasoning"]
+    messages = [i for i in completed["response"]["output"] if i["type"] == "message"]
+    assert reasoning[0]["summary"][0]["text"] == "先分析再回答", reasoning
+    assert messages[0]["content"][0]["text"] == "RESPONSES_OK", messages
+
+
+def test_reasoning_content_is_exposed_in_nonstream_response():
+    class _FakeBody:
+        body = json.dumps({
+            "choices": [{"message": {
+                "reasoning_content": "兼容摘要",
+                "content": "OK",
+            }}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        }).encode()
+
+    payload = json.loads(_nonstream(_FakeBody(), {"model": "dsv4f"}).body)
+    assert payload["output"][0]["type"] == "reasoning", payload
+    assert payload["output"][0]["summary"][0]["text"] == "兼容摘要", payload
+    assert payload["output"][1]["content"][0]["text"] == "OK", payload
 
 
 if __name__ == "__main__":
