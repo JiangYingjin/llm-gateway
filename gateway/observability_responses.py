@@ -89,6 +89,8 @@ def record_native_response(
     generation_id: str = "",
     lifecycle: RequestLifecycle | None = None,
     health_marked: bool = True,
+    chunks_count: int = 0,
+    stream_duration: float | None = None,
 ) -> None:
     """收口一次原生 Responses 请求的生命周期和持久化观测。"""
     usage = _native_usage(response, config)
@@ -134,10 +136,22 @@ def record_native_response(
                 "image_tokens", 0,
             ) or 0
             tps = None
-            if ttft is not None and elapsed is not None:
-                gen_time = elapsed - ttft
-                if gen_time >= 0.1 and comp_tok > 0:
-                    tps = round(comp_tok / gen_time, 3)
+            # 优雅流式 TPS 计算（Token 区间采样 + 物理特征判定）：
+            # 1. 若提供了流内采样数据（stream_duration 与 chunks_count）：
+            #    必须分块数 > 2 且首末 chunk 存在物理时间差（>= 0.05s），才算真流式
+            # 2. 兜底回退：若未传入 stream_duration（如历史兼容调用），则用 elapsed - ttft
+            if comp_tok > 0 and ttft is not None:
+                if chunks_count > 0:
+                    if chunks_count > 2 and stream_duration is not None and stream_duration >= 0.05:
+                        calc_tps = round(comp_tok / stream_duration, 3)
+                        if calc_tps <= 1500:
+                            tps = calc_tps
+                elif elapsed is not None:
+                    gen_time = elapsed - ttft
+                    if gen_time >= 0.1:
+                        calc_tps = round(comp_tok / gen_time, 3)
+                        if calc_tps <= 1500:
+                            tps = calc_tps
             write_usage_log(
                 model_name=data.get("model", ""),
                 prompt_tokens=usage["prompt_tokens"],

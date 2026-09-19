@@ -246,6 +246,9 @@ class ChatCompletions:
             upstream_error = ""
             _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
             _channel = cfg_cur.get("channel") or ""
+            chunks_count = 0
+            t_first_chunk = None
+            t_last_chunk = None
             try:
                 # RequestExecutor 统一负责候选、错误分类、健康和 failover；这里仅消费事件。
                 async for ev in executor.execute(
@@ -257,11 +260,17 @@ class ChatCompletions:
                     prov_cur = executor.current_provider or prov_cur
                     _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
                     _channel = cfg_cur.get("channel") or ""
+                    now_ev = time.time()
+                    k = ev.kind
+                    if k in (EventKind.TEXT_DELTA, EventKind.REASONING_DELTA, EventKind.TOOL_CALL_DELTA):
+                        chunks_count += 1
+                        if t_first_chunk is None:
+                            t_first_chunk = now_ev
+                        t_last_chunk = now_ev
                     if ttft_s is None and ev.kind is not EventKind.UPSTREAM_ERROR:
-                        ttft_s = round(max(0.0, time.time() - start), 3)
+                        ttft_s = round(max(0.0, now_ev - start), 3)
                     if ev.usage:
                         last_usage = ev.usage
-                    k = ev.kind
                     if k is EventKind.UPSTREAM_ERROR:
                         upstream_error = str(ev.payload)
                         cc.append(upstream_error)
@@ -328,8 +337,20 @@ class ChatCompletions:
                     record_metric(ctx)
                     if ds:
                         comp = (u or {}).get("completion_tokens", 0) or 0
-                        gt = el - tt
-                        tps = round(comp / gt, 3) if gt >= 0.1 and comp else None
+                        tps = None
+                        if comp > 0 and ttft_s is not None:
+                            if chunks_count > 0:
+                                stream_dur = (t_last_chunk - t_first_chunk) if (t_first_chunk is not None and t_last_chunk is not None) else 0.0
+                                if chunks_count > 2 and stream_dur >= 0.05:
+                                    calc_tps = round(comp / stream_dur, 3)
+                                    if calc_tps <= 1500:
+                                        tps = calc_tps
+                            else:
+                                gt = el - tt
+                                if gt >= 0.1:
+                                    calc_tps = round(comp / gt, 3)
+                                    if calc_tps <= 1500:
+                                        tps = calc_tps
                         _logged["done"] = True
                         threading.Thread(
                             target=self._finalize_and_log,

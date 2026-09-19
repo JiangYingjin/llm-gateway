@@ -244,7 +244,15 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
     config["_request_id"] = rid
     start = time.time()
     accumulator = NativeResponsesAccumulator(_native_stream_error)
-    state = {"status": "ok", "error": "", "ttft": None, "completed": False}
+    state = {
+        "status": "ok",
+        "error": "",
+        "ttft": None,
+        "completed": False,
+        "chunks_count": 0,
+        "t_first_chunk": None,
+        "t_last_chunk": None,
+    }
     lifecycle = RequestLifecycle(RequestContext(
         request_id=rid,
         model=data.get("model", ""),
@@ -282,11 +290,17 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
                 active_provider_name = executor.current_provider_name or active_provider_name
                 accumulator.consume(chunk)
                 typ = str(chunk.get("type") or "")
-                if state["ttft"] is None and typ in {
+                now_chunk = time.time()
+                if typ in {
                     "response.output_text.delta", "response.reasoning_summary_text.delta",
                     "response.reasoning.delta", "response.function_call_arguments.delta",
                 }:
-                    state["ttft"] = round(max(0.0, time.time() - start), 3)
+                    state["chunks_count"] += 1
+                    if state["t_first_chunk"] is None:
+                        state["t_first_chunk"] = now_chunk
+                    state["t_last_chunk"] = now_chunk
+                    if state["ttft"] is None:
+                        state["ttft"] = round(max(0.0, now_chunk - start), 3)
                 elif typ == "response.completed":
                     state["completed"] = True
                 stream_error = _native_stream_error(chunk)
@@ -313,6 +327,9 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
             active_config = executor.current_config or active_config
             active_provider_name = executor.current_provider_name or active_provider_name
             result = accumulator.result
+            stream_dur = None
+            if state["t_first_chunk"] is not None and state["t_last_chunk"] is not None:
+                stream_dur = round(max(0.0, state["t_last_chunk"] - state["t_first_chunk"]), 3)
             _native_log(
                 rid=rid, data=data, config=active_config, provider_name=active_provider_name,
                 preset=preset, upstream_url=_native_upstream_url(active_config),
@@ -323,6 +340,8 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
                 tool_calls=result.tool_calls, generation_id=result.generation_id,
                 lifecycle=lifecycle,
                 health_marked=False,
+                chunks_count=state["chunks_count"],
+                stream_duration=stream_dur,
             )
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers={

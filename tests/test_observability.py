@@ -134,7 +134,7 @@ def test_native_log_computes_tps(monkeypatch):
     assert len(captured_usage) == 1
     assert captured_usage[0]["tps"] is None
 
-    # 3. gen_time < 0.1 (如一次性吐出) -> 防御触发，tps is None
+    # 3. chunks_count <= 2 (整包瞬时吐出，即使网络延迟使 elapsed - ttft > 0.1) -> 防御触发，tps is None
     captured_usage.clear()
     t_now = time.time()
     record_native_response(
@@ -148,13 +148,68 @@ def test_native_log_computes_tps(monkeypatch):
         raw_events=[{}],
         status="ok",
         error="",
-        start=t_now - 1.05,
+        start=t_now - 1.2,
         ttft=1.0,
         response={"usage": {"input_tokens": 10, "output_tokens": 500}},
         text_parts=[],
         reasoning_parts=[],
         tool_calls=[{"function": {"name": "test"}}],
         health_marked=False,
+        chunks_count=1,
+        stream_duration=0.001,
     )
     assert len(captured_usage) == 1
     assert captured_usage[0]["tps"] is None
+
+    # 4. 真流式采样：chunks_count = 10, stream_duration = 2.0s, output = 100 -> tps = 50.0
+    captured_usage.clear()
+    record_native_response(
+        rid="rid-4",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=t_now - 3.5,
+        ttft=1.0,
+        response={"usage": {"input_tokens": 10, "output_tokens": 100}},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+        chunks_count=10,
+        stream_duration=2.0,
+    )
+    assert len(captured_usage) == 1
+    assert captured_usage[0]["tps"] == 50.0
+
+    # 5. 超出物理极限 (> 1500 TPS) -> 防御触发，置 None
+    captured_usage.clear()
+    record_native_response(
+        rid="rid-5",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=t_now - 2.0,
+        ttft=1.0,
+        response={"usage": {"input_tokens": 10, "output_tokens": 1000}},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+        chunks_count=4,
+        stream_duration=0.1,  # 1000 / 0.1 = 10000 > 1500
+    )
+    assert len(captured_usage) == 1
+    assert captured_usage[0]["tps"] is None
+
