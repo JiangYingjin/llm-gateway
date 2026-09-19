@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501（ZDHT_API_KEY 已注释，zdht 账号停用）
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY  # noqa: E501（ZDHT_API_KEY、OPENCODE_API_KEY 已注释，zdht/oc 通道停用）
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -17,7 +17,7 @@ USD_TO_CNY_EXCHANGE_RATE = 6.7363
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
-OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
+# OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"  # opencode 通道停用（2026-09-19，OC Go 订阅取消）
 KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
@@ -196,7 +196,7 @@ MODEL_ALIASES = {
     "google/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash",
     "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
-    "oc/flash": "oc/dsv4f",  # 旧名指向正式名 oc/dsv4f（oc 通道 + dsv4f 模型）
+    # "oc/flash": "oc/dsv4f",  # oc 通道停用（2026-09-19，OC Go 订阅取消），恢复见候选处注释
     "ark/jiangyj": "ark-jiangyj/dsv4f",
     "ark/feishu": "ark-feishu/dsv4f",
     "ark/doubao": "ark-doubao/dsv4f",
@@ -250,7 +250,7 @@ MODEL_CONFIGS = {
     #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
     #     叶子定义、channel.py CHANNELS["ark-zdht"]、MODEL_ALIASES、secrets.py ZDHT_API_KEY。
     "dsv4f": {"model_name": "deepseek-v4.1-flash",
-              "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
+              "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
                   "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"],
@@ -282,9 +282,14 @@ MODEL_CONFIGS = {
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "oc/dsv4f": {"model_name": "deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "opencode",
-                   "reasoning": {"enabled": True},
-                   "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    # oc/dsv4f（opencode 通道，OpenCode Go 订阅）2026-09-19 取消订阅并申请退款，整体停用。
+    #     oc/dsv4f 曾是 dsv4f 首选候选之一（闲时 ¥2.90/亿最便宜），订阅取消后请求会 401/InvalidSubscription。
+    #     恢复订阅后需：候选列表加回 oc/dsv4f（dsv4f、dsv4f:none 两处）+ 恢复下述叶子定义、
+    #     router.py RULES["oc"]、channel.py CHANNELS["opencode"]、MODEL_ALIASES["oc/flash"]、
+    #     settings.py OPENCODE_BASE_URL、secrets.py OPENCODE_API_KEY。
+    # "oc/dsv4f": {"model_name": "deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "opencode",
+    #                "reasoning": {"enabled": True},
+    #                "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
     "or/dsv4f": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "input_modalities": TEXT_IMAGE},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
@@ -294,7 +299,7 @@ MODEL_CONFIGS = {
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4-flash": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
-                   "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash"],
+                   "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},

@@ -20,12 +20,12 @@ from .settings import (
     resolve_alias,
     ARK_CODING_BASE_URL,
     ARK_JIANGYJ_API_KEY,
-    OPENCODE_BASE_URL,
+    # OPENCODE_BASE_URL 已注释（oc 通道停用 2026-09-19）
 )
 from .providers.channel import resolve_channel
 from .routing import choose
 from .affinity import set as affinity_set
-from .secrets import OPENCODE_API_KEY
+# from .secrets import OPENCODE_API_KEY  # oc 通道停用（2026-09-19）
 
 
 @dataclass(frozen=True)
@@ -104,10 +104,11 @@ class ModelRouter:
             default_protocol="openai-chat-completions",
             default_cfg={"base_url": ARK_CODING_BASE_URL, "api_key": ARK_JIANGYJ_API_KEY, "proxy": ""},
         ),
-        "oc": RouteRule(
-            default_protocol="openai-chat-completions",
-            default_cfg={"base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""},
-        ),
+        # oc 通道停用（2026-09-19，OC Go 订阅取消），恢复订阅后随 settings.py 候选一并启用
+        # "oc": RouteRule(
+        #     default_protocol="openai-chat-completions",
+        #     default_cfg={"base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""},
+        # ),
         "kimi": RouteRule(default_protocol="openai-responses"),
         "or": RouteRule(),
     }

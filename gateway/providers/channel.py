@@ -17,12 +17,12 @@ from typing import Optional
 
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, OPENCODE_BASE_URL, KIMI_CODING_BASE_URL,
+    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, KIMI_CODING_BASE_URL,  # OPENCODE_BASE_URL 已注释（oc 通道停用 2026-09-19）
     CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
     ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, KIMI_CODING_PLAN_API_KEY,  # ZDHT_API_KEY 已注释（zdht 账号停用）
-    DEEPSEEK_API_KEY, OPENCODE_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
+    DEEPSEEK_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,  # OPENCODE_API_KEY 已注释（oc 通道停用 2026-09-19）
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY, CPA_API_KEY,
 )
 
@@ -74,13 +74,14 @@ CHANNELS: dict[str, Channel] = {
     "gemini": Channel(
         base_url="", api_key=GEMINI_API_KEY, provider="gemini",
     ),
-    "opencode": Channel(
-        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
-        cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
-        time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
-        quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
-        reasoning={"enabled": True},  # opencode 的 deepseek-v4-flash 自带思考，路由到它的模型默认继承
-    ),
+    # opencode 通道停用（2026-09-19，OC Go 订阅取消），恢复订阅后随 settings.py 候选一并启用
+    # "opencode": Channel(
+    #     base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
+    #     cost_level=0.85,  # ¥2.90/亿（闲时）最便宜，高峰 ¥5.80 仍低于 openrouter/官方
+    #     time_windows={"09:00-12:00": 0.6, "14:00-18:00": 0.6, "_default": 1.0},
+    #     quota_threshold=0.2,  # OC Go $30 cap：低于 20% 余量降权（防突发 429）
+    #     reasoning={"enabled": True},  # opencode 的 deepseek-v4-flash 自带思考，路由到它的模型默认继承
+    # ),
     "ark-jiangyj": Channel(
         base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy="", max_tokens=384000,
         cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档），工作时段划算
