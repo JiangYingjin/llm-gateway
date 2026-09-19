@@ -163,7 +163,8 @@ class ChatCompletions:
 
     def _finalize_and_log(self, request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
                           last_user_content, full_assistant, collected_images, tool_calls_list,
-                          full_reasoning="", *, provider_name="", preset="", generation_id=None, leaf_model=""):
+                          full_reasoning="", *, provider_name="", preset="", generation_id=None,
+                          leaf_model="", lifecycle=None):
         leaf_model = resolve_leaf_model(log_model, leaf_model)
         self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
                                last_user_content, full_assistant, leaf_model=leaf_model)
@@ -173,7 +174,11 @@ class ChatCompletions:
                              response_usage=normalize_usage(usage), response_tool_calls=tool_calls_list,
                              response_images=im, elapsed=elapsed, ttft=ttft, status="ok",
                               provider=provider_name or None, preset=preset or None,
-                              user_id=self.log_user_id, generation_id=generation_id, leaf_model=leaf_model)
+                              user_id=self.log_user_id, generation_id=generation_id, leaf_model=leaf_model,
+                              requested_protocol=(lifecycle.ctx.requested_protocol if lifecycle else ""),
+                              leaf_protocol=(lifecycle.ctx.leaf_protocol if lifecycle else provider_name),
+                              conversion_mode=(lifecycle.ctx.conversion_mode if lifecycle else "native"),
+                              conversion_loss=(lifecycle.ctx.conversion_loss if lifecycle else []))
         if collected_images: save_images(request_id, collected_images)
 
     async def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
@@ -202,7 +207,10 @@ class ChatCompletions:
             session_id=self.jchat_session_id or "",
             user_id=self.log_user_id or "",
             protocol=provider_name or "",
-            client_surface="chat",
+            requested_protocol=getattr(self, "_requested_protocol", "openai-chat-completions"),
+            conversion_mode=getattr(self, "_conversion_mode", "native"),
+            conversion_loss=list(getattr(self, "_conversion_loss", [])),
+            client_surface=getattr(self, "_client_surface", "chat"),
             transport="sse" if stream else "http",
         ))
 
@@ -307,6 +315,8 @@ class ChatCompletions:
                         ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
                         error_message=upstream_error, user_id=self.log_user_id,
                         generation_id=_gid or None,
+                        requested_protocol=ctx.requested_protocol, leaf_protocol=ctx.leaf_protocol,
+                        conversion_mode=ctx.conversion_mode, conversion_loss=ctx.conversion_loss,
                     )
                     if not ds:
                         raise FailoverError(upstream_error)
@@ -326,7 +336,8 @@ class ChatCompletions:
                             args=(rid, log_m, u, el, tt, tps, mem0_user_id, last_user_content,
                                   fc, cim, tcl, fr),
                             kwargs={"provider_name": provider_name, "preset": preset,
-                                    "generation_id": _gid or None, "leaf_model": _leaf},
+                                    "generation_id": _gid or None, "leaf_model": _leaf,
+                                    "lifecycle": lifecycle},
                             daemon=False,
                         ).start()
                     else:
@@ -346,6 +357,8 @@ class ChatCompletions:
                     response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
                     status="error", provider=provider_name or None, preset=preset or None,
                     error_message=str(e), user_id=self.log_user_id,
+                    requested_protocol=ctx.requested_protocol, leaf_protocol=ctx.leaf_protocol,
+                    conversion_mode=ctx.conversion_mode, conversion_loss=ctx.conversion_loss,
                 )
                 raise
             finally:
@@ -366,7 +379,7 @@ class ChatCompletions:
                             last_user_content, "", [], [], "",
                             provider_name=provider_name, preset=preset,
                             generation_id=_gid or None,
-                            leaf_model=_safe_leaf(cfg_cur, log_m))
+                            leaf_model=_safe_leaf(cfg_cur, log_m), lifecycle=lifecycle)
                     except Exception as _e:
                         logger.warning("disconnect fallback logging failed: %s", _e)
 
@@ -403,7 +416,8 @@ class ChatCompletions:
         await asyncio.to_thread(self._finalize_and_log, rid, log_m, result.usage, result.elapsed, result.ttft, _tps,
                                 mem0_user_id, last_user_content, result.content, result.images, result.tool_calls,
                                 result.reasoning, provider_name=provider_name, preset=preset,
-                                generation_id=_gid or None, leaf_model=result.leaf_model)
+                                generation_id=_gid or None, leaf_model=result.leaf_model,
+                                lifecycle=lifecycle)
         r = self.response.json_response(result.content, result.usage, result.tool_calls, rid,
                                          images=result.images, generation_id=_gid or None,
                                          reasoning=result.reasoning)

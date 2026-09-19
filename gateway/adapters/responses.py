@@ -236,6 +236,7 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
             request_id=rid,
             model=data.get("model", ""),
             route_model=data.get("model", ""),
+            requested_protocol="openai-responses",
             client_surface="responses",
             transport=transport,
         ))
@@ -279,6 +280,10 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
         elapsed=elapsed, ttft=ttft, status=status, provider=provider_name,
         preset=preset, generation_id=generation_id or None, leaf_model=leaf,
         error_message=error or None,
+        requested_protocol=lifecycle.ctx.requested_protocol,
+        leaf_protocol=lifecycle.ctx.leaf_protocol,
+        conversion_mode=lifecycle.ctx.conversion_mode,
+        conversion_loss=lifecycle.ctx.conversion_loss,
     )
     stream_log(
         "openai-responses-native", config, config.get("model_name", ""),
@@ -297,6 +302,7 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
         request_id=rid,
         model=data.get("model", ""),
         route_model=data.get("model", ""),
+        requested_protocol="openai-responses",
         client_surface="responses",
         transport="http",
     ))
@@ -388,6 +394,7 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
         request_id=rid,
         model=data.get("model", ""),
         route_model=data.get("model", ""),
+        requested_protocol="openai-responses",
         client_surface="responses",
         transport="sse",
     ))
@@ -544,6 +551,14 @@ async def _compat_openai_responses(request):
         raise
 
     cc.stream = stream
+    cc._client_surface = "responses-compat"
+    cc._requested_protocol = "openai-responses"
+    cc._conversion_mode = "responses-to-chat"
+    cc._conversion_loss = [
+        diagnostic.code
+        for diagnostic in encoded.diagnostics
+        if diagnostic.severity in {"warning", "error"}
+    ]
     result = await cc.process()
     if not stream:
         return _nonstream(result, data)

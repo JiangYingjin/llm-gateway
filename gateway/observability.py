@@ -25,6 +25,10 @@ class RequestContext:
     leaf_model: str = ""       # 对外日志叶子模型名（resolve_leaf_model）
     channel: str = ""
     protocol: str = ""
+    requested_protocol: str = ""  # 客户端请求协议
+    leaf_protocol: str = ""       # 实际叶子上游协议
+    conversion_mode: str = "native"  # native / compatibility / 具体转换名
+    conversion_loss: list[str] = field(default_factory=list)
     session_id: str = ""
     user_id: str = ""
     ttft: Optional[float] = None
@@ -81,6 +85,24 @@ class RequestLifecycle:
         self.ctx.protocol = protocol or str(
             config.get("protocol") or config.get("provider") or self.ctx.protocol or ""
         )
+        if self.ctx.protocol:
+            self.ctx.leaf_protocol = self.ctx.protocol
+        configured_mode = config.get("_conversion_mode") or config.get("conversion_mode")
+        if configured_mode:
+            self.ctx.conversion_mode = str(configured_mode)
+        configured_loss = config.get("_conversion_loss") or config.get("conversion_loss")
+        if configured_loss:
+            values = configured_loss if isinstance(configured_loss, (list, tuple, set)) else [configured_loss]
+            for item in values:
+                if str(item) not in self.ctx.conversion_loss:
+                    self.ctx.conversion_loss.append(str(item))
+        if (
+            self.ctx.requested_protocol
+            and self.ctx.leaf_protocol
+            and self.ctx.requested_protocol != self.ctx.leaf_protocol
+            and self.ctx.conversion_mode == "native"
+        ):
+            self.ctx.conversion_mode = "compatibility"
         self.ctx.transport = transport or str(config.get("transport") or self.ctx.transport or "")
         if self.ctx.attempt > 1:
             # failover 原因已保留在上一条 attempt_history；顶层 error 表示当前 attempt。
@@ -91,6 +113,10 @@ class RequestLifecycle:
             "leaf_model": self.ctx.leaf_model,
             "channel": self.ctx.channel,
             "protocol": self.ctx.protocol,
+            "requested_protocol": self.ctx.requested_protocol,
+            "leaf_protocol": self.ctx.leaf_protocol,
+            "conversion_mode": self.ctx.conversion_mode,
+            "conversion_loss": list(self.ctx.conversion_loss),
             "started_at": time.time(),
             "status": "running",
             "error": "",

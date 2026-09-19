@@ -134,7 +134,9 @@ def _trim_request_body(request_body: dict, response_usage: dict | None) -> dict:
 
 def _write(request_id, model, request_body, response_content, response_reasoning, response_usage,
            response_tool_calls, response_images, elapsed, ttft, status,
-           provider, preset, user_id, error_message, generation_id, leaf_model=""):
+           provider, preset, user_id, error_message, generation_id, leaf_model="",
+           requested_protocol="", leaf_protocol="", conversion_mode="native",
+           conversion_loss=None):
     if not CHAT_COMPLETIONS_LOG_MONGO:
         return
     try:
@@ -157,6 +159,10 @@ def _write(request_id, model, request_body, response_content, response_reasoning
             "ttft": round(ttft, 3) if ttft else None,
             "status": status, "provider": provider, "preset": preset,
             "user_id": user_id, "generation_id": generation_id,
+            "requested_protocol": requested_protocol or None,
+            "leaf_protocol": leaf_protocol or provider or None,
+            "conversion_mode": conversion_mode or "native",
+            "conversion_loss": list(conversion_loss or []),
             "created_at": time.time(),
         }
         if error_message:
@@ -169,9 +175,12 @@ def _write(request_id, model, request_body, response_content, response_reasoning
 def write_async(request_id="", model="", request_body=None, response_content="", response_reasoning="",
                 response_usage=None, response_tool_calls=None, response_images=None,
                 elapsed=0.0, ttft=None, status="ok", provider="", preset="",
-                user_id=None, error_message=None, generation_id=None, leaf_model=""):
+                user_id=None, error_message=None, generation_id=None, leaf_model="",
+                requested_protocol="", leaf_protocol="", conversion_mode="native",
+                conversion_loss=None):
     threading.Thread(target=_write, args=(request_id, model, request_body, response_content,
                                            response_reasoning, response_usage, response_tool_calls,
                                            response_images, elapsed, ttft, status,
-                                           provider, preset, user_id, error_message, generation_id, leaf_model),
+                                           provider, preset, user_id, error_message, generation_id, leaf_model,
+                                           requested_protocol, leaf_protocol, conversion_mode, conversion_loss),
                      daemon=True).start()

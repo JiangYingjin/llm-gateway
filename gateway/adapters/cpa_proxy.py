@@ -160,6 +160,7 @@ def _record_request(model: str, request_id: str, start: float, ttft: float | Non
         leaf_model=model,
         channel="cpa",
         protocol="cpa-proxy",
+        requested_protocol="cpa-proxy",
         client_surface="cpa",
         transport=transport,
     ))
