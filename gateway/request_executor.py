@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from collections.abc import AsyncIterator, Awaitable, Callable
+import logging
+import re
+from typing import Optional
 
 from .providers.channel import CHANNELS, resolve_channel
 from .routing import score
@@ -15,6 +18,20 @@ from .affinity import set as affinity_set
 from .upstream_health import is_healthy as channel_is_healthy
 from .settings import MODEL_CONFIGS
 from .router import filter_candidates_by_input
+from .events import Event, EventKind
+from .failover import notify_failover
+from .upstream_health import mark_failure as up_mark_failure
+from .upstream_health import mark_success as up_mark_success
+
+
+logger = logging.getLogger(__name__)
+
+
+_STATUS_PATTERNS = (
+    re.compile(r"\bHTTP\s+(\d{3})\b", re.IGNORECASE),
+    re.compile(r"\((\d{3})\)"),
+    re.compile(r"\bstatus(?:_code)?\s*[=:]?\s*(\d{3})\b", re.IGNORECASE),
+)
 
 
 def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optional[str]],
@@ -44,12 +61,36 @@ def classify_upstream_error(message: str, status: Optional[int] = None) -> str:
     返回 'quota'（用量/限流，通常不值得重试，应冷却）/ 'retryable'（5xx 瞬时，值得切候选）
     / 'permanent'（4xx 请求类，切候选也大概率失败）。
     """
+    if status is None:
+        status = _status_from_error(message)
     m = (message or "").lower()
     if status == 429 or any(k in m for k in ("rate_limit", "usage_limit", "quota", "insufficient_quota")):
         return "quota"
     if status is not None and 500 <= status < 600:
         return "retryable"
     return "permanent"
+
+
+def _status_from_error(message: str) -> int | None:
+    for pattern in _STATUS_PATTERNS:
+        match = pattern.search(message or "")
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _has_emitted_output(event: Event) -> bool:
+    """判断事件是否已经使请求不可安全重放。"""
+    if event.kind in {
+        EventKind.TEXT_DELTA,
+        EventKind.REASONING_DELTA,
+        EventKind.IMAGE_PART,
+        EventKind.TOOL_CALL_START,
+        EventKind.TOOL_CALL_DELTA,
+        EventKind.TOOL_CALL_END,
+    }:
+        return bool(event.payload)
+    return False
 
 
 class RequestExecutor:
@@ -76,6 +117,10 @@ class RequestExecutor:
         self.create_provider = create_provider
         self.affinity_key = affinity_key
         self.tried = tried if tried is not None else set()
+        self.current_provider: object | None = None
+        self.current_config: dict = {}
+        self.current_provider_name: str = ""
+        self.failover_count = 0
 
     def next(self) -> Optional[tuple]:
         """下一个候选 (provider, cfg, provider_name)；无候选返回 None。"""
@@ -92,4 +137,103 @@ class RequestExecutor:
         leaf = cfg.get("_leaf_model") or ""
         if leaf:
             self.tried.add(leaf)
+        self.current_provider = prov
+        self.current_config = cfg
+        self.current_provider_name = pn or cfg.get("protocol") or cfg.get("provider") or ""
         return prov, cfg, pn
+
+    async def execute(
+        self,
+        generate: Callable[[object, dict], AsyncIterator[Event]],
+        *,
+        model: str = "",
+        on_failover: Callable[[dict, dict, str], Awaitable[None] | None] | None = None,
+    ) -> AsyncIterator[Event]:
+        """执行候选并按事件语义决定是否 failover。
+
+        这里是唯一的尝试状态机：只有「尚未输出 + before_emit + 可重试错误」
+        才会切换候选；参数类 4xx、已输出后的错误和客户端取消不会重放。
+        兼容消费端仍可把最终 ``UPSTREAM_ERROR`` 当作普通错误事件处理。
+        """
+        candidate = self.next()
+        if candidate is None:
+            yield Event(EventKind.UPSTREAM_ERROR, "无可用候选上游", None, {"phase": "before_emit"})
+            return
+
+        while candidate is not None:
+            provider, config, _ = candidate
+            emitted = False
+            switched = False
+            leaf = config.get("_leaf_model") or config.get("model_name") or ""
+            channel = config.get("channel") or ""
+            try:
+                async for event in generate(provider, config):
+                    if _has_emitted_output(event):
+                        emitted = True
+                    if event.kind is not EventKind.UPSTREAM_ERROR:
+                        yield event
+                        continue
+
+                    message = str(event.payload or "上游请求失败")
+                    phase = event.meta.get("phase", "before_emit")
+                    classification = classify_upstream_error(message, _status_from_error(message))
+                    can_switch = (
+                        not emitted
+                        and phase != "after_emit"
+                        and classification in {"quota", "retryable"}
+                    )
+                    failure_marked = False
+                    if can_switch:
+                        if channel:
+                            up_mark_failure(channel, message)
+                            failure_marked = True
+                        next_candidate = self.next()
+                        if next_candidate is not None:
+                            next_config = next_candidate[1]
+                            self.failover_count += 1
+                            reason = f"{classification}: {message}"
+                            logger.warning(
+                                "请求 failover: %s 失败(%s) → %s",
+                                leaf, message[:500], next_config.get("_leaf_model"),
+                            )
+                            if on_failover is not None:
+                                result = on_failover(config, next_config, reason)
+                                if result is not None:
+                                    await result
+                            notify_failover(
+                                model, leaf, next_config.get("_leaf_model", ""), reason,
+                            )
+                            candidate = next_candidate
+                            switched = True
+                            break
+                    if channel and not failure_marked:
+                        up_mark_failure(channel, message)
+                    yield event
+                    return
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc) or exc.__class__.__name__
+                if not emitted:
+                    if channel:
+                        up_mark_failure(channel, message)
+                    next_candidate = self.next()
+                    if next_candidate is not None:
+                        next_config = next_candidate[1]
+                        self.failover_count += 1
+                        reason = f"retryable: {message}"
+                        if on_failover is not None:
+                            result = on_failover(config, next_config, reason)
+                            if result is not None:
+                                await result
+                        notify_failover(
+                            model, leaf, next_config.get("_leaf_model", ""), reason,
+                        )
+                        candidate = next_candidate
+                        continue
+                yield Event(EventKind.UPSTREAM_ERROR, message, None, {"phase": "after_emit" if emitted else "before_emit"})
+                return
+
+            if switched:
+                continue
+            if channel:
+                up_mark_success(channel)
+            return
