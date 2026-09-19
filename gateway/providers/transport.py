@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import AsyncIterator, Callable, Optional
+from typing import AsyncIterator, Callable, Optional, TypeVar
 
 import httpx
 
@@ -22,6 +22,8 @@ from ..http_client import get_client
 from .base import aiter_sse_json
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
@@ -39,6 +41,36 @@ class UpstreamHTTPError(Exception):
 
 class FirstEventTimeoutError(TimeoutError):
     """传输已建立但首个上游事件在时限内未到达。"""
+
+
+async def aiter_first_event_timeout(
+    source: AsyncIterator[_T],
+    timeout: float,
+    *,
+    error_message: str | None = None,
+) -> AsyncIterator[_T]:
+    """只对异步事件流的首个事件施加超时，后续事件不受该超时影响。
+
+    ``source`` 可以是原始传输帧流，也可以是协议已解析的内部事件流。后者用于
+    Responses WebSocket：首个原始帧可能只是 ``response.created``，不能误判为首个
+    可见事件；超时边界因此由传输层统一执行，但语义仍由调用方选择。
+    """
+    iterator = source.__aiter__()
+    try:
+        first = await asyncio.wait_for(anext(iterator), timeout=timeout)
+    except StopAsyncIteration:
+        return
+    except asyncio.TimeoutError as exc:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
+        raise FirstEventTimeoutError(
+            error_message or f"上游 {timeout:g}s 内未收到首个传输事件"
+        ) from exc
+
+    yield first
+    async for item in iterator:
+        yield item
 
 
 class HTTPTransport:

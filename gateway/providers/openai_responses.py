@@ -36,7 +36,13 @@ from .base import (
     stream_log,
 )
 from .channel import resolve_channel
-from .transport import HTTPTransport, SSETransport, UpstreamHTTPError, FirstEventTimeoutError
+from .transport import (
+    HTTPTransport,
+    SSETransport,
+    UpstreamHTTPError,
+    FirstEventTimeoutError,
+    aiter_first_event_timeout,
+)
 from .ws_transport import (
     WS_POOL, WebSocketTransport, record_ws_fallback,
 )
@@ -792,23 +798,20 @@ class OpenAIResponsesProtocol:
             await transport.send(ws_session, send_body)
 
             chunks = transport.stream(ws_session, idle_timeout=plan.ws_idle_timeout)
-            it = _iter_responses_events(chunks, config=config, model_name=model_name,
-                                        upstream_url=ws_url, payload=payload)
-            got_first = {"ok": False}
+            it = aiter_first_event_timeout(
+                _iter_responses_events(
+                    chunks, config=config, model_name=model_name,
+                    upstream_url=ws_url, payload=payload,
+                ),
+                plan.ttft_timeout,
+                error_message=f"Codex WS {plan.ttft_timeout:g}s 内未收到首个输出事件",
+            )
             text_parts: list = []
             tool_calls: list = []
             reasoning_parts: list = []
             gen_id = ""
             try:
-                while True:
-                    try:
-                        if not got_first["ok"]:
-                            ev = await asyncio.wait_for(anext(it), timeout=plan.ttft_timeout)
-                        else:
-                            ev = await anext(it)
-                    except StopAsyncIteration:
-                        break
-                    got_first["ok"] = True
+                async for ev in it:
                     # 收集增量续聊所需信息（text/tool_calls/reasoning/generation_id）
                     if ev.kind is EventKind.TEXT_DELTA and ev.payload:
                         text_parts.append(str(ev.payload))
@@ -831,9 +834,8 @@ class OpenAIResponsesProtocol:
                             }
                         _do_release(True)
                     yield ev
-            except TimeoutError:
-                await it.aclose()
-                raise TTFTTimeoutError(f"Codex WS {plan.ttft_timeout:g}s 内未收到首个输出事件")
+            except FirstEventTimeoutError as e:
+                raise TTFTTimeoutError(str(e)) from e
         except Exception as e:  # noqa: BLE001
             if ws_session.continuation:
                 ws_session.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）

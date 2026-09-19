@@ -2,7 +2,11 @@ import asyncio
 
 import pytest
 
-from gateway.providers.transport import FirstEventTimeoutError, SSETransport
+from gateway.providers.transport import (
+    FirstEventTimeoutError,
+    SSETransport,
+    aiter_first_event_timeout,
+)
 
 
 class _FakeSSETransport(SSETransport):
@@ -45,5 +49,40 @@ def test_first_event_timeout_exhaustion_has_transport_error():
             ):
                 pass
         assert transport.calls == 2
+
+    asyncio.run(run())
+
+
+def test_generic_first_event_timeout_preserves_post_first_events():
+    async def source():
+        yield "first"
+        await asyncio.sleep(0.02)
+        yield "second"
+
+    async def run():
+        items = [
+            item async for item in aiter_first_event_timeout(source(), 0.001)
+        ]
+        assert items == ["first", "second"]
+
+    asyncio.run(run())
+
+
+def test_generic_first_event_timeout_closes_slow_source():
+    closed = False
+
+    async def source():
+        nonlocal closed
+        try:
+            await asyncio.sleep(0.02)
+            yield "never"
+        finally:
+            closed = True
+
+    async def run():
+        with pytest.raises(FirstEventTimeoutError):
+            async for _ in aiter_first_event_timeout(source(), 0.001):
+                pass
+        assert closed is True
 
     asyncio.run(run())
