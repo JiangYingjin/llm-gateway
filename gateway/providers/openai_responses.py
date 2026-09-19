@@ -38,7 +38,7 @@ from .base import (
 from .channel import resolve_channel
 from .transport import HTTPTransport, SSETransport, UpstreamHTTPError, FirstEventTimeoutError
 from .ws_transport import (
-    WS_POOL, aiter_ws_json, record_ws_fallback,
+    WS_POOL, WebSocketTransport, record_ws_fallback,
 )
 from .responses_transport import ResponsesTransportPlan
 
@@ -724,6 +724,7 @@ class OpenAIResponsesProtocol:
         _proxy = config.get("proxy")
         if _proxy == "":
             _proxy = None
+        transport = WebSocketTransport(pool=WS_POOL)
 
         def _connect_fail_event(err: Exception) -> Event:
             """WS 建连失败统一事件（401 恢复失败也走此；auto 记 session 降级）。"""
@@ -735,7 +736,9 @@ class OpenAIResponsesProtocol:
                          {"phase": "before_emit"})
 
         try:
-            conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
+            ws_session = await transport.connect(
+                ws_url, ws_headers, self.session, account_id, _proxy,
+            )
         except Exception as e:  # noqa: BLE001
             # 服务端 401 token_expired（如套餐变更吊销旧 access）：本地 expires 可能未到、进程缓存
             # 仍持旧 token。自动 force_refresh 覆盖缓存后重试一次；refresh 失败/不支持或重试仍败才报错。
@@ -752,7 +755,9 @@ class OpenAIResponsesProtocol:
                                    if k in ("Authorization", "chatgpt-account-id")})
                 account_id = new_auth.get("chatgpt-account-id") or account_id
                 try:
-                    conn, _reused = await WS_POOL.acquire(ws_url, ws_headers, self.session, account_id, _proxy)
+                    ws_session = await transport.connect(
+                        ws_url, ws_headers, self.session, account_id, _proxy,
+                    )
                 except Exception as e2:  # noqa: BLE001
                     yield _connect_fail_event(e2)
                     return
@@ -768,9 +773,11 @@ class OpenAIResponsesProtocol:
             if released["v"]:
                 return
             released["v"] = True
-            WS_POOL.release(self.session, account_id, conn, keep=_keep)
+            transport.release(self.session, account_id, ws_session, keep=_keep)
 
         try:
+            conn = ws_session.connection
+            _reused = ws_session.reused
             send_body = _build_cached_body(conn, payload) if self.session else payload
             logger.info("Codex WS [%s] reuse=%s cont_before=%s prev=%s", self.session,
                         _reused, bool(conn.continuation), bool(send_body.get("previous_response_id")))
@@ -783,9 +790,9 @@ class OpenAIResponsesProtocol:
                 WS_STATS["connections_reused"] += 1
             else:
                 WS_STATS["connections_created"] += 1
-            await conn.socket.send(json.dumps({"type": "response.create", **send_body}))
+            await transport.send(ws_session, send_body)
 
-            chunks = aiter_ws_json(conn.socket, idle_timeout=plan.ws_idle_timeout)
+            chunks = transport.stream(ws_session, idle_timeout=plan.ws_idle_timeout)
             it = _iter_responses_events(chunks, config=config, model_name=model_name,
                                         upstream_url=ws_url, payload=payload)
             got_first = {"ok": False}

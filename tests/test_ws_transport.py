@@ -13,7 +13,7 @@ sys.path.insert(0, "/opt/llm-gateway")
 
 import websockets
 
-from gateway.providers.ws_transport import WebSocketPool, aiter_ws_json
+from gateway.providers.ws_transport import WebSocketPool, WebSocketTransport, aiter_ws_json
 
 CONNECTIONS = {"n": 0}
 
@@ -111,6 +111,28 @@ async def _test_events_roundtrip():
         await srv.wait_closed()
 
 
+async def _test_transport_session_roundtrip():
+    """请求级传输封装负责发送、帧流和释放，协议层无需触碰连接池。"""
+    srv, port = await _start_server()
+    pool = WebSocketPool()
+    transport = WebSocketTransport(pool=pool)
+    try:
+        url = f"ws://127.0.0.1:{port}"
+        session = await transport.connect(url, {}, "session-wrapper", "acct_1")
+        assert session.reused is False
+        await transport.send(session, {"model": "gpt-5.6-luna"})
+        chunks = [chunk async for chunk in transport.stream(session)]
+        assert chunks[-1]["type"] == "response.completed"
+        assert "Hello world" == "".join(
+            c["delta"] for c in chunks if c.get("type") == "response.output_text.delta"
+        )
+        transport.release("session-wrapper", "acct_1", session, keep=True)
+    finally:
+        pool.clear()
+        srv.close()
+        await srv.wait_closed()
+
+
 def test_no_session_new_conn_per_request():
     asyncio.run(_test_no_session_new_conn_per_request())
 
@@ -121,6 +143,10 @@ def test_session_reuse_same_conn():
 
 def test_events_roundtrip():
     asyncio.run(_test_events_roundtrip())
+
+
+def test_transport_session_roundtrip():
+    asyncio.run(_test_transport_session_roundtrip())
 
 
 async def _run():

@@ -188,6 +188,68 @@ class WebSocketPool:
 # 进程级共享连接池（跨请求；lifespan shutdown 时 clear）
 WS_POOL = WebSocketPool()
 
+
+@dataclass
+class WebSocketSession:
+    """一次请求持有的 WS 会话句柄。
+
+    连接池仍由 ``WebSocketPool`` 管理；协议层只通过这个句柄使用连接，避免直接
+    依赖池的 acquire/release 细节。
+    """
+
+    connection: WsConnection
+    reused: bool
+
+
+class WebSocketTransport:
+    """Responses WebSocket 的请求级传输封装。
+
+    传输层负责连接会话、请求帧发送、原始 JSON 帧流和释放；协议层负责凭证刷新、
+    continuation 状态与事件语义。这样 WS 与 SSE/HTTP 一样，协议代码不再直接操作
+    socket 或连接池。
+    """
+
+    def __init__(self, pool: WebSocketPool | None = None):
+        self._pool = pool or WS_POOL
+
+    async def connect(
+        self,
+        url: str,
+        headers: dict,
+        session_id: str | None,
+        account_id: str,
+        proxy: Optional[str] = None,
+    ) -> WebSocketSession:
+        connection, reused = await self._pool.acquire(
+            url, headers, session_id, account_id, proxy,
+        )
+        return WebSocketSession(connection=connection, reused=reused)
+
+    async def send(self, session: WebSocketSession, payload: dict) -> None:
+        """发送一个 Responses ``response.create`` 请求帧。"""
+        await session.connection.socket.send(
+            json.dumps({"type": "response.create", **payload})
+        )
+
+    def stream(
+        self,
+        session: WebSocketSession,
+        *,
+        idle_timeout: Optional[float] = None,
+    ) -> AsyncIterator[dict]:
+        """返回当前请求的原始 JSON 事件流。"""
+        return aiter_ws_json(session.connection.socket, idle_timeout=idle_timeout)
+
+    def release(
+        self,
+        session_id: str | None,
+        account_id: str,
+        session: WebSocketSession,
+        *,
+        keep: bool = True,
+    ) -> None:
+        self._pool.release(session_id, account_id, session.connection, keep=keep)
+
 # session 级 WS→SSE 降级集合（PROP-082 §6）：WS 首次失败后该 session 后续直接走 SSE，
 # 避免反复尝试 WS。session 级记忆（不同 session 独立）。
 WS_FALLBACK_SESSIONS: set[str] = set()
