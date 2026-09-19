@@ -19,7 +19,7 @@ import websockets
 
 from ..http_client import get_client
 from ..logging.usage import gen_request_id, write_async
-from ..observability import RequestContext, record_metric
+from ..observability import RequestContext, RequestLifecycle, record_metric
 from ..secrets import CPA_API_KEY
 
 
@@ -148,14 +148,33 @@ def _usage_from_cpa(data: dict) -> dict:
 
 
 def _record_request(model: str, request_id: str, start: float, ttft: float | None,
-                    usage: dict, status: str = "ok") -> None:
+                    usage: dict, status: str = "ok", transport: str = "http") -> None:
     elapsed = round(max(0.0, time.monotonic() - start), 3)
     output_tokens = usage.get("completion_tokens", 0) or 0
     generation_time = elapsed - (ttft or 0.0)
     tps = round(output_tokens / generation_time, 3) if generation_time >= 0.1 and output_tokens else None
-    ctx = RequestContext(request_id=request_id, model=model, leaf_model=model, channel="cpa",
-                         protocol="cpa-proxy", ttft=ttft, elapsed=elapsed, usage=usage,
-                         status=status)
+    lifecycle = RequestLifecycle(RequestContext(
+        request_id=request_id,
+        model=model,
+        route_model=model,
+        leaf_model=model,
+        channel="cpa",
+        protocol="cpa-proxy",
+        client_surface="cpa",
+        transport=transport,
+    ))
+    lifecycle.begin_attempt(
+        {"_leaf_model": model, "channel": "cpa", "provider": "cpa-proxy"},
+        protocol="cpa-proxy", transport=transport,
+    )
+    ctx = lifecycle.finish(
+        status=status,
+        error="CPA upstream unavailable" if status != "ok" else "",
+        termination="error" if status != "ok" else "completed",
+        usage=usage,
+        elapsed=elapsed,
+        ttft=ttft,
+    )
     record_metric(ctx)
     write_async(model_name=model, prompt_tokens=usage.get("prompt_tokens", 0),
                 completion_tokens=output_tokens, ttft=ttft, elapsed_time=elapsed, tps=tps,
@@ -247,7 +266,7 @@ async def cpa_websocket(websocket: WebSocket):
             pass
         _record_request(
             model_name, request_id, started, state["ttft"], state["usage"],
-            "ok" if state["completed"] else "error",
+            "ok" if state["completed"] else "error", transport="websocket",
         )
 
 
