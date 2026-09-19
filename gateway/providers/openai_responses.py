@@ -36,7 +36,7 @@ from .base import (
     stream_log,
 )
 from .channel import resolve_channel
-from .transport import SSETransport, UpstreamHTTPError, FirstEventTimeoutError
+from .transport import HTTPTransport, SSETransport, UpstreamHTTPError, FirstEventTimeoutError
 from .ws_transport import (
     WS_POOL, aiter_ws_json, record_ws_fallback,
 )
@@ -586,19 +586,10 @@ class OpenAIResponsesProtocol:
         proxy = config.get("proxy")
         if proxy == "":
             proxy = None
-        client = get_client(proxy)
-        if zstd_body is not None:
-            req = client.build_request("POST", upstream_url, headers=headers,
-                                       content=zstd_body)
-        else:
-            req = client.build_request("POST", upstream_url, headers=headers,
-                                       json=payload)
-        resp = await client.send(req, stream=True)
-        try:
-            content = await resp.aread()
-            return resp.status_code, dict(resp.headers), content, payload, upstream_url
-        finally:
-            await resp.aclose()
+        status, response_headers, content = await HTTPTransport(proxy=proxy).request(
+            upstream_url, headers, payload, body=zstd_body,
+        )
+        return status, response_headers, content, payload, upstream_url
 
     async def generate(self, config: dict) -> AsyncIterator[Event]:
         config = resolve_channel(config)

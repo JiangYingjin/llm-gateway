@@ -4,6 +4,7 @@ Transport 只负责「字节/帧 → 内部事件流」前的网络传输：建�
 SSE chunk 流、TTFT、关流；协议层只做 payload 构造与 chunk 解析（协议语义）。
 
 - SSETransport：httpx 流式 + SSE chunk 产出（当前唯一实现，从 openai_chat/openai_responses 抽出）
+- HTTPTransport：HTTP JSON/字节请求，返回状态、响应头和 body（原生 Responses 非流式）
 - WebSocketTransport：PROP-082（连接池 + previous_response_id 增量续聊）作为第二成员（预留接口）
 
 设计：协议×传输可组合（openai-responses×SSE / openai-responses×WS / openai-chat×SSE ...）。
@@ -38,6 +39,38 @@ class UpstreamHTTPError(Exception):
 
 class FirstEventTimeoutError(TimeoutError):
     """传输已建立但首个上游事件在时限内未到达。"""
+
+
+class HTTPTransport:
+    """一次 HTTP 请求传输；协议层负责构造 payload 和解释响应语义。"""
+
+    def __init__(self, *, proxy: Optional[str] = None,
+                 timeout: httpx.Timeout = _UPSTREAM_TIMEOUT):
+        self._proxy = proxy
+        self._timeout = timeout
+
+    async def request(
+        self,
+        url: str,
+        headers: dict,
+        payload: dict,
+        *,
+        body: Optional[bytes] = None,
+    ) -> tuple[int, dict, bytes]:
+        client = get_client(self._proxy)
+        if body is not None:
+            request = client.build_request(
+                "POST", url, headers=headers, content=body, timeout=self._timeout,
+            )
+        else:
+            request = client.build_request(
+                "POST", url, headers=headers, json=payload, timeout=self._timeout,
+            )
+        response = await client.send(request, stream=True)
+        try:
+            return response.status_code, dict(response.headers), await response.aread()
+        finally:
+            await response.aclose()
 
 
 class SSETransport:
