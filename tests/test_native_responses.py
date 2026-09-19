@@ -11,6 +11,7 @@ sys.path.insert(0, "/opt/llm-gateway")
 from gateway.adapters import responses as adapter
 from gateway.providers.context import ProtocolContext
 from gateway.providers.openai_responses import OpenAIResponsesProtocol
+from gateway.responses_native import NativeResponsesAccumulator
 
 
 class _Request:
@@ -57,6 +58,32 @@ def test_raw_payload_preserves_responses_fields():
     assert payload["include"] == body["include"]
     assert payload["metadata"] == body["metadata"]
     assert payload["store"] is False
+
+
+def test_native_responses_accumulator_unifies_stream_facts():
+    accumulator = NativeResponsesAccumulator(
+        lambda chunk: "upstream-error" if chunk.get("type") == "error" else None,
+    )
+    accumulator.consume({"type": "response.created", "response": {"id": "resp-1"}})
+    accumulator.consume({"type": "response.output_text.delta", "delta": "hello"})
+    accumulator.consume({
+        "type": "response.output_item.added",
+        "item": {"type": "function_call", "id": "call-1", "call_id": "call-1", "name": "lookup"},
+    })
+    accumulator.consume({"type": "response.function_call_arguments.delta", "delta": '{"q":1}'})
+    accumulator.consume({
+        "type": "response.incomplete",
+        "response": {"id": "resp-1", "status": "incomplete", "output": []},
+    })
+
+    result = accumulator.finalize()
+
+    assert result.generation_id == "resp-1"
+    assert result.text_parts == ["hello"]
+    assert result.tool_calls[0]["function"] == {"name": "lookup", "arguments": '{"q":1}'}
+    assert result.response["status"] == "incomplete"
+    assert result.response["output"][0]["content"][0]["text"] == "hello"
+    assert result.response["output"][1]["arguments"] == '{"q":1}'
 
 
 def test_native_nonstream_failover_uses_request_executor():

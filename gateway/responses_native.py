@@ -1,0 +1,101 @@
+"""原生 Responses 流的事实聚合。
+
+本模块只负责把 Responses 原始 event 累积为可供 adapter 组装的事实，不负责
+HTTP/SSE 传输、候选切换或对外响应编码。这样原生流式和“上游 SSE 聚合为非流式”
+两条入口共享同一套 output/tool/reasoning 语义。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+
+@dataclass(slots=True)
+class NativeResponsesResult:
+    """一段原生 Responses 流的聚合结果。"""
+
+    raw_events: list[dict] = field(default_factory=list)
+    response: dict = field(default_factory=dict)
+    text_parts: list[str] = field(default_factory=list)
+    reasoning_parts: list[str] = field(default_factory=list)
+    tool_calls: list[dict] = field(default_factory=list)
+    generation_id: str = ""
+    error: str = ""
+
+
+class NativeResponsesAccumulator:
+    """将 Responses event 统一累积为原生结果事实。"""
+
+    def __init__(self, error_from_chunk: Callable[[dict], str | None]):
+        self.result = NativeResponsesResult()
+        self._error_from_chunk = error_from_chunk
+
+    def consume(self, chunk: dict) -> None:
+        result = self.result
+        result.raw_events.append(chunk)
+        if not result.generation_id:
+            result.generation_id = str(
+                (chunk.get("response") or {}).get("id")
+                or chunk.get("id")
+                or ""
+            )
+
+        error = self._error_from_chunk(chunk)
+        if error:
+            result.error = error
+
+        typ = str(chunk.get("type") or "")
+        if typ == "response.output_text.delta":
+            result.text_parts.append(str(chunk.get("delta") or ""))
+        elif typ in {
+            "response.reasoning_summary_text.delta",
+            "response.reasoning.delta",
+            "response.reasoning_text.delta",
+        }:
+            result.reasoning_parts.append(str(chunk.get("delta") or ""))
+        elif typ == "response.output_item.added":
+            item = chunk.get("item") or {}
+            if item.get("type") == "function_call":
+                result.tool_calls.append({
+                    "id": item.get("id", ""),
+                    "call_id": item.get("call_id", ""),
+                    "type": "function",
+                    "function": {
+                        "name": item.get("name", ""),
+                        "arguments": "",
+                    },
+                })
+        elif typ == "response.function_call_arguments.delta" and result.tool_calls:
+            result.tool_calls[-1]["function"]["arguments"] += str(
+                chunk.get("delta") or ""
+            )
+        elif typ in ("response.completed", "response.incomplete"):
+            result.response = dict(chunk.get("response") or {})
+
+    def finalize(self) -> NativeResponsesResult:
+        """补齐聚合响应；不伪造缺失的上游 response。"""
+        result = self.result
+        if not result.response and not result.error:
+            result.error = "上游未返回 response.completed"
+        if result.response and not result.response.get("output"):
+            output = []
+            text = "".join(result.text_parts)
+            if text:
+                output.append({
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text}],
+                })
+            for call in result.tool_calls:
+                fn = call.get("function") or {}
+                output.append({
+                    "type": "function_call",
+                    "id": call.get("id", ""),
+                    "call_id": call.get("call_id", ""),
+                    "name": fn.get("name", ""),
+                    "arguments": fn.get("arguments", ""),
+                })
+            result.response["output"] = output
+        return result

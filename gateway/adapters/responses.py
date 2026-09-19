@@ -25,6 +25,7 @@ from ..providers.openai_responses import (
     usage_from_responses,
 )
 from ..request_executor import RequestExecutor
+from ..responses_native import NativeResponsesAccumulator
 from ..settings import resolve_leaf_model
 from ..upstream_health import mark_failure as up_mark_failure
 from ..upstream_health import mark_success as up_mark_success
@@ -162,58 +163,19 @@ async def _collect_stream_as_response(chunks):
     这是传输能力适配：上游仍使用原生 Responses SSE，只有客户端明确要求
     `stream=false` 时才在网关边界聚合，不走 Chat Completions。
     """
-    raw_events = []
-    response = {}
-    text_parts = []
-    reasoning_parts = []
-    tool_calls = []
-    generation_id = ""
-    error = ""
+    accumulator = NativeResponsesAccumulator(_native_stream_error)
     async for chunk in chunks:
-        raw_events.append(chunk)
-        typ = str(chunk.get("type") or "")
-        if not generation_id:
-            generation_id = str((chunk.get("response") or {}).get("id") or chunk.get("id") or "")
-        if typ == "response.output_text.delta":
-            text_parts.append(str(chunk.get("delta") or ""))
-        elif typ in {"response.reasoning_summary_text.delta", "response.reasoning.delta",
-                     "response.reasoning_text.delta"}:
-            reasoning_parts.append(str(chunk.get("delta") or ""))
-        elif typ == "response.output_item.added":
-            item = chunk.get("item") or {}
-            if item.get("type") == "function_call":
-                tool_calls.append({
-                    "id": item.get("id", ""), "call_id": item.get("call_id", ""),
-                    "type": "function", "function": {
-                        "name": item.get("name", ""), "arguments": ""},
-                })
-        elif typ == "response.function_call_arguments.delta" and tool_calls:
-            tool_calls[-1]["function"]["arguments"] += str(chunk.get("delta") or "")
-        elif typ in ("response.completed", "response.incomplete"):
-            # response.incomplete 是「生成提前停止」的正常终态（常见 max_output_tokens 截断），
-            # 不是错误；照常收下 response 对象，保留已产出的内容与用量。
-            response = dict(chunk.get("response") or {})
-        elif typ == "error" or typ.endswith((".error", ".failed", ".cancelled")):
-            error = str((chunk.get("error") or {}).get("message") or "Responses 上游返回失败")
-    if not response:
-        return {}, raw_events, text_parts, reasoning_parts, tool_calls, generation_id, error or "上游未返回 response.completed"
-    # Codex backend 的 response.completed 在部分版本中 output=[]，但前面的
-    # output_text/tool-call 事件仍是完整的；为非流式客户端补齐标准 output。
-    if not response.get("output"):
-        output = []
-        text = "".join(text_parts)
-        if text:
-            output.append({"type": "message", "role": "assistant",
-                           "status": "completed", "content": [
-                               {"type": "output_text", "text": text}]})
-        for call in tool_calls:
-            fn = call.get("function") or {}
-            output.append({"type": "function_call", "id": call.get("id", ""),
-                           "call_id": call.get("call_id", ""),
-                           "name": fn.get("name", ""),
-                           "arguments": fn.get("arguments", "")})
-        response["output"] = output
-    return response, raw_events, text_parts, reasoning_parts, tool_calls, generation_id, error
+        accumulator.consume(chunk)
+    result = accumulator.finalize()
+    return (
+        result.response,
+        result.raw_events,
+        result.text_parts,
+        result.reasoning_parts,
+        result.tool_calls,
+        result.generation_id,
+        result.error,
+    )
 
 
 def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, preset: str,
@@ -404,12 +366,7 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
     config = resolve_channel(dict(config))
     config["_request_id"] = rid
     start = time.time()
-    raw_events: list[dict] = []
-    text_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    tool_calls: list[dict] = []
-    response: dict = {}
-    generation_id = ""
+    accumulator = NativeResponsesAccumulator(_native_stream_error)
     state = {"status": "ok", "error": "", "ttft": None, "completed": False}
     lifecycle = RequestLifecycle(RequestContext(
         request_id=rid,
@@ -432,7 +389,7 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
     active_provider_name = provider_name
 
     async def generate():
-        nonlocal response, generation_id, active_config, active_provider_name
+        nonlocal active_config, active_provider_name
         try:
             async def raw_stream(current_provider, current_config):
                 async for chunk in current_provider.raw_stream(current_config, data):
@@ -446,32 +403,14 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
             ):
                 active_config = executor.current_config or active_config
                 active_provider_name = executor.current_provider_name or active_provider_name
-                raw_events.append(chunk)
+                accumulator.consume(chunk)
                 typ = str(chunk.get("type") or "")
-                if not generation_id:
-                    generation_id = str((chunk.get("response") or {}).get("id") or chunk.get("id") or "")
                 if state["ttft"] is None and typ in {
                     "response.output_text.delta", "response.reasoning_summary_text.delta",
                     "response.reasoning.delta", "response.function_call_arguments.delta",
                 }:
                     state["ttft"] = round(max(0.0, time.time() - start), 3)
-                if typ == "response.output_text.delta":
-                    text_parts.append(str(chunk.get("delta") or ""))
-                elif typ in {"response.reasoning_summary_text.delta", "response.reasoning.delta",
-                             "response.reasoning_text.delta"}:
-                    reasoning_parts.append(str(chunk.get("delta") or ""))
-                elif typ == "response.function_call_arguments.delta" and tool_calls:
-                    tool_calls[-1]["function"]["arguments"] += str(chunk.get("delta") or "")
-                elif typ == "response.output_item.added":
-                    item = chunk.get("item") or {}
-                    if item.get("type") == "function_call":
-                        tool_calls.append({
-                            "id": item.get("id", ""), "call_id": item.get("call_id", ""),
-                            "type": "function", "function": {
-                                "name": item.get("name", ""), "arguments": ""},
-                        })
                 elif typ == "response.completed":
-                    response = chunk.get("response") or {}
                     state["completed"] = True
                 stream_error = _native_stream_error(chunk)
                 if stream_error:
@@ -496,14 +435,16 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
         finally:
             active_config = executor.current_config or active_config
             active_provider_name = executor.current_provider_name or active_provider_name
+            result = accumulator.result
             _native_log(
                 rid=rid, data=data, config=active_config, provider_name=active_provider_name,
                 preset=preset, upstream_url=_native_upstream_url(active_config),
                 payload={**data, "model": active_config.get("model_name", data.get("model")), "stream": True},
-                raw_events=raw_events, status=state["status"], error=state["error"],
-                start=start, ttft=state["ttft"], response=response,
-                text_parts=text_parts, reasoning_parts=reasoning_parts,
-                tool_calls=tool_calls, generation_id=generation_id, lifecycle=lifecycle,
+                raw_events=result.raw_events, status=state["status"], error=state["error"],
+                start=start, ttft=state["ttft"], response=result.response,
+                text_parts=result.text_parts, reasoning_parts=result.reasoning_parts,
+                tool_calls=result.tool_calls, generation_id=result.generation_id,
+                lifecycle=lifecycle,
                 health_marked=False,
             )
 
