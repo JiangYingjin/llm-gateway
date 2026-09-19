@@ -13,7 +13,6 @@
 走 WebSocketTransport（连接池 + previous_response_id 增量续聊 + auto 降级），两者产同一事件流。
 """
 
-import asyncio
 import base64
 import json
 import logging
@@ -41,18 +40,20 @@ from .transport import (
     SSETransport,
     UpstreamHTTPError,
     FirstEventTimeoutError,
-    aiter_first_event_timeout,
 )
-from .ws_transport import (
-    WS_POOL, WebSocketTransport, record_ws_fallback,
+from .ws_transport import WS_POOL
+from .ws_transport import record_ws_fallback as _record_ws_fallback
+from .responses_transport import (
+    ResponsesTransportPlan,
+    ResponsesWebSocketRunner,
+    WS_STATS as _WS_STATS,
 )
-from .responses_transport import ResponsesTransportPlan
+
+# 保留 PROP-082/084 的诊断导出名；实际状态和计数由传输策略模块维护。
+record_ws_fallback = _record_ws_fallback
+WS_STATS = _WS_STATS
 
 logger = logging.getLogger(__name__)
-
-# WS 传输观测（PROP-082 §8）：增量/全量请求、连接复用/新建、降级计数
-WS_STATS = {"requests": 0, "delta_requests": 0, "full_requests": 0,
-            "connections_reused": 0, "connections_created": 0, "fallbacks": 0}
 
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
@@ -710,144 +711,23 @@ class OpenAIResponsesProtocol:
     async def _generate_ws(self, config: dict, base_url: str, model_name: str,
                            plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
         plan = plan or ResponsesTransportPlan.from_config(config, self.session)
-        auth_provider = build_credential_provider(config)
-        auth_headers = auth_provider.auth_headers(config)
-        account_id = auth_headers.get("chatgpt-account-id") or ""
-        request_id = _uuid7()  # Pi 用 uuidv7（时间有序）；session-id/x-client-request-id 同值
-        ws_headers = {
-            **auth_headers,
-            "OpenAI-Beta": "responses_websockets=2026-02-06",
-            "x-client-request-id": request_id,
-            "session-id": request_id,
-            "User-Agent": _pi_user_agent(),
-        }
-        upstream_path = config.get("path") or "/codex/responses"
-        if not upstream_path.startswith("/"):
-            upstream_path = "/" + upstream_path
-        ws_url = (base_url.replace("https://", "wss://").replace("http://", "ws://") + upstream_path)
-        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice,
-                                       session=self.session)
-        _proxy = config.get("proxy")
-        if _proxy == "":
-            _proxy = None
-        transport = WebSocketTransport(pool=WS_POOL)
-
-        def _connect_fail_event(err: Exception) -> Event:
-            """WS 建连失败统一事件（401 恢复失败也走此；auto 记 session 降级）。"""
-            logger.warning("Codex WS 建连失败（%s）: %s", self.session, err)
-            if plan.auto_fallback:
-                record_ws_fallback(self.session)
-                WS_STATS["fallbacks"] += 1
-            return Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 建连失败：{err}", None,
-                         {"phase": "before_emit"})
-
-        try:
-            ws_session = await transport.connect(
-                ws_url, ws_headers, self.session, account_id, _proxy,
-            )
-        except Exception as e:  # noqa: BLE001
-            # 服务端 401 token_expired（如套餐变更吊销旧 access）：本地 expires 可能未到、进程缓存
-            # 仍持旧 token。自动 force_refresh 覆盖缓存后重试一次；refresh 失败/不支持或重试仍败才报错。
-            refreshed = ""
-            if _is_ws_401(e):
-                try:
-                    refreshed = auth_provider.force_refresh()
-                except Exception as fe:  # noqa: BLE001
-                    logger.warning("Codex WS 401 强制刷新失败（%s）: %s", self.session, fe)
-            if refreshed:
-                logger.warning("Codex WS 401 token_expired → 强制刷新凭证后重试一次（%s）", self.session)
-                new_auth = auth_provider.auth_headers(config)
-                ws_headers.update({k: v for k, v in new_auth.items()
-                                   if k in ("Authorization", "chatgpt-account-id")})
-                account_id = new_auth.get("chatgpt-account-id") or account_id
-                try:
-                    ws_session = await transport.connect(
-                        ws_url, ws_headers, self.session, account_id, _proxy,
-                    )
-                except Exception as e2:  # noqa: BLE001
-                    yield _connect_fail_event(e2)
-                    return
-            else:
-                yield _connect_fail_event(e)
-                return
-
-        keep = True
-        released = {"v": False}
-
-        def _do_release(_keep: bool) -> None:
-            """幂等 release：避免 async gen 在消费端 break 后 finally 延迟导致连接 busy 残留。"""
-            if released["v"]:
-                return
-            released["v"] = True
-            transport.release(self.session, account_id, ws_session, keep=_keep)
-
-        try:
-            _reused = ws_session.reused
-            send_body = _build_cached_body(ws_session, payload) if self.session else payload
-            logger.info("Codex WS [%s] reuse=%s cont_before=%s prev=%s", self.session,
-                        _reused, bool(ws_session.continuation), bool(send_body.get("previous_response_id")))
-            WS_STATS["requests"] += 1
-            if send_body.get("previous_response_id"):
-                WS_STATS["delta_requests"] += 1
-            else:
-                WS_STATS["full_requests"] += 1
-            if _reused:
-                WS_STATS["connections_reused"] += 1
-            else:
-                WS_STATS["connections_created"] += 1
-            await transport.send(ws_session, send_body)
-
-            chunks = transport.stream(ws_session, idle_timeout=plan.ws_idle_timeout)
-            it = aiter_first_event_timeout(
-                _iter_responses_events(
-                    chunks, config=config, model_name=model_name,
-                    upstream_url=ws_url, payload=payload,
-                ),
-                plan.ttft_timeout,
-                error_message=f"Codex WS {plan.ttft_timeout:g}s 内未收到首个输出事件",
-            )
-            text_parts: list = []
-            tool_calls: list = []
-            reasoning_parts: list = []
-            gen_id = ""
-            try:
-                async for ev in it:
-                    # 收集增量续聊所需信息（text/tool_calls/reasoning/generation_id）
-                    if ev.kind is EventKind.TEXT_DELTA and ev.payload:
-                        text_parts.append(str(ev.payload))
-                    elif ev.kind is EventKind.TOOL_CALL_END and ev.payload:
-                        tool_calls.append(ev.payload)
-                    elif ev.kind is EventKind.REASONING_DELTA and ev.payload:
-                        reasoning_parts.append(str(ev.payload))
-                    elif ev.kind is EventKind.GENERATION_ID and ev.payload:
-                        gen_id = str(ev.payload)
-                    if ev.kind is EventKind.DONE:
-                        # ⚠️ 消费端可能在 DONE 后 break，async gen 停在 yield 处、finally
-                        # 延迟执行（连接 busy 残留）。故 continuation 更新与 release 都必须在
-                        # yield DONE 之前完成（幂等 release，finally 兜底）。
-                        if self.session and gen_id:
-                            ws_session.continuation = {
-                                "last_request_body": payload,
-                                "last_response_id": gen_id,
-                                "last_response_items": _output_to_input_items(
-                                    "".join(text_parts), tool_calls, "".join(reasoning_parts)),
-                            }
-                        _do_release(True)
-                    yield ev
-            except FirstEventTimeoutError as e:
-                raise TTFTTimeoutError(str(e)) from e
-        except Exception as e:  # noqa: BLE001
-            if ws_session.continuation:
-                ws_session.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）
-            keep = False
-            if plan.auto_fallback:
-                record_ws_fallback(self.session)
-                WS_STATS["fallbacks"] += 1
-            logger.warning("Codex WS 流失败（%s）: %s", self.session, e)
-            yield Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 请求失败：{e}", None,
-                        {"phase": "before_emit"})
-        finally:
-            _do_release(keep)
+        runner = ResponsesWebSocketRunner(
+            session=self.session,
+            messages=self.messages,
+            tools=self.tools,
+            tool_choice=self.tool_choice,
+            build_payload=_build_payload,
+            build_cached_body=_build_cached_body,
+            output_to_input_items=_output_to_input_items,
+            iter_events=_iter_responses_events,
+            credential_factory=build_credential_provider,
+            is_ws_401=_is_ws_401,
+            request_id_factory=_uuid7,
+            user_agent_factory=_pi_user_agent,
+            pool=WS_POOL,
+        )
+        async for event in runner.run(config, base_url, model_name, plan):
+            yield event
 
 
 # 兼容别名（PROP-070）
