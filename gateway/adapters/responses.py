@@ -31,9 +31,15 @@ class ResponseConversionError(ValueError):
     """Responses 兼容转换无法安全完成。"""
 
 
-def _encode_responses_for_chat(data: dict):
-    """统一完成 Responses → Canonical IR → Chat 的请求编码。"""
-    encoded = request_to_chat(responses_to_request(data))
+def _encode_responses_for_chat(data: dict, *, strict: bool = True):
+    """统一完成 Responses → Canonical IR → Chat 的请求编码。
+
+    strict=True（默认）：任何无法由 Chat 表达的 item 均拒绝（用于真正落到
+    Chat 兼容面的请求，避免静默丢失上下文）。
+    strict=False：仅用于路由探测——native Responses 叶子本会透传原始请求，
+    转换只为选叶子，item_reference 等原生概念可跳过而不影响路由结果。
+    """
+    encoded = request_to_chat(responses_to_request(data), strict=strict)
     if encoded.diagnostics:
         logger.warning(
             "Responses 兼容转换诊断: %s",
@@ -58,8 +64,13 @@ def _response_tools_to_chat(tools):
 
 
 def _route_response(data: dict, auth: str):
-    """复用现有模型路由，但不改变原始 Responses 请求。"""
-    route_body = _encode_responses_for_chat(data).body
+    """复用现有模型路由，但不改变原始 Responses 请求。
+
+    路由探测只关心「模型名 → 叶子」选择；native Responses 叶子（kimi/ds/codex 等）
+    的请求会原样透传，不需要 Chat 表达，故此处用宽松转换（strict=False）——
+    item_reference 等原生续聊 item 跳过即可，不应阻塞路由。
+    """
+    route_body = _encode_responses_for_chat(data, strict=False).body
     messages = route_body["messages"]
     route_body["stream"] = bool(data.get("stream", False))
     for key in ("temperature", "reasoning", "session_id", "user_id"):
@@ -356,6 +367,34 @@ def _native_upstream_url(config: dict) -> str:
     return f"{base}/{path.lstrip('/')}"
 
 
+def _strip_item_references(data: dict) -> dict:
+    """去除跨请求 `item_reference`（无状态续聊下引用无意义）。
+
+    zcode 等客户端会把上一轮 assistant 的 reasoning item 以 `item_reference`
+    引用回传。网关本身无状态（各请求独立，无 previous_response_id 透传），
+    任何无状态上游（如 Kimi coding 端点）都无法解析跨请求引用 → 400。
+    引用目标（function_call/function_call_output 等）已作为具体 item 携带，
+    剥离 item_reference 不丢失语义；引用内容（reasoning 文本）本就无法由
+    Chat/无状态 Responses 表达，丢弃不改变输出。
+    """
+    if not isinstance(data, dict):
+        return data
+    raw_input = data.get("input")
+    if not isinstance(raw_input, list) or data.get("previous_response_id"):
+        return data
+    if not any(
+        isinstance(item, dict) and item.get("type") == "item_reference"
+        for item in raw_input
+    ):
+        return data
+    result = dict(data)
+    result["input"] = [
+        item for item in raw_input
+        if not (isinstance(item, dict) and item.get("type") == "item_reference")
+    ]
+    return result
+
+
 async def openai_responses(request):
     if request.method != "POST":
         return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
@@ -364,6 +403,7 @@ async def openai_responses(request):
     except (TypeError, ValueError) as exc:
         return Response(f"无效的 JSON 请求：{exc}", status_code=400,
                         media_type="text/plain; charset=utf-8")
+    data = _strip_item_references(data)
     auth = request.headers.get("Authorization", "")
     try:
         _cc, provider, config, provider_name, preset = _route_response(data, auth)
@@ -385,14 +425,15 @@ async def openai_responses(request):
             request, data, provider, config, provider_name, preset,
             create_provider=create_provider, affinity_key=affinity_key,
         )
-    return await _compat_openai_responses(request)
+    return await _compat_openai_responses(request, data)
 
 
-async def _compat_openai_responses(request):
+async def _compat_openai_responses(request, data: dict | None = None):
     if request.method != "POST":
         return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
-    body = await request.body()
-    data = json.loads(body)
+    if data is None:
+        body = await request.body()
+        data = json.loads(body)
     auth = request.headers.get("Authorization", "")
 
     encoded = _encode_responses_for_chat(data)

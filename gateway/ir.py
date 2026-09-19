@@ -191,13 +191,24 @@ def _content_for_chat(item: CanonicalItem, diagnostics: list[ConversionDiagnosti
     return content
 
 
-def request_to_chat(request: CanonicalRequest) -> EncodedRequest:
+def request_to_chat(request: CanonicalRequest, *, strict: bool = True) -> EncodedRequest:
     messages: list[dict[str, Any]] = []
     diagnostics: list[ConversionDiagnostic] = []
     if request.instructions:
         messages.append({"role": "system", "content": request.instructions})
     for item in request.input_items:
         data = item.data
+        if item.type == "item_reference":
+            # item_reference 是 Responses 原生续聊机制（引用同一请求内/前序的 item），
+            # Chat 无对应表达。路由探测等非输出场景可安全跳过；严格场景（compat 面
+            # 真实转换）仍按 error 拒绝，避免静默丢失上下文。
+            if strict:
+                diagnostics.append(ConversionDiagnostic(
+                    "unsupported_item", f"不支持的 Responses item：{item.type}", item.type, "error"))
+            else:
+                diagnostics.append(ConversionDiagnostic(
+                    "item_reference_skipped", "item_reference 在 Chat 表达中跳过", item.type, "warning"))
+            continue
         if item.type == "message":
             message = {key: value for key, value in data.items() if key in {"role", "content", "name"}}
             message.setdefault("role", "user")
