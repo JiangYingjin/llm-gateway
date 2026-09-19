@@ -18,6 +18,7 @@ from ..events import Event, EventKind
 from ..secrets import RAWCHAT_API_KEY
 from .transport import (
     FirstEventTimeoutError,
+    HTTPTransport,
     SSETransport,
     TransportRequest,
     UpstreamHTTPError,
@@ -73,6 +74,123 @@ class ResponsesTransportPlan:
             ws_idle_timeout=float(config.get("ws_idle_timeout") or DEFAULT_WS_IDLE_TIMEOUT),
             auto_fallback=bool(configured == "auto" and oauth),
         )
+
+
+class ResponsesRawRunner:
+    """原生 Responses 请求运行器。
+
+    原生 `/v1/responses` 透传需要保留客户端 payload，只改写模型和 stream 标志；
+    认证头、请求压缩以及 HTTP/SSE 发送属于传输生命周期，不应继续由协议类维护。
+    """
+
+    def __init__(
+        self,
+        *,
+        session: str | None,
+        credential_factory: Callable,
+        user_agent_factory: Callable,
+        default_base_url: str,
+        api_key: str = RAWCHAT_API_KEY,
+    ):
+        self.session = session
+        self._credential_factory = credential_factory
+        self._user_agent_factory = user_agent_factory
+        self._default_base_url = default_base_url
+        self._api_key = api_key
+
+    def prepare(
+        self,
+        config: dict,
+        body: dict,
+        *,
+        stream: bool,
+    ) -> tuple[dict, dict, str, dict, bytes | None]:
+        """准备原生请求并返回兼容旧 facade 的五元组。"""
+        model_name = config.get("model_name")
+        if not model_name:
+            raise ValueError("model_name is required in config")
+
+        payload = dict(body)
+        payload["model"] = model_name
+        payload["stream"] = stream
+
+        base_url = (config.get("base_url") or self._default_base_url).rstrip("/")
+        upstream_path = config.get("path") or "/responses"
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
+        upstream_url = f"{base_url}{upstream_path}"
+
+        headers = {"Content-Type": "application/json"}
+        headers.update(config.get("_channel_headers") or {})
+        if stream:
+            headers["Accept"] = "text/event-stream"
+
+        zstd_body: bytes | None = None
+        if config.get("oauth_provider"):
+            # Codex backend 的默认字段只在缺省时补齐，原生客户端显式字段仍保留。
+            payload.setdefault("store", False)
+            payload.setdefault("include", ["reasoning.encrypted_content"])
+            payload.setdefault("text", {"verbosity": "low"})
+            payload.setdefault("tool_choice", "auto")
+            payload.setdefault("parallel_tool_calls", True)
+            # Codex backend 当前不接受 Responses 公共字段 max_output_tokens。
+            payload.pop("max_output_tokens", None)
+            provider = self._credential_factory(config)
+            headers.update(provider.auth_headers(config))
+            headers["OpenAI-Beta"] = "responses=experimental"
+            headers["User-Agent"] = self._user_agent_factory()
+            headers["Accept-Encoding"] = "gzip, deflate"
+            if self.session:
+                headers["session-id"] = self.session
+                headers["x-client-request-id"] = self.session
+            if config.get("use_zstd"):
+                try:
+                    import zstandard
+                except ModuleNotFoundError:
+                    logger.warning(
+                        "zstandard 未安装，Codex Responses 请求回退为未压缩 JSON"
+                    )
+                else:
+                    zstd_body = zstandard.ZstdCompressor(level=3).compress(
+                        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    )
+                    headers["Content-Encoding"] = "zstd"
+        else:
+            headers["Authorization"] = f"Bearer {config.get('api_key') or self._api_key}"
+
+        return config, payload, upstream_url, headers, zstd_body
+
+    async def stream(self, config: dict, body: dict) -> AsyncIterator[dict]:
+        """发送原生 Responses SSE 并产出上游 JSON event。"""
+        config, payload, upstream_url, headers, zstd_body = self.prepare(
+            config, body, stream=True,
+        )
+        proxy = config.get("proxy")
+        if proxy == "":
+            proxy = None
+        transport = SSETransport(
+            proxy=proxy,
+            connect_retries=0 if config.get("oauth_provider") else 2,
+        )
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+        async for chunk in transport.stream(request):
+            yield chunk
+
+    async def call(
+        self,
+        config: dict,
+        body: dict,
+    ) -> tuple[int, dict, bytes, dict, str]:
+        """发送原生 Responses 非流式请求并保留旧返回契约。"""
+        config, payload, upstream_url, headers, zstd_body = self.prepare(
+            config, body, stream=False,
+        )
+        proxy = config.get("proxy")
+        if proxy == "":
+            proxy = None
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+        status, response_headers, content = await HTTPTransport(proxy=proxy).request(request)
+        return status, response_headers, content, payload, upstream_url
 
 
 class ResponsesSSERunner:
