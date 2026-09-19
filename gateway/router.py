@@ -158,8 +158,8 @@ class ModelRouter:
             return self.RULES["ds"]
         if low == "ark" or low.startswith("ark-"):
             return self.RULES["ark"]
-        if low == "oc":
-            return self.RULES["oc"]
+        # if low == "oc":  # oc 通道停用（2026-09-19），走「未知前缀」兜底
+        #     return self.RULES["oc"]
         if low == "kimi":
             return self.RULES["kimi"]
         if low == "or":
