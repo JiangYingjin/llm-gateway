@@ -66,3 +66,95 @@ def test_request_lifecycle_records_aborted_termination():
 
     assert ctx.termination == "client_cancelled"
     assert ctx.attempt_history[-1]["status"] == "error"
+
+
+def test_native_log_computes_tps(monkeypatch):
+    import time
+    from gateway.observability_responses import record_native_response
+
+    captured_usage = []
+    monkeypatch.setattr(
+        "gateway.observability_responses.write_usage_log",
+        lambda **kwargs: captured_usage.append(kwargs),
+    )
+    monkeypatch.setattr("gateway.observability_responses.write_chat_log_mongo", lambda **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.stream_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.record_metric", lambda *args: None)
+
+    # 1. 正常流式：elapsed ~ 3.0s, ttft = 1.0s, completion_tokens = 100 -> tps = 50.0
+    start = time.time() - 3.0
+    record_native_response(
+        rid="rid-1",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=start,
+        ttft=1.0,
+        response={"usage": {"input_tokens": 10, "output_tokens": 100}},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+    )
+    assert len(captured_usage) == 1
+    call1 = captured_usage[0]
+    assert call1["completion_tokens"] == 100
+    assert call1["ttft"] == 1.0
+    assert call1["tps"] is not None
+    # elapsed is roughly 3.0, ttft is 1.0, gen_time ~ 2.0 -> tps ~ 50
+    assert 40.0 <= call1["tps"] <= 60.0
+
+    # 2. 非流式或未收到首字 (ttft is None) -> tps is None
+    captured_usage.clear()
+    record_native_response(
+        rid="rid-2",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": False},
+        raw_events=[],
+        status="ok",
+        error="",
+        start=time.time() - 2.0,
+        ttft=None,
+        response={"usage": {"input_tokens": 10, "output_tokens": 50}},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+    )
+    assert len(captured_usage) == 1
+    assert captured_usage[0]["tps"] is None
+
+    # 3. gen_time < 0.1 (如一次性吐出) -> 防御触发，tps is None
+    captured_usage.clear()
+    t_now = time.time()
+    record_native_response(
+        rid="rid-3",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=t_now - 1.05,
+        ttft=1.0,
+        response={"usage": {"input_tokens": 10, "output_tokens": 500}},
+        text_parts=[],
+        reasoning_parts=[],
+        tool_calls=[{"function": {"name": "test"}}],
+        health_marked=False,
+    )
+    assert len(captured_usage) == 1
+    assert captured_usage[0]["tps"] is None

@@ -133,13 +133,18 @@ def record_native_response(
             image_tokens = (usage.get("completion_tokens_details") or {}).get(
                 "image_tokens", 0,
             ) or 0
+            tps = None
+            if ttft is not None and elapsed is not None:
+                gen_time = elapsed - ttft
+                if gen_time >= 0.1 and comp_tok > 0:
+                    tps = round(comp_tok / gen_time, 3)
             write_usage_log(
                 model_name=data.get("model", ""),
                 prompt_tokens=usage["prompt_tokens"],
                 completion_tokens=comp_tok,
                 ttft=ttft,
                 elapsed_time=elapsed,
-                tps=None,
+                tps=tps,
                 cost_usd=cb.get("total_usd", 0),
                 cost_prompt_usd=cpu,
                 cost_completion_usd=cb.get("completion_usd", 0),
