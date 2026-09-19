@@ -153,17 +153,21 @@ def _pricing_kimi_k3_api(in_toks, out_toks, cr=0):
             "cache_read_usd": 0.30e-6 * cr}
 
 
-def _pricing_kimi_k27_api(in_toks, out_toks, cr=0):
-    """Kimi K2.7 Code API 参考价（USD/M tokens，官方当前价）。"""
+def _pricing_kimi_k28_api(in_toks, out_toks, cr=0):
+    """Kimi K2.8 API 参考价（USD/M tokens）。
+
+    Moonshot 未公布 K2.8 单独 API 价，按 K2.7 Code 原档沿用；
+    官方确认 K2.8 继续复用上游模型 ID kimi-for-coding，订阅额度扣减口径不变。
+    """
     i = in_toks - cr
     return {"total_usd": 0.95e-6 * i + 4.0e-6 * out_toks + 0.19e-6 * cr,
             "input_usd": 0.95e-6 * i, "completion_usd": 4.0e-6 * out_toks,
             "cache_read_usd": 0.19e-6 * cr}
 
 
-def _pricing_kimi_k27_highspeed(in_toks, out_toks, cr=0):
-    """Kimi K2.7 HighSpeed：按 Coding Plan 3 倍额度折算 API 参考价。"""
-    cost = _pricing_kimi_k27_api(in_toks, out_toks, cr)
+def _pricing_kimi_k28_highspeed(in_toks, out_toks, cr=0):
+    """Kimi K2.8 HighSpeed：按 Coding Plan 3 倍额度折算 API 参考价。"""
+    cost = _pricing_kimi_k28_api(in_toks, out_toks, cr)
     return {key: value * 3 for key, value in cost.items()}
 
 
@@ -196,8 +200,8 @@ MODEL_ALIASES = {
     "ark/jiangyj": "ark-jiangyj/dsv4f",
     "ark/feishu": "ark-feishu/dsv4f",
     "ark/doubao": "ark-doubao/dsv4f",
-    "kimi": "kimi/k2.7",
-    "kimi/k2.7-fast": "kimi/k2.7-highspeed",
+    "kimi": "kimi/k2.8",
+    "kimi/k2.8-fast": "kimi/k2.8-highspeed",
     # "ark/zdht": "ark-zdht/dsv4f",  # zdht 账号停用（2026-09-05），恢复见候选处注释
     "glmf": "glm53f",
     "qwenf": "qwen38f",
@@ -268,10 +272,13 @@ MODEL_CONFIGS = {
                 "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
     "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
                      "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
-    "kimi/k2.7": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
-                  "pricing": _pricing_kimi_k27_api, "input_modalities": TEXT_IMAGE},
-    "kimi/k2.7-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
-                             "pricing": _pricing_kimi_k27_highspeed, "input_modalities": TEXT_IMAGE},
+    # Kimi K2.8 Preview（2026-09-11）：Moonshot 将既有上游 ID kimi-for-coding 原位升级为
+    # K2.8 Preview（上下文 256K→1M，新增 low/high/max 可调 thinking 档位，默认 max）。
+    # 上游 ID 不变，网关只更新逻辑模型名；旧名 kimi/k2.7* 自本提交起不再暴露。
+    "kimi/k2.8": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
+                  "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_api, "input_modalities": TEXT_IMAGE},
+    "kimi/k2.8-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
+                             "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_highspeed, "input_modalities": TEXT_IMAGE},
     # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
     #                     "channel": "ark-zdht",
     #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
@@ -463,7 +470,7 @@ MODEL_CONFIGS["aicm/sol"] = {
 # 的模型；上游故障（terra/sol/aicm → 401）与非工具型（lite/think → 500）不收录。
 CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
-    "kimi/k3", "kimi/k3-256k", "kimi/k2.7", "kimi/k2.7-fast", "kimi/k2.7-highspeed",
+    "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",

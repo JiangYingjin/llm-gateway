@@ -39,7 +39,7 @@ TEXT_ONLY_MODELS = [
 IMAGE_MODELS = [
     "oc/dsv4f", "or/dsv4f", "ds/flash",          # DeepSeek V4.1 Flash 多模态
     "flash", "think", "lite", "lite-preview", "flash:or", "lite:or", "lite-preview:or",
-    "kimi/k3", "kimi/k3-256k", "kimi/k2.7", "kimi/k2.7-highspeed",
+    "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "spark", "auto",
     "luna", "or/luna", "codex-jyjcx/luna", "codex-cpa/luna",
     "terra", "sol", "aicm/terra", "aicm/sol",
