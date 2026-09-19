@@ -7,12 +7,22 @@ SSE/WS，以及首事件超时、首事件重试和 WS 空闲超时等传输策�
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import AsyncIterator, Callable
 
+import httpx
+
 from ..events import Event, EventKind
-from .transport import TransportRequest, aiter_first_event_timeout
+from ..secrets import RAWCHAT_API_KEY
+from .transport import (
+    FirstEventTimeoutError,
+    SSETransport,
+    TransportRequest,
+    UpstreamHTTPError,
+    aiter_first_event_timeout,
+)
 from .ws_transport import (
     WS_POOL,
     WebSocketPool,
@@ -63,6 +73,197 @@ class ResponsesTransportPlan:
             ws_idle_timeout=float(config.get("ws_idle_timeout") or DEFAULT_WS_IDLE_TIMEOUT),
             auto_fallback=bool(configured == "auto" and oauth),
         )
+
+
+class ResponsesSSERunner:
+    """OpenAI Responses SSE 请求运行器。
+
+    运行器负责 Responses SSE 的认证头、请求压缩、连接重试、首事件重试和传输错误
+    转换；协议层只注入 payload 构造与 JSON chunk→Event 的语义解析器。
+    """
+
+    def __init__(
+        self,
+        *,
+        session: str | None,
+        messages: list,
+        tools: list,
+        tool_choice: str,
+        build_payload: Callable,
+        iter_events: Callable,
+        credential_factory: Callable,
+        user_agent_factory: Callable,
+        stream_log: Callable,
+        upstream_error_type: type[Exception],
+        api_key: str = RAWCHAT_API_KEY,
+    ):
+        self.session = session
+        self.messages = messages
+        self.tools = tools
+        self.tool_choice = tool_choice
+        self._build_payload = build_payload
+        self._iter_events = iter_events
+        self._credential_factory = credential_factory
+        self._user_agent_factory = user_agent_factory
+        self._stream_log = stream_log
+        self._upstream_error_type = upstream_error_type
+        self._api_key = api_key
+
+    async def run(
+        self,
+        config: dict,
+        base_url: str,
+        model_name: str,
+        plan: ResponsesTransportPlan,
+    ) -> AsyncIterator[Event]:
+        payload = await self._build_payload(
+            config, model_name, self.messages, self.tools, self.tool_choice,
+            session=self.session,
+        )
+        upstream_path = config.get("path") or "/responses"
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
+        upstream_url = f"{base_url}{upstream_path}"
+        headers = {"Content-Type": "application/json"}
+        zstd_body: bytes | None = None
+        if config.get("oauth_provider"):
+            provider = self._credential_factory(config)
+            headers.update(provider.auth_headers(config))
+            headers["OpenAI-Beta"] = "responses=experimental"
+            headers["Accept"] = "text/event-stream"
+            headers["User-Agent"] = self._user_agent_factory()
+            headers["Accept-Encoding"] = "gzip, deflate"
+            if self.session:
+                headers["session-id"] = self.session
+                headers["x-client-request-id"] = self.session
+            if config.get("use_zstd"):
+                try:
+                    import zstandard
+                except ModuleNotFoundError:
+                    logger.warning(
+                        "zstandard 未安装，Codex Responses 请求回退为未压缩 JSON"
+                    )
+                else:
+                    zstd_body = zstandard.ZstdCompressor(level=3).compress(
+                        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    )
+                    headers["Content-Encoding"] = "zstd"
+        else:
+            headers["Authorization"] = f"Bearer {config.get('api_key') or self._api_key}"
+
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+        proxy = config.get("proxy")
+        if proxy == "":
+            proxy = None
+
+        async def run_once() -> AsyncIterator[Event]:
+            transport = SSETransport(
+                proxy=proxy,
+                connect_retries=plan.sse_connect_retries,
+            )
+            try:
+                chunks = self._iter_events(
+                    transport.stream_with_first_event_retry(
+                        request,
+                        first_event_timeout=plan.ttft_timeout,
+                        first_event_retries=plan.ttft_retries,
+                    ),
+                    config=config,
+                    model_name=model_name,
+                    upstream_url=upstream_url,
+                    payload=payload,
+                )
+                async for event in chunks:
+                    yield event
+            except UpstreamHTTPError as exc:
+                error = f"OpenAIResponses API error ({exc.status}): {exc.body[:500]}"
+                logger.error(error)
+                self._stream_log(
+                    "openai-responses", config, model_name, upstream_url, payload,
+                    status_code=exc.status,
+                    raw_events=[{"raw": exc.body[:2000]}],
+                    error_message=error,
+                )
+                yield Event(EventKind.UPSTREAM_ERROR, error, None, {"phase": "before_emit"})
+
+        try:
+            while True:
+                try:
+                    async for event in run_once():
+                        yield event
+                    break
+                except FirstEventTimeoutError as exc:
+                    logger.warning(
+                        "OpenAIResponses 首事件超时，传输层重试耗尽: %s", exc,
+                    )
+                    yield Event(
+                        EventKind.UPSTREAM_ERROR,
+                        f"上游 Responses 请求失败：{exc}",
+                        None,
+                        {"phase": "before_emit"},
+                    )
+                    self._stream_log(
+                        "openai-responses", config, model_name, upstream_url, payload,
+                        status_code=500,
+                        error_message=str(exc),
+                    )
+                    return
+        except (httpx.HTTPError, OSError) as exc:
+            logger.warning("OpenAIResponses 流式响应中断: %s", exc)
+            yield Event(
+                EventKind.UPSTREAM_ERROR,
+                f"上游 Responses 请求失败：{exc}",
+                None,
+                {"phase": "before_emit"},
+            )
+            self._stream_log(
+                "openai-responses", config, model_name, upstream_url, payload,
+                status_code=500,
+                error_message=str(exc),
+            )
+        except Exception as exc:
+            if isinstance(exc, self._upstream_error_type):
+                logger.warning("OpenAIResponses 流式响应中断: %s", exc)
+                yield Event(
+                    EventKind.UPSTREAM_ERROR,
+                    f"上游 Responses 请求失败：{exc}",
+                    None,
+                    {"phase": "before_emit"},
+                )
+                self._stream_log(
+                    "openai-responses", config, model_name, upstream_url, payload,
+                    status_code=500,
+                    error_message=str(exc),
+                )
+                return
+            raise
+
+
+class ResponsesTransportDispatcher:
+    """按传输计划选择请求运行器，协议层不再直接分支 SSE/WS。"""
+
+    def __init__(self, *, sse_runner: ResponsesSSERunner,
+                 websocket_runner: "ResponsesWebSocketRunner",
+                 session: str | None):
+        self._sse_runner = sse_runner
+        self._websocket_runner = websocket_runner
+        self._session = session
+
+    async def run(
+        self,
+        config: dict,
+        base_url: str,
+        model_name: str,
+        plan: ResponsesTransportPlan,
+    ) -> AsyncIterator[Event]:
+        if plan.kind == "websocket":
+            runner = self._websocket_runner
+        else:
+            if config.get("oauth_provider") and config.get("transport") == "auto" and self._session:
+                logger.info("Codex WS 已降级或不可用（session=%s），走 SSE", self._session)
+            runner = self._sse_runner
+        async for event in runner.run(config, base_url, model_name, plan):
+            yield event
 
 
 # WS 传输观测（兼容 PROP-082/084 原有导出名）。计数由请求运行器维护，协议类不再

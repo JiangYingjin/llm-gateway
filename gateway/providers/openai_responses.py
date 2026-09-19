@@ -38,14 +38,16 @@ from .channel import resolve_channel
 from .transport import (
     HTTPTransport,
     SSETransport,
-    UpstreamHTTPError,
     FirstEventTimeoutError,
     TransportRequest,
+    UpstreamHTTPError as _UpstreamHTTPError,
 )
 from .ws_transport import WS_POOL
 from .ws_transport import record_ws_fallback as _record_ws_fallback
 from .responses_transport import (
     ResponsesTransportPlan,
+    ResponsesSSERunner,
+    ResponsesTransportDispatcher,
     ResponsesWebSocketRunner,
     WS_STATS as _WS_STATS,
 )
@@ -73,6 +75,8 @@ class UpstreamResponsesError(RuntimeError):
 
 
 TTFTTimeoutError = FirstEventTimeoutError
+# 保留旧模块导出，供 Responses adapter 的错误兼容分支使用。
+UpstreamHTTPError = _UpstreamHTTPError
 
 
 def _sse_error_message(chunk: dict) -> str | None:
@@ -598,121 +602,23 @@ class OpenAIResponsesProtocol:
         status, response_headers, content = await HTTPTransport(proxy=proxy).request(request)
         return status, response_headers, content, payload, upstream_url
 
-    async def generate(self, config: dict) -> AsyncIterator[Event]:
-        config = resolve_channel(config)
-        base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
-        model_name = config.get("model_name")
-        if not model_name:
-            raise ValueError("model_name is required in config")
+    def _build_sse_runner(self) -> ResponsesSSERunner:
+        return ResponsesSSERunner(
+            session=self.session,
+            messages=self.messages,
+            tools=self.tools,
+            tool_choice=self.tool_choice,
+            build_payload=_build_payload,
+            iter_events=_iter_responses_events,
+            credential_factory=build_credential_provider,
+            user_agent_factory=_pi_user_agent,
+            stream_log=stream_log,
+            upstream_error_type=UpstreamResponsesError,
+            api_key=RAWCHAT_API_KEY,
+        )
 
-        plan = ResponsesTransportPlan.from_config(config, self.session)
-        if plan.kind == "websocket":
-            async for ev in self._generate_ws(config, base_url, model_name, plan):
-                yield ev
-            return
-        if config.get("oauth_provider") and config.get("transport") == "auto" and self.session:
-            logger.info("Codex WS 已降级或不可用（session=%s），走 SSE", self.session)
-        async for ev in self._generate_sse(config, base_url, model_name, plan):
-            yield ev
-
-    # ---- SSE 路径（P3 起经 SSETransport，行为与历史一致）----
-
-    async def _generate_sse(self, config: dict, base_url: str, model_name: str,
-                            plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
-        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
-        api_key = config.get("api_key") or RAWCHAT_API_KEY
-        payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice,
-                                       session=self.session)
-
-        upstream_path = config.get("path") or "/responses"
-        if not upstream_path.startswith("/"):
-            upstream_path = "/" + upstream_path
-        upstream_url = f"{base_url}{upstream_path}"
-        headers = {"Content-Type": "application/json"}
-        zstd_body: bytes | None = None
-        if config.get("oauth_provider"):
-            # Codex 等 OAuth 订阅上游（PROP-081/084）：CredentialProvider 动态取认证头（过期自动刷新）
-            provider = build_credential_provider(config)
-            headers.update(provider.auth_headers(config))
-            headers["OpenAI-Beta"] = "responses=experimental"
-            headers["Accept"] = "text/event-stream"
-            headers["User-Agent"] = _pi_user_agent()
-            headers["Accept-Encoding"] = "gzip, deflate"  # 对齐 Pi/Node fetch（httpx 默认会多 br/zstd）
-            if self.session:
-                # Pi 实测（劫持）：SSE session-id/x-client-request-id = session id 原值
-                headers["session-id"] = self.session
-                headers["x-client-request-id"] = self.session
-            # 复刻 Pi REQUEST_COMPRESSION_ZSTD_LEVEL=3：请求体 zstd 压缩（use_zstd 通道位）
-            if config.get("use_zstd"):
-                try:
-                    import zstandard
-                except ModuleNotFoundError:
-                    logger.warning("zstandard 未安装，Codex Responses 请求回退为未压缩 JSON")
-                else:
-                    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                    zstd_body = zstandard.ZstdCompressor(level=3).compress(raw)
-                    headers["Content-Encoding"] = "zstd"
-        else:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        request = TransportRequest(upstream_url, headers, payload, zstd_body)
-
-        async def _run_once() -> AsyncIterator[Event]:
-            """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
-            _proxy = config.get("proxy")
-            if _proxy == "":
-                _proxy = None  # ""=直连（resolve_channel 保留）；None 或缺省=保持历史默认直连
-            # Codex 对齐 Pi 无建连重试（fetch 单次）；其它协议保持网关默认重试
-            transport = SSETransport(proxy=_proxy, connect_retries=plan.sse_connect_retries)
-            try:
-                chunks = _iter_responses_events(
-                    transport.stream_with_first_event_retry(
-                        request,
-                        first_event_timeout=plan.ttft_timeout,
-                        first_event_retries=plan.ttft_retries,
-                    ),
-                    config=config, model_name=model_name, upstream_url=upstream_url, payload=payload)
-                async for item in chunks:
-                    yield item
-            except UpstreamHTTPError as e:
-                err = f"OpenAIResponses API error ({e.status}): {e.body[:500]}"
-                logger.error(err)
-                stream_log("openai-responses", config, model_name, upstream_url, payload,
-                           status_code=e.status, raw_events=[{"raw": e.body[:2000]}],
-                           error_message=err)
-                yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
-                return
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
-                    httpx.RemoteProtocolError):
-                # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
-                raise
-
-        try:
-            while True:
-                try:
-                    async for item in _run_once():
-                        yield item
-                    break
-                except TTFTTimeoutError as e:
-                    logger.warning("OpenAIResponses 首事件超时，传输层重试耗尽: %s", e)
-                    yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
-                                {"phase": "before_emit"})
-                    stream_log("openai-responses", config, model_name, upstream_url, payload,
-                               status_code=500, error_message=str(e))
-                    return
-        except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
-            logger.warning("OpenAIResponses 流式响应中断: %s", e)
-            yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
-                        {"phase": "before_emit"})
-            stream_log("openai-responses", config, model_name, upstream_url, payload,
-                       status_code=500, error_message=str(e))
-
-# ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
-
-    async def _generate_ws(self, config: dict, base_url: str, model_name: str,
-                           plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
-        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
-        runner = ResponsesWebSocketRunner(
+    def _build_ws_runner(self) -> ResponsesWebSocketRunner:
+        return ResponsesWebSocketRunner(
             session=self.session,
             messages=self.messages,
             tools=self.tools,
@@ -727,6 +633,41 @@ class OpenAIResponsesProtocol:
             user_agent_factory=_pi_user_agent,
             pool=WS_POOL,
         )
+
+    def _build_transport_dispatcher(self) -> ResponsesTransportDispatcher:
+        return ResponsesTransportDispatcher(
+            sse_runner=self._build_sse_runner(),
+            websocket_runner=self._build_ws_runner(),
+            session=self.session,
+        )
+
+    async def generate(self, config: dict) -> AsyncIterator[Event]:
+        config = resolve_channel(config)
+        base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
+        model_name = config.get("model_name")
+        if not model_name:
+            raise ValueError("model_name is required in config")
+
+        plan = ResponsesTransportPlan.from_config(config, self.session)
+        dispatcher = self._build_transport_dispatcher()
+        async for event in dispatcher.run(config, base_url, model_name, plan):
+            yield event
+
+    # ---- SSE 路径（P3 起经 SSETransport，行为与历史一致）----
+
+    async def _generate_sse(self, config: dict, base_url: str, model_name: str,
+                            plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
+        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
+        runner = self._build_sse_runner()
+        async for event in runner.run(config, base_url, model_name, plan):
+            yield event
+
+# ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
+
+    async def _generate_ws(self, config: dict, base_url: str, model_name: str,
+                           plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
+        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
+        runner = self._build_ws_runner()
         async for event in runner.run(config, base_url, model_name, plan):
             yield event
 
