@@ -110,6 +110,62 @@ def test_native_nonstream_failover_uses_request_executor():
     asyncio.run(scenario())
 
 
+def test_native_oauth_nonstream_stream_uses_request_executor():
+    class _OAuthStreamProvider(OpenAIResponsesProtocol):
+        def __init__(self, name):
+            super().__init__(ProtocolContext(messages=[], tools=[]))
+            self.name = name
+            self.calls = 0
+
+        async def raw_stream(self, config, body):
+            self.calls += 1
+            if self.name == "first":
+                raise RuntimeError("HTTP 429")
+            yield {"type": "response.created", "response": {"id": "oauth-resp"}}
+            yield {"type": "response.output_text.delta", "delta": "oauth"}
+            yield {"type": "response.completed", "response": {
+                "id": "oauth-resp", "status": "completed", "output": [],
+            }}
+
+    async def scenario():
+        first = _OAuthStreamProvider("first")
+        second = _OAuthStreamProvider("second")
+        first_cfg = {
+            "_leaf_model": "first", "channel": "channel-a", "protocol": "openai-responses",
+            "candidates": ["first", "second"], "model_name": "first-model",
+            "oauth_provider": "openai-codex",
+        }
+        second_cfg = {
+            "_leaf_model": "second", "channel": "channel-b", "protocol": "openai-responses",
+            "model_name": "second-model", "oauth_provider": "openai-codex",
+        }
+        original_log = adapter._native_log
+        adapter._native_log = lambda **kwargs: None
+        try:
+            with mock.patch("gateway.request_executor.next_failover", return_value=(second_cfg, "openai-responses")), \
+                 mock.patch("gateway.request_executor.up_mark_failure"), \
+                 mock.patch("gateway.request_executor.up_mark_success"), \
+                 mock.patch("gateway.adapters.responses.resolve_channel", side_effect=lambda cfg: dict(cfg)):
+                response = await adapter._native_nonstream(
+                    None,
+                    {"model": "demo", "input": [], "stream": False},
+                    first,
+                    first_cfg,
+                    "openai-responses",
+                    "",
+                    create_provider=lambda _protocol, _config: second,
+                    affinity_key=lambda: None,
+                )
+            assert response.status_code == 200
+            assert first.calls == 1
+            assert second.calls == 1
+            assert json.loads(response.body)["id"] == "oauth-resp"
+        finally:
+            adapter._native_log = original_log
+
+    asyncio.run(scenario())
+
+
 def test_native_stream_failover_before_output_uses_request_executor():
     class _StreamProvider(OpenAIResponsesProtocol):
         def __init__(self, name):
