@@ -5,7 +5,7 @@ SSE chunk 流、TTFT、关流；协议层只做 payload 构造与 chunk 解析�
 
 - SSETransport：httpx 流式 + SSE chunk 产出（当前唯一实现，从 openai_chat/openai_responses 抽出）
 - HTTPTransport：HTTP JSON/字节请求，返回状态、响应头和 body（原生 Responses 非流式）
-- WebSocketTransport：PROP-082（连接池 + previous_response_id 增量续聊）作为第二成员（预留接口）
+- WebSocketTransport：PROP-082（连接池 + previous_response_id 增量续聊）的请求级会话封装，见 ``ws_transport.py``
 
 设计：协议×传输可组合（openai-responses×SSE / openai-responses×WS / openai-chat×SSE ...）。
 """
