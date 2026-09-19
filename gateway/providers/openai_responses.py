@@ -38,14 +38,11 @@ from .base import (
 from .channel import resolve_channel
 from .transport import SSETransport, UpstreamHTTPError
 from .ws_transport import (
-    WS_POOL, aiter_ws_json, is_ws_fallback, record_ws_fallback,
+    WS_POOL, aiter_ws_json, record_ws_fallback,
 )
+from .responses_transport import ResponsesTransportPlan
 
 logger = logging.getLogger(__name__)
-
-_TTFT_TIMEOUT = 8.0
-_TTFT_RETRIES = 8
-_WS_IDLE_TIMEOUT = 300.0  # WS 事件间空闲上限（秒）
 
 # WS 传输观测（PROP-082 §8）：增量/全量请求、连接复用/新建、降级计数
 WS_STATS = {"requests": 0, "delta_requests": 0, "full_requests": 0,
@@ -611,23 +608,21 @@ class OpenAIResponsesProtocol:
         if not model_name:
             raise ValueError("model_name is required in config")
 
-        transport = config.get("transport") or "sse"
-        is_codex = bool(config.get("oauth_provider"))
-        use_ws = is_codex and transport in ("websocket", "auto")
-        if use_ws and transport == "auto" and self.session and is_ws_fallback(self.session):
-            # session 级降级：该 session WS 已失败 → 直接走 SSE
-            logger.info("Codex WS 已降级（session=%s），走 SSE", self.session)
-            use_ws = False
-        if use_ws:
-            async for ev in self._generate_ws(config, base_url, model_name):
+        plan = ResponsesTransportPlan.from_config(config, self.session)
+        if plan.kind == "websocket":
+            async for ev in self._generate_ws(config, base_url, model_name, plan):
                 yield ev
             return
-        async for ev in self._generate_sse(config, base_url, model_name):
+        if config.get("oauth_provider") and config.get("transport") == "auto" and self.session:
+            logger.info("Codex WS 已降级或不可用（session=%s），走 SSE", self.session)
+        async for ev in self._generate_sse(config, base_url, model_name, plan):
             yield ev
 
     # ---- SSE 路径（P3 起经 SSETransport，行为与历史一致）----
 
-    async def _generate_sse(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
+    async def _generate_sse(self, config: dict, base_url: str, model_name: str,
+                            plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
+        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
         api_key = config.get("api_key") or RAWCHAT_API_KEY
         payload = await _build_payload(config, model_name, self.messages, self.tools, self.tool_choice,
                                        session=self.session)
@@ -663,23 +658,13 @@ class OpenAIResponsesProtocol:
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
-        # ⚠️ Pi 对 Codex 无 TTFT 重试（fetch 单次超时即错）；我们默认 8 次重试会在
-        # 首事件慢/凭证失效时连发多个请求，正是风控 revoke 诱因之一（PROP-084 实测教训）。
-        # Codex 路径默认无重试（对齐 Pi），failover 兜底；其它协议保持历史行为。
-        if config.get("oauth_provider") and config.get("ttft_retries") is None:
-            ttft_retries = 0
-        else:
-            ttft_retries = int(config.get("ttft_retries") or _TTFT_RETRIES)
-
         async def _run_once() -> AsyncIterator[Event]:
             """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
             _proxy = config.get("proxy")
             if _proxy == "":
                 _proxy = None  # ""=直连（resolve_channel 保留）；None 或缺省=保持历史默认直连
             # Codex 对齐 Pi 无建连重试（fetch 单次）；其它协议保持网关默认重试
-            transport = SSETransport(proxy=_proxy,
-                                     connect_retries=0 if config.get("oauth_provider") else 2)
+            transport = SSETransport(proxy=_proxy, connect_retries=plan.sse_connect_retries)
             try:
                 chunks = _iter_responses_events(
                     transport.stream(upstream_url, headers, payload, body=zstd_body),
@@ -689,7 +674,7 @@ class OpenAIResponsesProtocol:
                     while True:
                         try:
                             if not got_first["ok"]:
-                                item = await asyncio.wait_for(anext(chunks), timeout=ttft_timeout)
+                                item = await asyncio.wait_for(anext(chunks), timeout=plan.ttft_timeout)
                             else:
                                 item = await anext(chunks)
                         except StopAsyncIteration:
@@ -698,7 +683,7 @@ class OpenAIResponsesProtocol:
                         yield item
                 except TimeoutError:
                     await chunks.aclose()
-                    raise TTFTTimeoutError(f"上游 {ttft_timeout:g}s 内未收到首个输出事件")
+                    raise TTFTTimeoutError(f"上游 {plan.ttft_timeout:g}s 内未收到首个输出事件")
             except UpstreamHTTPError as e:
                 err = f"OpenAIResponses API error ({e.status}): {e.body[:500]}"
                 logger.error(err)
@@ -721,17 +706,17 @@ class OpenAIResponsesProtocol:
                     break
                 except TTFTTimeoutError as e:
                     ttft_attempt += 1
-                    if ttft_attempt > ttft_retries:
-                        logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", ttft_retries, e)
+                    if ttft_attempt > plan.ttft_retries:
+                        logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", plan.ttft_retries, e)
                         yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
                                     {"phase": "before_emit"})
                         stream_log("openai-responses", config, model_name, upstream_url, payload,
                                    status_code=500, error_message=str(e))
                         return
                     logger.warning("OpenAIResponses TTFT 超时，取消旧请求重新发起（%s/%s）: %s",
-                                   ttft_attempt, ttft_retries, e)
+                                   ttft_attempt, plan.ttft_retries, e)
                     stream_log("openai-responses", config, model_name, upstream_url, payload,
-                               status_code=500, error_message=f"TTFT 超时重试 {ttft_attempt}/{ttft_retries}: {e}")
+                               status_code=500, error_message=f"TTFT 超时重试 {ttft_attempt}/{plan.ttft_retries}: {e}")
         except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
@@ -741,7 +726,9 @@ class OpenAIResponsesProtocol:
 
 # ---- WS 路径（PROP-082/084：连接池 + 增量续聊 + auto 降级）----
 
-    async def _generate_ws(self, config: dict, base_url: str, model_name: str) -> AsyncIterator[Event]:
+    async def _generate_ws(self, config: dict, base_url: str, model_name: str,
+                           plan: ResponsesTransportPlan | None = None) -> AsyncIterator[Event]:
+        plan = plan or ResponsesTransportPlan.from_config(config, self.session)
         auth_provider = build_credential_provider(config)
         auth_headers = auth_provider.auth_headers(config)
         account_id = auth_headers.get("chatgpt-account-id") or ""
@@ -763,13 +750,10 @@ class OpenAIResponsesProtocol:
         if _proxy == "":
             _proxy = None
 
-        transport = config.get("transport") or "auto"
-        ttft_timeout = float(config.get("ttft_timeout") or _TTFT_TIMEOUT)
-
         def _connect_fail_event(err: Exception) -> Event:
             """WS 建连失败统一事件（401 恢复失败也走此；auto 记 session 降级）。"""
             logger.warning("Codex WS 建连失败（%s）: %s", self.session, err)
-            if transport == "auto":
+            if plan.auto_fallback:
                 record_ws_fallback(self.session)
                 WS_STATS["fallbacks"] += 1
             return Event(EventKind.UPSTREAM_ERROR, f"Codex WebSocket 建连失败：{err}", None,
@@ -826,7 +810,7 @@ class OpenAIResponsesProtocol:
                 WS_STATS["connections_created"] += 1
             await conn.socket.send(json.dumps({"type": "response.create", **send_body}))
 
-            chunks = aiter_ws_json(conn.socket, idle_timeout=_WS_IDLE_TIMEOUT)
+            chunks = aiter_ws_json(conn.socket, idle_timeout=plan.ws_idle_timeout)
             it = _iter_responses_events(chunks, config=config, model_name=model_name,
                                         upstream_url=ws_url, payload=payload)
             got_first = {"ok": False}
@@ -838,7 +822,7 @@ class OpenAIResponsesProtocol:
                 while True:
                     try:
                         if not got_first["ok"]:
-                            ev = await asyncio.wait_for(anext(it), timeout=ttft_timeout)
+                            ev = await asyncio.wait_for(anext(it), timeout=plan.ttft_timeout)
                         else:
                             ev = await anext(it)
                     except StopAsyncIteration:
@@ -868,12 +852,12 @@ class OpenAIResponsesProtocol:
                     yield ev
             except TimeoutError:
                 await it.aclose()
-                raise TTFTTimeoutError(f"Codex WS {ttft_timeout:g}s 内未收到首个输出事件")
+                raise TTFTTimeoutError(f"Codex WS {plan.ttft_timeout:g}s 内未收到首个输出事件")
         except Exception as e:  # noqa: BLE001
             if conn.continuation:
                 conn.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）
             keep = False
-            if transport == "auto":
+            if plan.auto_fallback:
                 record_ws_fallback(self.session)
                 WS_STATS["fallbacks"] += 1
             logger.warning("Codex WS 流失败（%s）: %s", self.session, e)
