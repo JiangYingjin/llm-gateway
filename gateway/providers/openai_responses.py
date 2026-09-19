@@ -36,7 +36,7 @@ from .base import (
     stream_log,
 )
 from .channel import resolve_channel
-from .transport import SSETransport, UpstreamHTTPError
+from .transport import SSETransport, UpstreamHTTPError, FirstEventTimeoutError
 from .ws_transport import (
     WS_POOL, aiter_ws_json, record_ws_fallback,
 )
@@ -64,8 +64,7 @@ class UpstreamResponsesError(RuntimeError):
     """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
 
 
-class TTFTTimeoutError(UpstreamResponsesError):
-    """上游请求发出后，超过阈值仍未收到首个有效输出事件。"""
+TTFTTimeoutError = FirstEventTimeoutError
 
 
 def _sse_error_message(chunk: dict) -> str | None:
@@ -667,23 +666,15 @@ class OpenAIResponsesProtocol:
             transport = SSETransport(proxy=_proxy, connect_retries=plan.sse_connect_retries)
             try:
                 chunks = _iter_responses_events(
-                    transport.stream(upstream_url, headers, payload, body=zstd_body),
+                    transport.stream_with_first_event_retry(
+                        upstream_url, headers, payload,
+                        first_event_timeout=plan.ttft_timeout,
+                        first_event_retries=plan.ttft_retries,
+                        body=zstd_body,
+                    ),
                     config=config, model_name=model_name, upstream_url=upstream_url, payload=payload)
-                got_first = {"ok": False}
-                try:
-                    while True:
-                        try:
-                            if not got_first["ok"]:
-                                item = await asyncio.wait_for(anext(chunks), timeout=plan.ttft_timeout)
-                            else:
-                                item = await anext(chunks)
-                        except StopAsyncIteration:
-                            break
-                        got_first["ok"] = True
-                        yield item
-                except TimeoutError:
-                    await chunks.aclose()
-                    raise TTFTTimeoutError(f"上游 {plan.ttft_timeout:g}s 内未收到首个输出事件")
+                async for item in chunks:
+                    yield item
             except UpstreamHTTPError as e:
                 err = f"OpenAIResponses API error ({e.status}): {e.body[:500]}"
                 logger.error(err)
@@ -697,7 +688,6 @@ class OpenAIResponsesProtocol:
                 # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
                 raise
 
-        ttft_attempt = 0
         try:
             while True:
                 try:
@@ -705,18 +695,12 @@ class OpenAIResponsesProtocol:
                         yield item
                     break
                 except TTFTTimeoutError as e:
-                    ttft_attempt += 1
-                    if ttft_attempt > plan.ttft_retries:
-                        logger.warning("OpenAIResponses TTFT 超时重试 %s 次后仍无首字符: %s", plan.ttft_retries, e)
-                        yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
-                                    {"phase": "before_emit"})
-                        stream_log("openai-responses", config, model_name, upstream_url, payload,
-                                   status_code=500, error_message=str(e))
-                        return
-                    logger.warning("OpenAIResponses TTFT 超时，取消旧请求重新发起（%s/%s）: %s",
-                                   ttft_attempt, plan.ttft_retries, e)
+                    logger.warning("OpenAIResponses 首事件超时，传输层重试耗尽: %s", e)
+                    yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,
+                                {"phase": "before_emit"})
                     stream_log("openai-responses", config, model_name, upstream_url, payload,
-                               status_code=500, error_message=f"TTFT 超时重试 {ttft_attempt}/{plan.ttft_retries}: {e}")
+                               status_code=500, error_message=str(e))
+                    return
         except (httpx.HTTPError, OSError, UpstreamResponsesError) as e:
             logger.warning("OpenAIResponses 流式响应中断: %s", e)
             yield Event(EventKind.UPSTREAM_ERROR, f"上游 Responses 请求失败：{e}", None,

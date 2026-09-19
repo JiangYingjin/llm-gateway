@@ -36,12 +36,17 @@ class UpstreamHTTPError(Exception):
         self.body = body
 
 
+class FirstEventTimeoutError(TimeoutError):
+    """传输已建立但首个上游事件在时限内未到达。"""
+
+
 class SSETransport:
     """SSE 传输：建连（连接重试）→ 状态检查 → SSE chunk 流 → 关流。
 
     provider 调用 stream(url, headers, payload) 获得 JSON chunk 流；
     非 200 抛 UpstreamHTTPError；连接/流错误由调用方按 httpx 连接错误 / StreamInterrupted 处理。
-    TTFT（首事件前超时）属协议语义，由需要它的 provider 自行 wrap（如 openai_responses）。
+    ``stream_with_first_event_retry`` 额外提供传输级首事件超时重试，确保重连只发生在
+    客户端尚未看到任何上游事件之前。
     """
 
     def __init__(
@@ -106,3 +111,49 @@ class SSETransport:
                 return
         finally:
             await resp.aclose()
+
+    async def stream_with_first_event_retry(
+        self,
+        url: str,
+        headers: dict,
+        payload: dict,
+        *,
+        first_event_timeout: float,
+        first_event_retries: int = 0,
+        on_raw_chunk: Optional[Callable[[dict], None]] = None,
+        body: Optional[bytes] = None,
+    ) -> AsyncIterator[dict]:
+        """在传输层处理首事件超时重试。
+
+        只有首个 JSON chunk 到达前才会重新建连；一旦产出任何 chunk，后续流中断
+        由协议/执行器决定是否允许 failover，传输层不会重放已暴露的请求。
+        """
+        timeout_retries = max(0, int(first_event_retries))
+        attempt = 0
+        while True:
+            chunks = self.stream(
+                url, headers, payload, on_raw_chunk=on_raw_chunk, body=body,
+            )
+            got_first = False
+            try:
+                while True:
+                    try:
+                        item = (
+                            await asyncio.wait_for(anext(chunks), timeout=first_event_timeout)
+                            if not got_first else await anext(chunks)
+                        )
+                    except StopAsyncIteration:
+                        return
+                    got_first = True
+                    yield item
+            except asyncio.TimeoutError as exc:
+                await chunks.aclose()
+                if attempt >= timeout_retries:
+                    raise FirstEventTimeoutError(
+                        f"上游 {first_event_timeout:g}s 内未收到首个传输事件"
+                    ) from exc
+                attempt += 1
+                logger.warning(
+                    "SSE 首事件超时，传输层重新建连（%s/%s）",
+                    attempt, timeout_retries,
+                )
