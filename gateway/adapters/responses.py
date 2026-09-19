@@ -10,6 +10,12 @@ from ..chat import ChatCompletions
 from ..logging.completions import write_async as write_chat_log_mongo
 from ..logging.usage import gen_request_id, write_async as write_usage_log
 from ..observability import RequestContext, record_metric
+from ..ir import (
+    chat_response_to_responses,
+    request_to_chat,
+    responses_to_request,
+    responses_tools_to_chat,
+)
 from ..providers.base import stream_log
 from ..providers.channel import resolve_channel
 from ..providers.openai_responses import (
@@ -25,53 +31,41 @@ from ..upstream_health import mark_success as up_mark_success
 logger = logging.getLogger(__name__)
 
 
+class ResponseConversionError(ValueError):
+    """Responses 兼容转换无法安全完成。"""
+
+
+def _encode_responses_for_chat(data: dict):
+    """统一完成 Responses → Canonical IR → Chat 的请求编码。"""
+    encoded = request_to_chat(responses_to_request(data))
+    if encoded.diagnostics:
+        logger.warning(
+            "Responses 兼容转换诊断: %s",
+            "; ".join(d.message for d in encoded.diagnostics),
+        )
+    errors = [d for d in encoded.diagnostics if d.severity == "error"]
+    if errors:
+        raise ResponseConversionError(
+            "Responses 请求包含 Chat 兼容层无法表达的 item："
+            + "；".join(d.message for d in errors)
+        )
+    return encoded
+
+
 def _response_tools_to_chat(tools):
     """仅为路由探测把 Responses tools 转成内部 Chat 工具形态。
 
     该转换只用于选择叶子上游；真正发送到 Responses 上游时仍使用原始
     `tools` 字段，不会经过此兼容表示。
     """
-    out = []
-    for tool in tools or []:
-        if not isinstance(tool, dict):
-            continue
-        if tool.get("type") != "function" or "function" in tool:
-            out.append(dict(tool))
-            continue
-        fn = {k: tool[k] for k in ("name", "description", "parameters", "strict") if k in tool}
-        out.append({"type": "function", "function": fn})
-    return out
+    return responses_tools_to_chat(tools)
 
 
 def _route_response(data: dict, auth: str):
     """复用现有模型路由，但不改变原始 Responses 请求。"""
-    input_data = data.get("input")
-    if input_data is None or input_data == [] or input_data == "":
-        input_data = data.get("prompt")
-    if input_data is None:
-        input_data = data.get("conversation")
-    if isinstance(input_data, str):
-        messages = [{"role": "user", "content": input_data}]
-    elif isinstance(input_data, list):
-        messages = _convert_input(input_data)
-    elif input_data is None:
-        messages = []
-    else:
-        messages = [{"role": "user", "content": str(input_data)}]
-    instructions = data.get("instructions", "")
-    if instructions:
-        messages.insert(0, {"role": "system", "content": instructions})
-
-    model = data.get("model", "flash")
-    route_body = {
-        "model": model,
-        "messages": messages,
-        "tools": _response_tools_to_chat(data.get("tools")),
-        "tool_choice": data.get("tool_choice", "auto"),
-        "stream": bool(data.get("stream", False)),
-    }
-    if "max_output_tokens" in data:
-        route_body["max_tokens"] = data["max_output_tokens"]
+    route_body = _encode_responses_for_chat(data).body
+    messages = route_body["messages"]
+    route_body["stream"] = bool(data.get("stream", False))
     for key in ("temperature", "reasoning", "session_id", "user_id"):
         if key in data:
             route_body[key] = data[key]
@@ -389,6 +383,8 @@ async def openai_responses(request):
     auth = request.headers.get("Authorization", "")
     try:
         _cc, provider, config, provider_name, preset = _route_response(data, auth)
+    except ResponseConversionError as exc:
+        return Response(str(exc), status_code=422, media_type="text/plain; charset=utf-8")
     except ValueError as exc:
         if "授权" in str(exc) or "密钥" in str(exc):
             return Response(str(exc), status_code=401, media_type="text/plain; charset=utf-8")
@@ -407,49 +403,13 @@ async def _compat_openai_responses(request):
     data = json.loads(body)
     auth = request.headers.get("Authorization", "")
 
-    input_data = data.get("input")
-    if input_data is None or input_data == [] or input_data == "":
-        input_data = data.get("prompt")
-    if input_data is None:
-        input_data = data.get("conversation")
-    if isinstance(input_data, str):
-        messages = [{"role": "user", "content": input_data}]
-    elif isinstance(input_data, list):
-        messages = _convert_input(input_data)
-    elif input_data is None:
-        messages = []
-    else:
-        messages = [{"role": "user", "content": str(input_data)}]
-
-    instructions = data.get("instructions", "")
-    if instructions:
-        messages.insert(0, {"role": "system", "content": instructions})
-
+    encoded = _encode_responses_for_chat(data)
+    oai_body = dict(encoded.body)
     model = data.get("model", "flash")
     stream = data.get("stream", False)
-    oai_body = {"model": model, "messages": messages, "stream": stream,
-                "max_tokens": data.get("max_output_tokens", 8192)}
-    for k in ("temperature", "tool_choice"):
-        if k in data:
-            oai_body[k] = data[k]
-    tools = data.get("tools", [])
-    if tools:
-        filtered = []
-        for t in tools:
-            if isinstance(t, dict) and t.get("type") in ("function", "code_interpreter", "file_search", "web_search"):
-                if t["type"] == "function":
-                    fn = dict(t.get("function", {}))
-                    if "name" not in fn and "name" in t:
-                        fn["name"] = t["name"]
-                    if "description" not in fn and "description" in t:
-                        fn["description"] = t["description"]
-                    if "parameters" not in fn and "parameters" in t:
-                        fn["parameters"] = t["parameters"]
-                    filtered.append({"type": "function", "function": fn})
-                else:
-                    filtered.append(t)
-        if filtered:
-            oai_body["tools"] = filtered
+    oai_body["model"] = model
+    oai_body["stream"] = stream
+    oai_body.setdefault("max_tokens", 8192)
 
     try:
         cc = ChatCompletions.from_body(oai_body, auth)
@@ -466,77 +426,13 @@ async def _compat_openai_responses(request):
 
 
 def _convert_input(items):
-    messages = []
-    for item in items:
-        if isinstance(item, dict):
-            typ = item.get("type", "message")
-            role = item.get("role", "assistant" if typ == "function_call" else "user")
-            content = item.get("content", "")
-            if typ == "function_call":
-                fn_name = item.get("name", "")
-                fn_args = item.get("arguments", "{}")
-                messages.append({"role": "assistant", "content": "",
-                                 "tool_calls": [{"id": item.get("call_id", f"call_{uuid.uuid4().hex[:12]}"),
-                                                 "type": "function",
-                                                 "function": {"name": fn_name, "arguments": fn_args}}]})
-            elif typ == "function_call_output":
-                # Responses API 的工具结果字段是 `output`（字符串或内容块数组），不是 `content`。
-                # 此前误读 content 会把工具结果转成空 tool 消息，上游模型便「看不到工具调用结果」
-                # （Codex /codex/responses 落到 chat 叶子走兼容面时命中，2026-09-14 修复）。
-                out = item.get("output")
-                if out is None:
-                    out = item.get("content", "")
-                if isinstance(out, list):
-                    out = "\n".join(
-                        str(p.get("text", "")) if isinstance(p, dict) else str(p)
-                        for p in out
-                    )
-                messages.append({"role": "tool", "content": str(out) if out is not None else "",
-                                 "tool_call_id": item.get("call_id", "")})
-            elif isinstance(content, list):
-                texts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "input_text"]
-                messages.append({"role": role, "content": "\n".join(texts)})
-            else:
-                messages.append({"role": role, "content": str(content) if content else ""})
-        else:
-            messages.append({"role": "user", "content": str(item)})
-    return messages
+    request = responses_to_request({"model": "", "input": items})
+    return request_to_chat(request).body["messages"]
 
 
 def _nonstream(resp, orig_data):
     oai = json.loads(resp.body)
-    choice = (oai.get("choices") or [{}])[0]
-    msg = choice.get("message", {})
-    content = msg.get("content") or ""
-    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
-    tc = msg.get("tool_calls")
-    usage = oai.get("usage", {})
-    rid = f"resp_{uuid.uuid4().hex[:12]}"
-    response_usage = {
-        "input_tokens": usage.get("prompt_tokens", 0),
-        "output_tokens": usage.get("completion_tokens", 0),
-        "total_tokens": usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0),
-        "input_tokens_details": {"cached_tokens": usage.get("cache_read_tokens", 0)},
-    }
-    if usage.get("completion_tokens_details"):
-        response_usage["output_tokens_details"] = usage["completion_tokens_details"]
-    if usage.get("cost_details"):
-        response_usage["cost_details"] = usage["cost_details"]
-    out = {"id": rid, "object": "response", "created": int(time.time()),
-           "model": orig_data.get("model", "unknown"), "usage": response_usage}
-    output = []
-    if reasoning:
-        output.append({"type": "reasoning", "id": f"rs_{uuid.uuid4().hex[:12]}",
-                       "summary": [{"type": "summary_text", "text": str(reasoning)}]})
-    if content:
-        output.append({"type": "message", "id": f"msg_{uuid.uuid4().hex[:12]}", "role": "assistant",
-                        "content": [{"type": "output_text", "text": content}]})
-    if tc:
-        for t in tc:
-            fn = t.get("function", {})
-            output.append({"type": "function_call", "id": t.get("id", ""), "call_id": t.get("id", ""),
-                           "name": fn.get("name", ""), "arguments": fn.get("arguments", "{}")})
-    out["output"] = output
+    out = chat_response_to_responses(oai, orig_data.get("model", "unknown"))
     return Response(json.dumps(out, ensure_ascii=False), media_type="application/json; charset=utf-8")
 
 

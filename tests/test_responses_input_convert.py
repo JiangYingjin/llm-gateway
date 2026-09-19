@@ -20,7 +20,11 @@ import sys
 
 sys.path.insert(0, "/opt/llm-gateway")
 
-from gateway.adapters.responses import _convert_input  # noqa: E402
+from gateway.adapters.responses import (  # noqa: E402
+    ResponseConversionError,
+    _convert_input,
+    _encode_responses_for_chat,
+)
 from gateway.messages import build_responses_input  # noqa: E402
 
 
@@ -72,6 +76,28 @@ def test_roundtrip_to_responses_input():
     assert len(fco) == 1, out_items
     assert fco[0]["output"] == "输出内容", fco[0]
     assert fco[0]["call_id"] == "call_5"
+
+
+def test_compat_encoder_rejects_unknown_item_instead_of_dropping_it():
+    try:
+        _encode_responses_for_chat({
+            "model": "demo",
+            "input": [{"type": "vendor_item", "value": "must-not-disappear"}],
+        })
+    except ResponseConversionError as exc:
+        assert "vendor_item" in str(exc)
+    else:
+        raise AssertionError("未知 Responses item 不应静默进入 Chat 兼容链路")
+
+
+def test_compat_encoder_uses_canonical_tool_schema_conversion():
+    encoded = _encode_responses_for_chat({
+        "model": "demo",
+        "tools": [{"type": "function", "name": "weather", "parameters": {}}],
+    })
+    assert encoded.body["tools"] == [{
+        "type": "function", "function": {"name": "weather", "parameters": {}}
+    }]
 
 
 if __name__ == "__main__":
