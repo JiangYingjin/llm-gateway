@@ -71,6 +71,8 @@ def _route_response(data: dict, auth: str):
         if key in data:
             route_body[key] = data[key]
     cc = ChatCompletions.from_body(route_body, auth)
+    # 路由阶段按 Responses 客户端协议偏好候选；兼容入口稍后才把请求编码为 Chat。
+    cc._routing_protocol = "openai-responses"
     provider, config, provider_name, preset = cc._route_request(
         messages, cc._requires_web_search(cc.prompt), cc._extract_request_params())
     return cc, provider, config, provider_name, preset
@@ -551,6 +553,7 @@ async def _compat_openai_responses(request):
         raise
 
     cc.stream = stream
+    cc._routing_protocol = "openai-chat-completions"
     cc._client_surface = "responses-compat"
     cc._requested_protocol = "openai-responses"
     cc._conversion_mode = "responses-to-chat"

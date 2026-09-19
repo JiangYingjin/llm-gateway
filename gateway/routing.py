@@ -21,6 +21,13 @@ from . import affinity as aff
 
 logger = logging.getLogger(__name__)
 
+_PROTOCOL_FAMILY = {
+    "openai-chat": "openai-chat",
+    "openai-chat-completions": "openai-chat",
+    "openai-responses": "openai-responses",
+    "gemini": "gemini",
+}
+
 
 def _time_factor(ch) -> float:
     """按当前时刻（服务器本地时区）返回时段偏好因子。"""
@@ -74,25 +81,51 @@ def _quota_factor(leaf_model: str) -> float:
         return 1.0
 
 
-def score(leaf_model: str) -> float:
-    """叶子模型当前得分；健康、配额状态按其 channel 共享。"""
+def _protocol_factor(leaf_model: str, requested_protocol: Optional[str]) -> float:
+    """同协议优先，但不把跨协议候选从 failover 集合中删除。"""
+    if not requested_protocol:
+        return 1.0
+    from .settings import MODEL_CONFIGS
+    cfg = MODEL_CONFIGS.get(leaf_model) or {}
+    leaf_protocol = cfg.get("protocol") or cfg.get("provider")
+    requested_family = _PROTOCOL_FAMILY.get(requested_protocol, requested_protocol)
+    leaf_family = _PROTOCOL_FAMILY.get(leaf_protocol, leaf_protocol)
+    if requested_family == leaf_family:
+        return 1.0
+    # 兼容转换仍是合法兜底，只在候选评分中承担可解释的降权。
+    return 0.65
+
+
+def score(leaf_model: str, requested_protocol: Optional[str] = None) -> float:
+    """叶子模型当前得分；可按客户端协议优先同协议叶子。"""
     channel_id = _leaf_channel_id(leaf_model)
     ch = _leaf_channel(leaf_model)
     if ch is None or not up_is_healthy(channel_id):
         return 0.0
     cost = getattr(ch, "cost_level", 0.5)
-    return cost * _time_factor(ch) * _quota_factor(leaf_model)
+    return cost * _time_factor(ch) * _quota_factor(leaf_model) * _protocol_factor(
+        leaf_model, requested_protocol,
+    )
 
 
-def choose(candidates: list[str], affinity_model: str, affinity_key: Optional[str]) -> tuple[str, str]:
+def choose(
+    candidates: list[str], affinity_model: str, affinity_key: Optional[str],
+    requested_protocol: Optional[str] = None,
+) -> tuple[str, str]:
     """从叶子候选中选出一个，返回 (leaf_model, reason)。"""
     if affinity_key:
         pinned = aff.get(affinity_model, affinity_key)
         if pinned in candidates and score(pinned) > 0:
             return pinned, "affinity"
-    scored = sorted(((score(leaf), leaf) for leaf in candidates), key=lambda x: -x[0])
+    scored = sorted(
+        ((score(leaf, requested_protocol), leaf) for leaf in candidates),
+        key=lambda x: -x[0],
+    )
     if scored and scored[0][0] > 0:
-        return scored[0][1], f"score={scored[0][0]:.3f}"
+        reason = f"score={scored[0][0]:.3f}"
+        if requested_protocol:
+            reason += f",protocol={requested_protocol}"
+        return scored[0][1], reason
     if candidates:
         return min(candidates, key=lambda leaf: up_cooldown_until(_leaf_channel_id(leaf))), "all-cooled-fallback"
     raise ValueError("no candidates")

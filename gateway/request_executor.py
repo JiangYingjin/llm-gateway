@@ -39,7 +39,14 @@ def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optiona
                   require_input: Optional[str] = None) -> Optional[tuple]:
     """按得分顺序寻找下一个未尝试且健康的叶子候选。"""
     candidates = filter_candidates_by_input(base_cfg.get("candidates") or [], require_input)
-    ordered = sorted(((score(leaf), leaf) for leaf in candidates if leaf not in tried), key=lambda x: -x[0])
+    requested_protocol = base_cfg.get("_requested_protocol")
+    ordered = sorted(
+        (
+            (score(leaf, requested_protocol), leaf)
+            for leaf in candidates if leaf not in tried
+        ),
+        key=lambda x: -x[0],
+    )
     for _, leaf in ordered:
         leaf_cfg = MODEL_CONFIGS.get(leaf)
         if not leaf_cfg:

@@ -54,6 +54,21 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(leaf, "oc/dsv4f")
         self.assertEqual(reason, "score=0.850")
 
+    def test_requested_protocol_prefers_matching_leaf(self):
+        """同成本候选中，Responses 请求优先 Responses 叶子，Chat 仍优先 Chat 叶子。"""
+        with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
+            chat_leaf, _ = self.routing.choose(
+                DSV4F_CANDIDATES, "dsv4f", None,
+                requested_protocol="openai-chat-completions",
+            )
+            responses_leaf, reason = self.routing.choose(
+                DSV4F_CANDIDATES, "dsv4f", None,
+                requested_protocol="openai-responses",
+            )
+        self.assertEqual(chat_leaf, "ark-jiangyj/dsv4f")
+        self.assertEqual(responses_leaf, "ark-doubao/dsv4f")
+        self.assertIn("protocol=openai-responses", reason)
+
     def test_primary_ark_first_worktime(self):
         """工作时段个人 ark（0.75）> oc（0.51）→ 首选 ark-jiangyj。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):

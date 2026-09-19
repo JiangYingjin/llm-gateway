@@ -460,6 +460,7 @@ class ChatCompletions:
             affinity_key=self._affinity_key,
             session=self.jchat_session_id,
             require_input=self.require_input,
+            requested_protocol=getattr(self, "_routing_protocol", "openai-chat-completions"),
         )
         provider, cfg, pn, preset, _rule = router.route()
         return provider, cfg, pn, preset

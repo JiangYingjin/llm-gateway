@@ -63,7 +63,8 @@ def filter_candidates_by_input(candidates: list, require_input: Optional[str]) -
 
 
 def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
-                      require_input: Optional[str] = None) -> tuple:
+                      require_input: Optional[str] = None,
+                      requested_protocol: Optional[str] = None) -> tuple:
     """从叶子候选选择一个叶子并返回其可执行配置。"""
     candidates = cfg.get("candidates")
     if not candidates:
@@ -72,7 +73,7 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
     ak = affinity_key()
-    chosen, reason = choose(candidates, model, ak)
+    chosen, reason = choose(candidates, model, ak, requested_protocol)
     leaf_cfg = dict(MODEL_CONFIGS[chosen])
     for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
         if key in cfg:
@@ -80,6 +81,8 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     leaf_cfg["_leaf_model"] = chosen
     leaf_cfg["candidates"] = list(candidates)
     leaf_cfg["routing_reason"] = reason
+    if requested_protocol:
+        leaf_cfg["_requested_protocol"] = requested_protocol
     if ak:
         affinity_set(model, ak, chosen)
     leaf_cfg = resolve_channel(leaf_cfg)
@@ -122,9 +125,11 @@ class ModelRouter:
         affinity_key: Callable[[], Optional[str]] = lambda: None,
         session: Optional[str] = None,
         require_input: Optional[str] = None,
+        requested_protocol: Optional[str] = "openai-chat-completions",
     ):
         self.req = req
         self.require_input = require_input
+        self.requested_protocol = requested_protocol
         self.msgs = msgs
         self.tools = tools
         self.tool_choice = tool_choice
@@ -183,7 +188,9 @@ class ModelRouter:
         cfg.update(self.params)
         if rule.force_channel and isinstance(cfg.get("channel"), str) and cfg.get("channel") != rule.force_channel:
             cfg["channel"] = rule.force_channel
-        cfg, pn = resolve_and_merge(cfg, self._affinity_key, self.require_input)
+        cfg, pn = resolve_and_merge(
+            cfg, self._affinity_key, self.require_input, self.requested_protocol,
+        )
         provider = self._make_provider(pn, cfg)
         if rule.web_search and self.web_search:
             if pn == "ark":
