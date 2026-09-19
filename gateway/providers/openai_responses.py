@@ -43,6 +43,7 @@ from .ws_transport import WS_POOL
 from .ws_transport import record_ws_fallback as _record_ws_fallback
 from .responses_transport import (
     ResponsesRawRunner,
+    ResponsesRequestBuilder,
     ResponsesTransportPlan,
     ResponsesSSERunner,
     ResponsesTransportDispatcher,
@@ -527,6 +528,12 @@ class OpenAIResponsesProtocol:
     def _build_raw_runner(self) -> ResponsesRawRunner:
         return ResponsesRawRunner(
             session=self.session,
+            request_builder=self._build_request_builder(),
+        )
+
+    def _build_request_builder(self) -> ResponsesRequestBuilder:
+        return ResponsesRequestBuilder(
+            session=self.session,
             credential_factory=build_credential_provider,
             user_agent_factory=_pi_user_agent,
             default_base_url=RAWCHAT_BASE_URL,
@@ -541,11 +548,9 @@ class OpenAIResponsesProtocol:
             tool_choice=self.tool_choice,
             build_payload=_build_payload,
             iter_events=_iter_responses_events,
-            credential_factory=build_credential_provider,
-            user_agent_factory=_pi_user_agent,
+            request_builder=self._build_request_builder(),
             stream_log=stream_log,
             upstream_error_type=UpstreamResponsesError,
-            api_key=RAWCHAT_API_KEY,
         )
 
     def _build_ws_runner(self) -> ResponsesWebSocketRunner:

@@ -2,6 +2,7 @@ import asyncio
 from unittest import mock
 
 from gateway.providers.responses_transport import (
+    ResponsesRequestBuilder,
     ResponsesTransportDispatcher,
     ResponsesTransportPlan,
 )
@@ -15,6 +16,14 @@ class _RecordingRunner:
     async def run(self, config, base_url, model_name, plan):
         self.calls += 1
         yield self.event
+
+
+class _CredentialProvider:
+    def auth_headers(self, config):
+        return {
+            "Authorization": "Bearer oauth-token",
+            "chatgpt-account-id": "account-1",
+        }
 
 
 def test_non_oauth_responses_defaults_to_sse_with_historical_retries():
@@ -83,3 +92,42 @@ def test_dispatcher_selects_runner_from_transport_plan():
     assert ws_events == ["websocket"]
     assert sse_runner.calls == 1
     assert ws_runner.calls == 1
+
+
+def test_request_builder_unifies_static_and_oauth_headers():
+    builder = ResponsesRequestBuilder(
+        session="session-1",
+        credential_factory=lambda _config: _CredentialProvider(),
+        user_agent_factory=lambda: "test-agent",
+        default_base_url="https://default.example",
+        api_key="default-key",
+    )
+
+    static_body = {"input": [], "metadata": {"trace": "keep"}}
+    static = builder.build(
+        {"api_key": "static-key", "path": "responses"},
+        static_body,
+        stream=False,
+    )
+    assert static.url == "https://default.example/responses"
+    assert static.headers["Authorization"] == "Bearer static-key"
+    assert static.payload["stream"] is False
+    assert static.payload["metadata"] == static_body["metadata"]
+    assert "Accept" not in static.headers
+
+    oauth = builder.build(
+        {"oauth_provider": "openai-codex", "base_url": "https://oauth.example"},
+        {"input": [], "max_output_tokens": 10},
+        model_name="codex-model",
+        stream=True,
+        accept_event_stream=True,
+        codex_defaults=True,
+    )
+    assert oauth.url == "https://oauth.example/responses"
+    assert oauth.headers["Authorization"] == "Bearer oauth-token"
+    assert oauth.headers["session-id"] == "session-1"
+    assert oauth.headers["Accept"] == "text/event-stream"
+    assert oauth.payload["model"] == "codex-model"
+    assert oauth.payload["stream"] is True
+    assert oauth.payload["store"] is False
+    assert "max_output_tokens" not in oauth.payload
