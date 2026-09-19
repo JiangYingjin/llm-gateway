@@ -123,3 +123,109 @@ def test_executor_updates_request_lifecycle_across_failover():
         assert [item["status"] for item in lifecycle.ctx.attempt_history] == ["failover", "ok"]
 
     _run(scenario())
+
+
+def test_executor_retries_buffered_call_before_client_output():
+    async def scenario():
+        seen = []
+
+        async def call(provider, _config):
+            seen.append(provider)
+            if provider == "first":
+                return 429, {}, b"rate limited"
+            return 200, {}, b'{"id":"ok"}'
+
+        lifecycle = RequestLifecycle(RequestContext(request_id="req-call"))
+        executor = RequestExecutor(
+            "first", {"_leaf_model": "first"}, {"model_name": "demo"},
+            lambda _protocol, _config: "second", lambda: None,
+            lifecycle=lifecycle,
+        )
+        with mock.patch.object(executor, "next", side_effect=[
+            ("first", {"_leaf_model": "first", "channel": "a"}, "openai-responses"),
+            ("second", {"_leaf_model": "second", "channel": "b"}, "openai-responses"),
+        ]), mock.patch("gateway.request_executor.up_mark_failure"), mock.patch(
+            "gateway.request_executor.up_mark_success"
+        ) as success:
+            result = await executor.execute_call(
+                call,
+                model="demo",
+                error_from_result=lambda value: f"HTTP {value[0]}" if value[0] >= 400 else None,
+            )
+
+        assert result[0] == 200
+        assert seen == ["first", "second"]
+        assert executor.failover_count == 1
+        assert lifecycle.ctx.status == "ok"
+        success.assert_called_once_with("b")
+
+    _run(scenario())
+
+
+def test_executor_retries_raw_stream_before_output_only():
+    async def scenario():
+        seen = []
+
+        async def stream(provider, _config):
+            seen.append(provider)
+            if provider == "first":
+                yield {"type": "error", "error": {"message": "HTTP 429"}}
+                return
+            yield {"type": "response.output_text.delta", "delta": "ok"}
+
+        executor = RequestExecutor(
+            "first", {"_leaf_model": "first"}, {"model_name": "demo"},
+            lambda _protocol, _config: "second", lambda: None,
+        )
+        with mock.patch.object(executor, "next", side_effect=[
+            ("first", {"_leaf_model": "first", "channel": "a"}, "openai-responses"),
+            ("second", {"_leaf_model": "second", "channel": "b"}, "openai-responses"),
+        ]), mock.patch("gateway.request_executor.up_mark_failure"), mock.patch(
+            "gateway.request_executor.up_mark_success"
+        ):
+            chunks = [chunk async for chunk in executor.execute_raw_stream(
+                stream,
+                model="demo",
+                error_from_chunk=lambda chunk: (chunk.get("error") or {}).get("message")
+                if chunk.get("type") == "error" else None,
+                has_output=lambda chunk: chunk.get("type") == "response.output_text.delta",
+            )]
+
+        assert seen == ["first", "second"]
+        assert chunks == [{"type": "response.output_text.delta", "delta": "ok"}]
+        assert executor.failover_count == 1
+
+    _run(scenario())
+
+
+def test_executor_does_not_replay_raw_stream_after_visible_control_event():
+    async def scenario():
+        seen = []
+
+        async def stream(provider, _config):
+            seen.append(provider)
+            yield {"type": "response.created", "response": {"id": "first"}}
+            raise RuntimeError("connection dropped")
+
+        executor = RequestExecutor(
+            "first", {"_leaf_model": "first"}, {"model_name": "demo"},
+            lambda _protocol, _config: "second", lambda: None,
+        )
+        with mock.patch.object(executor, "next", side_effect=[
+            ("first", {"_leaf_model": "first", "channel": "a"}, "openai-responses"),
+            ("second", {"_leaf_model": "second", "channel": "b"}, "openai-responses"),
+        ]), mock.patch("gateway.request_executor.up_mark_failure"):
+            try:
+                [chunk async for chunk in executor.execute_raw_stream(
+                    stream,
+                    has_output=lambda chunk: bool(chunk.get("type")),
+                )]
+            except RuntimeError as exc:
+                assert str(exc) == "connection dropped"
+            else:
+                raise AssertionError("expected the post-event stream error")
+
+        assert seen == ["first"]
+        assert executor.failover_count == 0
+
+    _run(scenario())

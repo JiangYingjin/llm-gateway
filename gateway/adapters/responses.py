@@ -24,6 +24,7 @@ from ..providers.openai_responses import (
     _attach_pricing,
     usage_from_responses,
 )
+from ..request_executor import RequestExecutor
 from ..settings import resolve_leaf_model
 from ..upstream_health import mark_failure as up_mark_failure
 from ..upstream_health import mark_success as up_mark_success
@@ -114,6 +115,45 @@ def _native_usage(response: dict, config: dict) -> dict:
     return _attach_pricing(usage, config) if usage else {}
 
 
+def _native_call_error(result) -> str | None:
+    """从已完整读取的原生 Responses HTTP 结果提取可供执行器分类的错误。"""
+    try:
+        status = int(result[0])
+    except (IndexError, TypeError, ValueError):
+        return "Responses 上游返回了无效的 HTTP 结果"
+    return f"Responses 上游 HTTP {status}" if status >= 400 else None
+
+
+def _native_stream_error(chunk: dict) -> str | None:
+    """提取原生 Responses SSE 中的失败事件，供 RequestExecutor 分类。"""
+    typ = str(chunk.get("type") or "")
+    response = chunk.get("response") or {}
+    status = str(response.get("status") or "").lower()
+    is_error = (
+        typ == "error"
+        or typ.endswith((".error", ".failed", ".cancelled"))
+        or status in {"failed", "cancelled", "error"}
+    )
+    if not is_error:
+        return None
+    error = response.get("error") or chunk.get("error") or {}
+    message = error.get("message") if isinstance(error, dict) else str(error)
+    code = error.get("code") if isinstance(error, dict) else None
+    if code and str(code) not in message:
+        message = f"HTTP {code}: {message}" if str(code).isdigit() else f"{message} ({code})"
+    return message or f"Responses SSE error event: {typ or status or 'unknown'}"
+
+
+def _native_stream_has_output(chunk: dict) -> bool:
+    """判断 Responses SSE 是否已经向客户端暴露了不可安全重放的事件。
+
+    ``response.created`` 等控制事件虽然没有正文，也携带 response identity；一旦发出，
+    再切换候选会让客户端看到两个 response id，因此同样禁止重放。只有尚未发出任何
+    非错误事件时，建连/首事件失败才允许 failover。
+    """
+    return bool(chunk.get("type")) and _native_stream_error(chunk) is None
+
+
 async def _collect_stream_as_response(provider, config: dict, data: dict):
     """把仅支持流式的 Codex Responses 上游聚合为非流式响应。
 
@@ -178,29 +218,29 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
                 upstream_url: str, payload: dict, raw_events: list, status: str,
                 error: str, start: float, ttft: float | None, response: dict,
                 text_parts: list[str], reasoning_parts: list[str], tool_calls: list[dict],
-                generation_id: str = "") -> None:
+                generation_id: str = "", lifecycle: RequestLifecycle | None = None,
+                health_marked: bool = True) -> None:
     usage = _native_usage(response, config)
     elapsed = round(max(0.0, time.time() - start), 3)
     content, reasoning, calls = _response_summary(response, text_parts, reasoning_parts, tool_calls)
     channel = str(config.get("channel") or "")
     leaf = resolve_leaf_model(data.get("model", ""), config.get("_leaf_model", ""))
-    if channel:
+    if channel and health_marked:
         if status == "ok":
             up_mark_success(channel)
         else:
             up_mark_failure(channel, error or "")
-    lifecycle = RequestLifecycle(RequestContext(
-        request_id=rid,
-        model=data.get("model", ""),
-        route_model=data.get("model", ""),
-        client_surface="responses",
-        transport="sse" if raw_events and payload.get("stream") else "http",
-    ))
-    lifecycle.begin_attempt(
-        config,
-        protocol=provider_name,
-        transport="sse" if raw_events and payload.get("stream") else "http",
-    )
+    transport = "sse" if raw_events and payload.get("stream") else "http"
+    if lifecycle is None:
+        lifecycle = RequestLifecycle(RequestContext(
+            request_id=rid,
+            model=data.get("model", ""),
+            route_model=data.get("model", ""),
+            client_surface="responses",
+            transport=transport,
+        ))
+    if lifecycle.ctx.attempt == 0:
+        lifecycle.begin_attempt(config, protocol=provider_name, transport=transport)
     ctx = lifecycle.finish(
         status=status,
         error=error,
@@ -247,11 +287,19 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
     )
 
 
-async def _native_nonstream(request, data, provider, config, provider_name, preset):
+async def _native_nonstream(request, data, provider, config, provider_name, preset,
+                            create_provider=None, affinity_key=None):
     rid = gen_request_id()
     config = resolve_channel(dict(config))
     config["_request_id"] = rid
     start = time.time()
+    lifecycle = RequestLifecycle(RequestContext(
+        request_id=rid,
+        model=data.get("model", ""),
+        route_model=data.get("model", ""),
+        client_surface="responses",
+        transport="http",
+    ))
     if config.get("oauth_provider"):
         try:
             (response, raw_events, text_parts, reasoning_parts,
@@ -267,7 +315,7 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
                     status="error" if error else "ok", error=error, start=start,
                     ttft=None, response=response, text_parts=text_parts,
                     reasoning_parts=reasoning_parts, tool_calls=tool_calls,
-                    generation_id=generation_id)
+                    generation_id=generation_id, lifecycle=lifecycle)
         if error:
             return Response(error, status_code=502,
                             media_type="text/plain; charset=utf-8",
@@ -275,14 +323,30 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
         return Response(json.dumps(response, ensure_ascii=False),
                         media_type="application/json; charset=utf-8",
                         headers={"X-Request-Id": rid})
+    if create_provider is None:
+        create_provider = lambda _protocol, _config: provider
+    if affinity_key is None:
+        affinity_key = lambda: None
+    executor = RequestExecutor(
+        provider, config, config, create_provider, affinity_key, lifecycle=lifecycle,
+    )
     try:
-        status, headers, content, payload, upstream_url = await provider.raw_call(config, data)
+        result = await executor.execute_call(
+            lambda current_provider, current_config: current_provider.raw_call(current_config, data),
+            model=data.get("model", ""),
+            error_from_result=_native_call_error,
+        )
+        status, headers, content, payload, upstream_url = result
+        actual_config = executor.current_config or config
+        actual_provider_name = executor.current_provider_name or provider_name
     except Exception as exc:  # noqa: BLE001
         error = f"Responses 上游请求失败：{exc}"
-        _native_log(rid=rid, data=data, config=config, provider_name=provider_name,
+        _native_log(rid=rid, data=data, config=executor.current_config or config,
+                    provider_name=executor.current_provider_name or provider_name,
                     preset=preset, upstream_url="", payload=data, raw_events=[],
                     status="error", error=error, start=start, ttft=None, response={},
-                    text_parts=[], reasoning_parts=[], tool_calls=[])
+                    text_parts=[], reasoning_parts=[], tool_calls=[], lifecycle=lifecycle,
+                    health_marked=False)
         return Response(error, status_code=502, media_type="text/plain; charset=utf-8",
                         headers={"X-Request-Id": rid})
 
@@ -293,12 +357,13 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
     error = ""
     if status >= 400:
         error = f"Responses 上游 HTTP {status}"
-    _native_log(rid=rid, data=data, config=config, provider_name=provider_name,
+    _native_log(rid=rid, data=data, config=actual_config, provider_name=actual_provider_name,
                 preset=preset, upstream_url=upstream_url, payload=payload,
                 raw_events=[response] if response else [], status="error" if error else "ok",
                 error=error, start=start, ttft=None, response=response,
                 text_parts=[], reasoning_parts=[], tool_calls=[],
-                generation_id=str(response.get("id") or ""))
+                generation_id=str(response.get("id") or ""), lifecycle=lifecycle,
+                health_marked=False)
     response_headers = {"X-Request-Id": rid}
     content_type = headers.get("content-type")
     if content_type:
@@ -306,7 +371,8 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
     return Response(content, status_code=status, headers=response_headers)
 
 
-async def _native_stream(request, data, provider, config, provider_name, preset):
+async def _native_stream(request, data, provider, config, provider_name, preset,
+                         create_provider=None, affinity_key=None):
     rid = gen_request_id()
     config = resolve_channel(dict(config))
     config["_request_id"] = rid
@@ -318,11 +384,38 @@ async def _native_stream(request, data, provider, config, provider_name, preset)
     response: dict = {}
     generation_id = ""
     state = {"status": "ok", "error": "", "ttft": None, "completed": False}
+    lifecycle = RequestLifecycle(RequestContext(
+        request_id=rid,
+        model=data.get("model", ""),
+        route_model=data.get("model", ""),
+        client_surface="responses",
+        transport="sse",
+    ))
+    if create_provider is None:
+        create_provider = lambda _protocol, _config: provider
+    if affinity_key is None:
+        affinity_key = lambda: None
+    executor = RequestExecutor(
+        provider, config, config, create_provider, affinity_key, lifecycle=lifecycle,
+    )
+    active_config = config
+    active_provider_name = provider_name
 
     async def generate():
-        nonlocal response, generation_id
+        nonlocal response, generation_id, active_config, active_provider_name
         try:
-            async for chunk in provider.raw_stream(config, data):
+            async def raw_stream(current_provider, current_config):
+                async for chunk in current_provider.raw_stream(current_config, data):
+                    yield chunk
+
+            async for chunk in executor.execute_raw_stream(
+                raw_stream,
+                model=data.get("model", ""),
+                error_from_chunk=_native_stream_error,
+                has_output=_native_stream_has_output,
+            ):
+                active_config = executor.current_config or active_config
+                active_provider_name = executor.current_provider_name or active_provider_name
                 raw_events.append(chunk)
                 typ = str(chunk.get("type") or "")
                 if not generation_id:
@@ -350,6 +443,10 @@ async def _native_stream(request, data, provider, config, provider_name, preset)
                 elif typ == "response.completed":
                     response = chunk.get("response") or {}
                     state["completed"] = True
+                stream_error = _native_stream_error(chunk)
+                if stream_error:
+                    state["status"] = "error"
+                    state["error"] = stream_error
                 if typ:
                     yield f"event: {typ}\ndata: {json.dumps(chunk, ensure_ascii=False)}\n\n"
                 else:
@@ -367,14 +464,17 @@ async def _native_stream(request, data, provider, config, provider_name, preset)
             err = {"type": "error", "error": {"message": state["error"]}}
             yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
         finally:
+            active_config = executor.current_config or active_config
+            active_provider_name = executor.current_provider_name or active_provider_name
             _native_log(
-                rid=rid, data=data, config=config, provider_name=provider_name,
-                preset=preset, upstream_url=_native_upstream_url(config),
-                payload={**data, "model": config.get("model_name", data.get("model")), "stream": True},
+                rid=rid, data=data, config=active_config, provider_name=active_provider_name,
+                preset=preset, upstream_url=_native_upstream_url(active_config),
+                payload={**data, "model": active_config.get("model_name", data.get("model")), "stream": True},
                 raw_events=raw_events, status=state["status"], error=state["error"],
                 start=start, ttft=state["ttft"], response=response,
                 text_parts=text_parts, reasoning_parts=reasoning_parts,
-                tool_calls=tool_calls, generation_id=generation_id,
+                tool_calls=tool_calls, generation_id=generation_id, lifecycle=lifecycle,
+                health_marked=False,
             )
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers={
@@ -407,9 +507,17 @@ async def openai_responses(request):
             return Response(str(exc), status_code=401, media_type="text/plain; charset=utf-8")
         raise
     if provider_name == "openai-responses" and isinstance(provider, OpenAIResponsesProtocol):
+        create_provider = getattr(_cc, "_create_provider", None)
+        affinity_key = getattr(_cc, "_affinity_key", None)
         if data.get("stream", False):
-            return await _native_stream(request, data, provider, config, provider_name, preset)
-        return await _native_nonstream(request, data, provider, config, provider_name, preset)
+            return await _native_stream(
+                request, data, provider, config, provider_name, preset,
+                create_provider=create_provider, affinity_key=affinity_key,
+            )
+        return await _native_nonstream(
+            request, data, provider, config, provider_name, preset,
+            create_provider=create_provider, affinity_key=affinity_key,
+        )
     return await _compat_openai_responses(request)
 
 

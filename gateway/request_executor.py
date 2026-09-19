@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 import logging
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from .providers.channel import CHANNELS, resolve_channel
 from .routing import score
@@ -267,6 +267,216 @@ class RequestExecutor:
                     )
                 yield Event(EventKind.UPSTREAM_ERROR, message, None, {"phase": "after_emit" if emitted else "before_emit"})
                 return
+
+            if switched:
+                continue
+            if channel:
+                up_mark_success(channel)
+            if self.lifecycle:
+                self.lifecycle.finish(status="ok", termination="completed")
+            return
+
+    async def execute_call(
+        self,
+        call: Callable[[object, dict], Awaitable[Any]],
+        *,
+        model: str = "",
+        error_from_result: Callable[[Any], str | None] | None = None,
+        on_failover: Callable[[dict, dict, str], Awaitable[None] | None] | None = None,
+    ) -> Any:
+        """执行一个尚未向客户端输出的完整调用。
+
+        原生 Responses ``raw_call`` 会先完整读取上游响应，再把响应交给适配器。这个阶段可以
+        安全复用统一候选执行策略：429/5xx 或调用异常发生时切换候选；4xx 参数错误和最后一
+        个候选的失败结果则原样交给调用方。流式生成器仍使用 ``execute``，避免中途输出重放。
+        """
+        candidate = self.next()
+        if candidate is None:
+            if self.lifecycle:
+                self.lifecycle.finish(status="error", error="无可用候选上游")
+            raise RuntimeError("无可用候选上游")
+
+        attempt_started = False
+        while candidate is not None:
+            provider, config, _ = candidate
+            leaf = config.get("_leaf_model") or config.get("model_name") or ""
+            channel = config.get("channel") or ""
+            if self.lifecycle and not attempt_started:
+                self.lifecycle.begin_attempt(
+                    config,
+                    protocol=self.current_provider_name,
+                    transport=str(config.get("transport") or "http"),
+                )
+                attempt_started = True
+            try:
+                result = await call(provider, config)
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc) or exc.__class__.__name__
+                if channel:
+                    up_mark_failure(channel, message)
+                next_candidate = self.next()
+                if next_candidate is not None:
+                    next_config = next_candidate[1]
+                    self.failover_count += 1
+                    reason = f"retryable: {message}"
+                    if on_failover is not None:
+                        callback_result = on_failover(config, next_config, reason)
+                        if callback_result is not None:
+                            await callback_result
+                    if self.lifecycle:
+                        self.lifecycle.failover(
+                            reason, next_config, protocol=self.current_provider_name,
+                        )
+                        attempt_started = True
+                    notify_failover(
+                        model, leaf, next_config.get("_leaf_model", ""), reason,
+                    )
+                    candidate = next_candidate
+                    continue
+                if self.lifecycle:
+                    self.lifecycle.finish(status="error", error=message, termination="error")
+                raise
+
+            message = error_from_result(result) if error_from_result is not None else None
+            if message:
+                classification = classify_upstream_error(message)
+                if channel:
+                    up_mark_failure(channel, message)
+                next_candidate = self.next() if classification in {"quota", "retryable"} else None
+                if next_candidate is not None:
+                    next_config = next_candidate[1]
+                    self.failover_count += 1
+                    reason = f"{classification}: {message}"
+                    logger.warning(
+                        "请求 failover: %s 失败(%s) → %s",
+                        leaf, message[:500], next_config.get("_leaf_model"),
+                    )
+                    if on_failover is not None:
+                        callback_result = on_failover(config, next_config, reason)
+                        if callback_result is not None:
+                            await callback_result
+                    if self.lifecycle:
+                        self.lifecycle.failover(
+                            reason, next_config, protocol=self.current_provider_name,
+                        )
+                        attempt_started = True
+                    notify_failover(
+                        model, leaf, next_config.get("_leaf_model", ""), reason,
+                    )
+                    candidate = next_candidate
+                    continue
+                if self.lifecycle:
+                    self.lifecycle.finish(status="error", error=message, termination="error")
+                return result
+
+            if channel:
+                up_mark_success(channel)
+            if self.lifecycle:
+                self.lifecycle.finish(status="ok", termination="completed")
+            return result
+
+    async def execute_raw_stream(
+        self,
+        stream: Callable[[object, dict], AsyncIterator[Any]],
+        *,
+        model: str = "",
+        error_from_chunk: Callable[[Any], str | None] | None = None,
+        has_output: Callable[[Any], bool] | None = None,
+        on_failover: Callable[[dict, dict, str], Awaitable[None] | None] | None = None,
+    ) -> AsyncIterator[Any]:
+        """执行原始协议流，并在有效输出前统一处理可重试错误。
+
+        该模式保留原始 chunk 给协议适配器，不强迫 Responses/未来协议先降级为内部 Event。
+        ``has_output`` 由协议定义“已经不可安全重放”的语义；一旦为真，后续异常只向上抛出，
+        不会重新请求第二个候选。
+        """
+        candidate = self.next()
+        if candidate is None:
+            if self.lifecycle:
+                self.lifecycle.finish(status="error", error="无可用候选上游")
+            raise RuntimeError("无可用候选上游")
+
+        attempt_started = False
+        while candidate is not None:
+            provider, config, _ = candidate
+            emitted = False
+            switched = False
+            leaf = config.get("_leaf_model") or config.get("model_name") or ""
+            channel = config.get("channel") or ""
+            if self.lifecycle and not attempt_started:
+                self.lifecycle.begin_attempt(
+                    config,
+                    protocol=self.current_provider_name,
+                    transport=str(config.get("transport") or "sse"),
+                )
+                attempt_started = True
+            try:
+                async for chunk in stream(provider, config):
+                    if has_output is not None and has_output(chunk):
+                        emitted = True
+                    message = error_from_chunk(chunk) if error_from_chunk is not None else None
+                    if message:
+                        classification = classify_upstream_error(message)
+                        can_switch = not emitted and classification in {"quota", "retryable"}
+                        if can_switch:
+                            if channel:
+                                up_mark_failure(channel, message)
+                            next_candidate = self.next()
+                            if next_candidate is not None:
+                                next_config = next_candidate[1]
+                                self.failover_count += 1
+                                reason = f"{classification}: {message}"
+                                if on_failover is not None:
+                                    callback_result = on_failover(config, next_config, reason)
+                                    if callback_result is not None:
+                                        await callback_result
+                                if self.lifecycle:
+                                    self.lifecycle.failover(
+                                        reason, next_config, protocol=self.current_provider_name,
+                                    )
+                                    attempt_started = True
+                                notify_failover(
+                                    model, leaf, next_config.get("_leaf_model", ""), reason,
+                                )
+                                candidate = next_candidate
+                                switched = True
+                                break
+                        if channel and not can_switch:
+                            up_mark_failure(channel, message)
+                        if self.lifecycle:
+                            self.lifecycle.finish(
+                                status="error", error=message, termination="error",
+                            )
+                        yield chunk
+                        return
+                    yield chunk
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc) or exc.__class__.__name__
+                if not emitted:
+                    if channel:
+                        up_mark_failure(channel, message)
+                    next_candidate = self.next()
+                    if next_candidate is not None:
+                        next_config = next_candidate[1]
+                        self.failover_count += 1
+                        reason = f"retryable: {message}"
+                        if on_failover is not None:
+                            callback_result = on_failover(config, next_config, reason)
+                            if callback_result is not None:
+                                await callback_result
+                        if self.lifecycle:
+                            self.lifecycle.failover(
+                                reason, next_config, protocol=self.current_provider_name,
+                            )
+                            attempt_started = True
+                        notify_failover(
+                            model, leaf, next_config.get("_leaf_model", ""), reason,
+                        )
+                        candidate = next_candidate
+                        continue
+                if self.lifecycle:
+                    self.lifecycle.finish(status="error", error=message, termination="error")
+                raise
 
             if switched:
                 continue
