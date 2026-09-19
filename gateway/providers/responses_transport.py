@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Callable
 
 from ..events import Event, EventKind
-from .transport import aiter_first_event_timeout
+from .transport import TransportRequest, aiter_first_event_timeout
 from .ws_transport import (
     WS_POOL,
     WebSocketPool,
@@ -148,6 +148,7 @@ class ResponsesWebSocketRunner:
         if proxy == "":
             proxy = None
         transport = WebSocketTransport(pool=self._pool)
+        request = TransportRequest(ws_url, ws_headers, payload)
 
         def connect_fail_event(err: Exception) -> Event:
             logger.warning("Codex WS 建连失败（%s）: %s", self.session, err)
@@ -163,7 +164,7 @@ class ResponsesWebSocketRunner:
 
         try:
             ws_session = await transport.connect(
-                ws_url, ws_headers, self.session, account_id, proxy,
+                request, session_id=self.session, account_id=account_id, proxy=proxy,
             )
         except Exception as exc:  # noqa: BLE001
             # 服务端 401 token_expired：刷新动态凭证后只重试一次。
@@ -186,9 +187,10 @@ class ResponsesWebSocketRunner:
                     if key in ("Authorization", "chatgpt-account-id")
                 })
                 account_id = new_auth.get("chatgpt-account-id") or account_id
+                request = TransportRequest(ws_url, ws_headers, payload)
                 try:
                     ws_session = await transport.connect(
-                        ws_url, ws_headers, self.session, account_id, proxy,
+                        request, session_id=self.session, account_id=account_id, proxy=proxy,
                     )
                 except Exception as retry_error:  # noqa: BLE001
                     yield connect_fail_event(retry_error)
@@ -230,7 +232,8 @@ class ResponsesWebSocketRunner:
             else:
                 WS_STATS["connections_created"] += 1
 
-            await transport.send(ws_session, send_body)
+            request = TransportRequest(request.url, request.headers, send_body)
+            await transport.send(ws_session, request)
             chunks = transport.stream(ws_session, idle_timeout=plan.ws_idle_timeout)
             events = aiter_first_event_timeout(
                 self._iter_events(

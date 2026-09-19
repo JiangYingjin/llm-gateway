@@ -1,7 +1,7 @@
 """传输层（PROP-083 P3）：SSE/WS/HTTP 统一传输抽象。
 
-Transport 只负责「字节/帧 → 内部事件流」前的网络传输：建连、连接重试、状态检查、
-SSE chunk 流、TTFT、关流；协议层只做 payload 构造与 chunk 解析（协议语义）。
+Transport 只负责「字节/帧 → 内部事件流」前的网络传输：请求描述、建连、连接重试、
+状态检查、SSE chunk 流、TTFT、关流；协议层只做 payload 构造与 chunk 解析（协议语义）。
 
 - SSETransport：httpx 流式 + SSE chunk 产出（当前唯一实现，从 openai_chat/openai_responses 抽出）
 - HTTPTransport：HTTP JSON/字节请求，返回状态、响应头和 body（原生 Responses 非流式）
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import AsyncIterator, Callable, Optional, TypeVar
 
 import httpx
@@ -28,6 +29,37 @@ _T = TypeVar("_T")
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
 _UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
+
+
+@dataclass(frozen=True, slots=True)
+class TransportRequest:
+    """一次上游请求的统一描述。
+
+    ``payload`` 保留协议层构造的结构化请求；``body`` 仅在需要 zstd 等原始编码时
+    覆盖实际发送字节。HTTP、SSE 和 WebSocket 握手/发送共享同一元数据形态。
+    """
+
+    url: str
+    headers: dict
+    payload: dict
+    body: Optional[bytes] = None
+
+
+def _coerce_request(
+    request_or_url: TransportRequest | str,
+    headers: Optional[dict] = None,
+    payload: Optional[dict] = None,
+    *,
+    body: Optional[bytes] = None,
+) -> TransportRequest:
+    """兼容旧的三参数传输调用，同时把内部路径收敛到 TransportRequest。"""
+    if isinstance(request_or_url, TransportRequest):
+        if headers is not None or payload is not None or body is not None:
+            raise TypeError("TransportRequest 不应再传 headers/payload/body")
+        return request_or_url
+    if headers is None or payload is None:
+        raise TypeError("旧式传输调用必须同时提供 url、headers、payload")
+    return TransportRequest(request_or_url, headers, payload, body)
 
 
 class UpstreamHTTPError(Exception):
@@ -83,20 +115,23 @@ class HTTPTransport:
 
     async def request(
         self,
-        url: str,
-        headers: dict,
-        payload: dict,
+        request_or_url: TransportRequest | str,
+        headers: Optional[dict] = None,
+        payload: Optional[dict] = None,
         *,
         body: Optional[bytes] = None,
     ) -> tuple[int, dict, bytes]:
+        request_data = _coerce_request(request_or_url, headers, payload, body=body)
         client = get_client(self._proxy)
-        if body is not None:
+        if request_data.body is not None:
             request = client.build_request(
-                "POST", url, headers=headers, content=body, timeout=self._timeout,
+                "POST", request_data.url, headers=request_data.headers,
+                content=request_data.body, timeout=self._timeout,
             )
         else:
             request = client.build_request(
-                "POST", url, headers=headers, json=payload, timeout=self._timeout,
+                "POST", request_data.url, headers=request_data.headers,
+                json=request_data.payload, timeout=self._timeout,
             )
         response = await client.send(request, stream=True)
         try:
@@ -129,9 +164,9 @@ class SSETransport:
 
     async def stream(
         self,
-        url: str,
-        headers: dict,
-        payload: dict,
+        request_or_url: TransportRequest | str,
+        headers: Optional[dict] = None,
+        payload: Optional[dict] = None,
         *,
         on_raw_chunk: Optional[Callable[[dict], None]] = None,
         body: Optional[bytes] = None,
@@ -141,16 +176,23 @@ class SSETransport:
         body 非 None 时用原始字节（如 zstd 压缩，Content-Encoding 由调用方在 headers 设），
         否则用 payload（json 序列化）。
         """
+        request_data = _coerce_request(request_or_url, headers, payload, body=body)
         client = get_client(self._proxy)
         resp = None
         for attempt in range(self._connect_retries + 1):
             try:
-                if body is not None:
-                    request = client.build_request("POST", url, headers=headers, content=body,
-                                                   timeout=self._timeout)
+                if request_data.body is not None:
+                    request = client.build_request(
+                        "POST", request_data.url, headers=request_data.headers,
+                        content=request_data.body,
+                        timeout=self._timeout,
+                    )
                 else:
-                    request = client.build_request("POST", url, headers=headers, json=payload,
-                                                   timeout=self._timeout)
+                    request = client.build_request(
+                        "POST", request_data.url, headers=request_data.headers,
+                        json=request_data.payload,
+                        timeout=self._timeout,
+                    )
                 resp = await client.send(request, stream=True)
                 break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
@@ -179,9 +221,9 @@ class SSETransport:
 
     async def stream_with_first_event_retry(
         self,
-        url: str,
-        headers: dict,
-        payload: dict,
+        request_or_url: TransportRequest | str,
+        headers: Optional[dict] = None,
+        payload: Optional[dict] = None,
         *,
         first_event_timeout: float,
         first_event_retries: int = 0,
@@ -193,12 +235,11 @@ class SSETransport:
         只有首个 JSON chunk 到达前才会重新建连；一旦产出任何 chunk，后续流中断
         由协议/执行器决定是否允许 failover，传输层不会重放已暴露的请求。
         """
+        request_data = _coerce_request(request_or_url, headers, payload, body=body)
         timeout_retries = max(0, int(first_event_retries))
         attempt = 0
         while True:
-            chunks = self.stream(
-                url, headers, payload, on_raw_chunk=on_raw_chunk, body=body,
-            )
+            chunks = self.stream(request_data, on_raw_chunk=on_raw_chunk)
             got_first = False
             try:
                 while True:

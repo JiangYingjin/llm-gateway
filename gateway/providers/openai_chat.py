@@ -1,16 +1,17 @@
-import asyncio, json, logging
+import asyncio
+import logging
 from typing import Any, AsyncIterator, Dict, Tuple
+
 import httpx
+
 from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
                         CLASH_PROXY_URL, OPENCODE_BASE_URL)
 from ..affinity import weak_affinity_key
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat, filter_openai_compatible_tools
-from ..logging.stream_log import write_async as write_raw_stream_log
-from ..http_client import get_client
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from ..events import Event, EventKind, chunk_to_event
 from .base import stream_log
-from .transport import SSETransport, UpstreamHTTPError
+from .transport import SSETransport, TransportRequest, UpstreamHTTPError
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,7 @@ class OpenAIChatProtocol:
 
         # P3：传输层统一（SSETransport 建连/重试/状态检查/关流），协议只做 payload 与解析
         transport = SSETransport(proxy=proxy)
+        request = TransportRequest(upstream_url, headers, payload)
 
         tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
         last_chunk: dict | None = None
@@ -120,8 +122,9 @@ class OpenAIChatProtocol:
                        status_code=status_code, raw_events=raw_events, error_message=err_msg)
 
         try:
-            async for chunk in transport.stream(upstream_url, headers, payload,
-                                                on_raw_chunk=lambda c: raw_events.append(c)):
+            async for chunk in transport.stream(
+                request, on_raw_chunk=lambda c: raw_events.append(c),
+            ):
                 if not _generation_id:
                     _generation_id = chunk.get("id", "")
                 last_chunk = chunk
@@ -143,7 +146,7 @@ class OpenAIChatProtocol:
             yield Event(EventKind.UPSTREAM_ERROR, err_msg, None, {"phase": "before_emit"})
             return
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
-                httpx.RemoteProtocolError) as e:
+                httpx.RemoteProtocolError):
             # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
             raise
         except Exception as e:

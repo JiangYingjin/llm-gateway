@@ -27,6 +27,8 @@ from typing import AsyncIterator, Optional
 
 import websockets
 
+from .transport import TransportRequest
+
 logger = logging.getLogger(__name__)
 
 IDLE_TTL_SECONDS = 5 * 60        # 空闲回收（release(keep) 后调度）
@@ -223,19 +225,34 @@ class WebSocketTransport:
 
     async def connect(
         self,
-        url: str,
-        headers: dict,
-        session_id: str | None,
-        account_id: str,
+        request_or_url: TransportRequest | str,
+        headers: Optional[dict] = None,
+        session_id: str | None = None,
+        account_id: str = "",
         proxy: Optional[str] = None,
     ) -> WebSocketSession:
+        if isinstance(request_or_url, TransportRequest):
+            request = request_or_url
+        else:
+            if headers is None:
+                raise TypeError("旧式 WS 建连调用必须提供 headers")
+            request = TransportRequest(request_or_url, headers, {})
         connection, reused = await self._pool.acquire(
-            url, headers, session_id, account_id, proxy,
+            request.url, request.headers, session_id, account_id, proxy,
         )
         return WebSocketSession(connection=connection, reused=reused)
 
-    async def send(self, session: WebSocketSession, payload: dict) -> None:
+    async def send(
+        self,
+        session: WebSocketSession,
+        request_or_payload: TransportRequest | dict,
+    ) -> None:
         """发送一个 Responses ``response.create`` 请求帧。"""
+        payload = (
+            request_or_payload.payload
+            if isinstance(request_or_payload, TransportRequest)
+            else request_or_payload
+        )
         await session.connection.socket.send(
             json.dumps({"type": "response.create", **payload})
         )
@@ -314,7 +331,7 @@ async def aiter_ws_json(socket, idle_timeout: Optional[float] = None) -> AsyncIt
             yield parsed
             if saw_completion:
                 return
-    except websockets.ConnectionClosed as e:
+    except websockets.ConnectionClosed:
         if saw_completion:
             return
         raise

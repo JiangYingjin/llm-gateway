@@ -16,8 +16,8 @@ from gateway.settings import OPENCODE_BASE_URL
 
 
 def _capture_transport(seen):
-    async def fake_stream(self, url, headers, payload, *, on_raw_chunk=None):
-        seen.append((url, dict(headers)))
+    async def fake_stream(self, request, *, on_raw_chunk=None):
+        seen.append((request.url, dict(request.headers)))
         yield {}
     return fake_stream
 

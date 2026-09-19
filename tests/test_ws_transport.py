@@ -7,12 +7,12 @@ import asyncio
 import inspect
 import json
 import sys
-import uuid
 
 sys.path.insert(0, "/opt/llm-gateway")
 
 import websockets
 
+from gateway.providers.transport import TransportRequest
 from gateway.providers.ws_transport import WebSocketPool, WebSocketTransport, aiter_ws_json
 
 CONNECTIONS = {"n": 0}
@@ -25,7 +25,6 @@ async def codex_mock(ws):
         async for msg in ws:
             req = json.loads(msg)
             assert req.get("type") == "response.create", f"unexpected msg: {req}"
-            body = {k: v for k, v in req.items() if k != "type"}
             await ws.send(json.dumps({"type": "response.output_text.delta", "delta": "Hello"}))
             await ws.send(json.dumps({"type": "response.output_text.delta", "delta": " world"}))
             await ws.send(json.dumps({
@@ -118,9 +117,12 @@ async def _test_transport_session_roundtrip():
     transport = WebSocketTransport(pool=pool)
     try:
         url = f"ws://127.0.0.1:{port}"
-        session = await transport.connect(url, {}, "session-wrapper", "acct_1")
+        request = TransportRequest(url, {}, {"model": "gpt-5.6-luna"})
+        session = await transport.connect(
+            request, session_id="session-wrapper", account_id="acct_1",
+        )
         assert session.reused is False
-        await transport.send(session, {"model": "gpt-5.6-luna"})
+        await transport.send(session, request)
         chunks = [chunk async for chunk in transport.stream(session)]
         assert chunks[-1]["type"] == "response.completed"
         assert "Hello world" == "".join(

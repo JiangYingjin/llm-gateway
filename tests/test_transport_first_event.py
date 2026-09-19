@@ -15,7 +15,7 @@ class _FakeSSETransport(SSETransport):
         self.delays = iter(delays)
         self.calls = 0
 
-    async def stream(self, url, headers, payload, *, on_raw_chunk=None, body=None):
+    async def stream(self, request, *, on_raw_chunk=None):
         self.calls += 1
         delay = next(self.delays)
         await asyncio.sleep(delay)

@@ -1,7 +1,7 @@
 import asyncio
 from unittest import mock
 
-from gateway.providers.transport import HTTPTransport
+from gateway.providers.transport import HTTPTransport, TransportRequest
 
 
 class _Response:
@@ -34,9 +34,11 @@ def test_http_transport_keeps_payload_and_response_out_of_protocol():
         client = _Client()
         with mock.patch("gateway.providers.transport.get_client", return_value=client):
             result = await HTTPTransport(proxy="").request(
-                "https://example.test/responses",
-                {"Authorization": "Bearer test"},
-                {"model": "demo"},
+                TransportRequest(
+                    "https://example.test/responses",
+                    {"Authorization": "Bearer test"},
+                    {"model": "demo"},
+                ),
             )
         assert result == (201, {"content-type": "application/json"}, b'{"ok":true}')
         args, kwargs = client.request_args

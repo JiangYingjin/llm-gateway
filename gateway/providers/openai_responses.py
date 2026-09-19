@@ -40,6 +40,7 @@ from .transport import (
     SSETransport,
     UpstreamHTTPError,
     FirstEventTimeoutError,
+    TransportRequest,
 )
 from .ws_transport import WS_POOL
 from .ws_transport import record_ws_fallback as _record_ws_fallback
@@ -578,8 +579,8 @@ class OpenAIResponsesProtocol:
             proxy=proxy,
             connect_retries=0 if config.get("oauth_provider") else 2,
         )
-        async for chunk in transport.stream(
-            upstream_url, headers, payload, body=zstd_body):
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+        async for chunk in transport.stream(request):
             yield chunk
 
     async def raw_call(self, config: dict, body: dict) -> tuple[int, dict, bytes, dict, str]:
@@ -593,9 +594,8 @@ class OpenAIResponsesProtocol:
         proxy = config.get("proxy")
         if proxy == "":
             proxy = None
-        status, response_headers, content = await HTTPTransport(proxy=proxy).request(
-            upstream_url, headers, payload, body=zstd_body,
-        )
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+        status, response_headers, content = await HTTPTransport(proxy=proxy).request(request)
         return status, response_headers, content, payload, upstream_url
 
     async def generate(self, config: dict) -> AsyncIterator[Event]:
@@ -655,6 +655,8 @@ class OpenAIResponsesProtocol:
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        request = TransportRequest(upstream_url, headers, payload, zstd_body)
+
         async def _run_once() -> AsyncIterator[Event]:
             """单次上游请求：建连 → 读流（TTFT 由本层 wrap 首事件）。P3 起经 SSETransport。"""
             _proxy = config.get("proxy")
@@ -665,10 +667,9 @@ class OpenAIResponsesProtocol:
             try:
                 chunks = _iter_responses_events(
                     transport.stream_with_first_event_retry(
-                        upstream_url, headers, payload,
+                        request,
                         first_event_timeout=plan.ttft_timeout,
                         first_event_retries=plan.ttft_retries,
-                        body=zstd_body,
                     ),
                     config=config, model_name=model_name, upstream_url=upstream_url, payload=payload)
                 async for item in chunks:
