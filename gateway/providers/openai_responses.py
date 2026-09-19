@@ -292,14 +292,14 @@ def _get_input_delta(body: dict, cont: dict) -> list | None:
     return current[len(baseline):]
 
 
-def _build_cached_body(conn, body: dict) -> dict:
+def _build_cached_body(session, body: dict) -> dict:
     """增量请求体：仅新增 input + previous_response_id。失配清 continuation 回退全量。"""
-    cont = conn.continuation
+    cont = session.continuation
     if not cont:
         return body
     delta = _get_input_delta(body, cont)
     if not delta or not cont.get("last_response_id"):
-        conn.continuation = None
+        session.continuation = None
         return body
     return {**body, "previous_response_id": cont["last_response_id"], "input": delta}
 
@@ -776,11 +776,10 @@ class OpenAIResponsesProtocol:
             transport.release(self.session, account_id, ws_session, keep=_keep)
 
         try:
-            conn = ws_session.connection
             _reused = ws_session.reused
-            send_body = _build_cached_body(conn, payload) if self.session else payload
+            send_body = _build_cached_body(ws_session, payload) if self.session else payload
             logger.info("Codex WS [%s] reuse=%s cont_before=%s prev=%s", self.session,
-                        _reused, bool(conn.continuation), bool(send_body.get("previous_response_id")))
+                        _reused, bool(ws_session.continuation), bool(send_body.get("previous_response_id")))
             WS_STATS["requests"] += 1
             if send_body.get("previous_response_id"):
                 WS_STATS["delta_requests"] += 1
@@ -824,7 +823,7 @@ class OpenAIResponsesProtocol:
                         # 延迟执行（连接 busy 残留）。故 continuation 更新与 release 都必须在
                         # yield DONE 之前完成（幂等 release，finally 兜底）。
                         if self.session and gen_id:
-                            conn.continuation = {
+                            ws_session.continuation = {
                                 "last_request_body": payload,
                                 "last_response_id": gen_id,
                                 "last_response_items": _output_to_input_items(
@@ -836,8 +835,8 @@ class OpenAIResponsesProtocol:
                 await it.aclose()
                 raise TTFTTimeoutError(f"Codex WS {plan.ttft_timeout:g}s 内未收到首个输出事件")
         except Exception as e:  # noqa: BLE001
-            if conn.continuation:
-                conn.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）
+            if ws_session.continuation:
+                ws_session.continuation = None  # 失败 → 下一轮回退全量（复刻 Pi）
             keep = False
             if plan.auto_fallback:
                 record_ws_fallback(self.session)

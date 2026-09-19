@@ -200,6 +200,15 @@ class WebSocketSession:
     connection: WsConnection
     reused: bool
 
+    @property
+    def continuation(self) -> Optional[dict]:
+        """协议层可持有的增量续聊状态，不暴露底层 socket。"""
+        return self.connection.continuation
+
+    @continuation.setter
+    def continuation(self, value: Optional[dict]) -> None:
+        self.connection.continuation = value
+
 
 class WebSocketTransport:
     """Responses WebSocket 的请求级传输封装。
