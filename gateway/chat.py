@@ -17,7 +17,7 @@ from .secrets import USERNAME, JYJ_API_KEY
 from .router import ModelRouter, resolve_and_merge as _resolve_merge
 from .providers.registry import create_provider
 from .request_executor import RequestExecutor
-from .observability import RequestContext, record_metric
+from .observability import RequestContext, RequestLifecycle, record_metric
 
 
 class FailoverError(RuntimeError):
@@ -195,6 +195,16 @@ class ChatCompletions:
         last_usage = None; ttft_s = None; _gid = ""
         log_m = request_model or config.get("model_name") or config.get("openrouter_model_name") or ""
         if log_m.endswith(":or"): log_m = log_m[:-3]
+        lifecycle = RequestLifecycle(RequestContext(
+            request_id=rid,
+            model=log_m,
+            route_model=request_model or log_m,
+            session_id=self.jchat_session_id or "",
+            user_id=self.log_user_id or "",
+            protocol=provider_name or "",
+            client_surface="chat",
+            transport="sse" if stream else "http",
+        ))
 
         def _safe_leaf(cur_cfg, model_key):
             """兜底取叶子模型名：cur_cfg 可能尚未绑定（上游预检失败即断开）。"""
@@ -212,6 +222,7 @@ class ChatCompletions:
                 executor = RequestExecutor(
                     prov_cur, cfg_cur, config, self._create_provider, self._affinity_key,
                     require_input=self.require_input,
+                    lifecycle=lifecycle,
                 )
 
             async def provider_events(current_provider, current_config):
@@ -285,12 +296,11 @@ class ChatCompletions:
                 fc = "".join(cc).strip()
                 fr = "".join(cr).strip()
                 if upstream_error:
-                    record_metric(RequestContext(
-                        request_id=rid, model=log_m, leaf_model=resolve_leaf_model(log_m, _leaf),
-                        channel=_channel, protocol=provider_name or "", elapsed=el, ttft=tt,
-                        usage=u or {}, status="error", error=upstream_error,
-                        generation_id=_gid or "",
-                    ))
+                    ctx = lifecycle.finish(
+                        status="error", error=upstream_error, termination="error",
+                        usage=u or {}, elapsed=el, ttft=tt, generation_id=_gid or "",
+                    )
+                    record_metric(ctx)
                     write_chat_log_mongo(
                         request_id=rid, model=log_m, request_body=self.data, response_content=fc,
                         response_usage=u, response_tool_calls=tcl, response_images=cim, elapsed=el,
@@ -301,11 +311,11 @@ class ChatCompletions:
                     if not ds:
                         raise FailoverError(upstream_error)
                 else:
-                    record_metric(RequestContext(
-                        request_id=rid, model=log_m, leaf_model=resolve_leaf_model(log_m, _leaf),
-                        channel=_channel, protocol=provider_name or "", elapsed=el, ttft=tt,
-                        usage=u or {}, status="ok", generation_id=_gid or "",
-                    ))
+                    ctx = lifecycle.finish(
+                        status="ok", termination="completed", usage=u or {}, elapsed=el,
+                        ttft=tt, generation_id=_gid or "",
+                    )
+                    record_metric(ctx)
                     if ds:
                         comp = (u or {}).get("completion_tokens", 0) or 0
                         gt = el - tt
@@ -327,12 +337,10 @@ class ChatCompletions:
             except Exception as e:
                 ee = round(max(0.0, time.time() - start), 3)
                 te = round(ttft_s, 3) if ttft_s else None
-                record_metric(RequestContext(
-                    request_id=rid, model=log_m,
-                    leaf_model=resolve_leaf_model(log_m, _leaf), channel=_channel,
-                    protocol=provider_name or "", elapsed=ee, ttft=te,
-                    status="error", error=str(e),
-                ))
+                ctx = lifecycle.finish(
+                    status="error", error=str(e), termination="error", elapsed=ee, ttft=te,
+                )
+                record_metric(ctx)
                 write_chat_log_mongo(
                     request_id=rid, model=log_m, request_body=self.data, response_content="",
                     response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
@@ -371,7 +379,7 @@ class ChatCompletions:
             return r
         # 非流式：failover 由 RequestExecutor 统一管理（P4），gen 内试全部候选
         executor = RequestExecutor(provider, config, config, self._create_provider, self._affinity_key,
-                                   require_input=self.require_input)
+                                   require_input=self.require_input, lifecycle=lifecycle)
         result = None
         last_err = ""
         result_box: dict = {}

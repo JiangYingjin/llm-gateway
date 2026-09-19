@@ -22,6 +22,7 @@ from .events import Event, EventKind
 from .failover import notify_failover
 from .upstream_health import mark_failure as up_mark_failure
 from .upstream_health import mark_success as up_mark_success
+from .observability import RequestLifecycle
 
 
 logger = logging.getLogger(__name__)
@@ -110,8 +111,10 @@ class RequestExecutor:
         affinity_key: Callable[[], Optional[str]],
         tried: Optional[set] = None,
         require_input: Optional[str] = None,
+        lifecycle: RequestLifecycle | None = None,
     ):
         self.require_input = require_input
+        self.lifecycle = lifecycle
         self._pending_first = (first_provider, first_cfg)
         self.base_cfg = base_cfg
         self.create_provider = create_provider
@@ -157,17 +160,29 @@ class RequestExecutor:
         """
         candidate = self.next()
         if candidate is None:
+            if self.lifecycle:
+                self.lifecycle.finish(status="error", error="无可用候选上游")
             yield Event(EventKind.UPSTREAM_ERROR, "无可用候选上游", None, {"phase": "before_emit"})
             return
 
+        attempt_started = False
         while candidate is not None:
             provider, config, _ = candidate
             emitted = False
             switched = False
             leaf = config.get("_leaf_model") or config.get("model_name") or ""
             channel = config.get("channel") or ""
+            if self.lifecycle and not attempt_started:
+                self.lifecycle.begin_attempt(
+                    config,
+                    protocol=self.current_provider_name,
+                    transport=str(config.get("transport") or ""),
+                )
+                attempt_started = True
             try:
                 async for event in generate(provider, config):
+                    if self.lifecycle:
+                        self.lifecycle.observe_event(event)
                     if _has_emitted_output(event):
                         emitted = True
                     if event.kind is not EventKind.UPSTREAM_ERROR:
@@ -200,6 +215,13 @@ class RequestExecutor:
                                 result = on_failover(config, next_config, reason)
                                 if result is not None:
                                     await result
+                            if self.lifecycle:
+                                self.lifecycle.failover(
+                                    reason,
+                                    next_config,
+                                    protocol=self.current_provider_name,
+                                )
+                                attempt_started = True
                             notify_failover(
                                 model, leaf, next_config.get("_leaf_model", ""), reason,
                             )
@@ -208,6 +230,8 @@ class RequestExecutor:
                             break
                     if channel and not failure_marked:
                         up_mark_failure(channel, message)
+                    if self.lifecycle:
+                        self.lifecycle.finish(status="error", error=message, termination="error")
                     yield event
                     return
             except Exception as exc:  # noqa: BLE001
@@ -224,11 +248,23 @@ class RequestExecutor:
                             result = on_failover(config, next_config, reason)
                             if result is not None:
                                 await result
+                        if self.lifecycle:
+                            self.lifecycle.failover(
+                                reason,
+                                next_config,
+                                protocol=self.current_provider_name,
+                            )
+                            attempt_started = True
                         notify_failover(
                             model, leaf, next_config.get("_leaf_model", ""), reason,
                         )
                         candidate = next_candidate
                         continue
+                if self.lifecycle:
+                    self.lifecycle.finish(
+                        status="error", error=message,
+                        termination="error",
+                    )
                 yield Event(EventKind.UPSTREAM_ERROR, message, None, {"phase": "after_emit" if emitted else "before_emit"})
                 return
 
@@ -236,4 +272,6 @@ class RequestExecutor:
                 continue
             if channel:
                 up_mark_success(channel)
+            if self.lifecycle:
+                self.lifecycle.finish(status="ok", termination="completed")
             return

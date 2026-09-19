@@ -9,7 +9,7 @@ from starlette.responses import Response, StreamingResponse
 from ..chat import ChatCompletions
 from ..logging.completions import write_async as write_chat_log_mongo
 from ..logging.usage import gen_request_id, write_async as write_usage_log
-from ..observability import RequestContext, record_metric
+from ..observability import RequestContext, RequestLifecycle, record_metric
 from ..ir import (
     chat_response_to_responses,
     request_to_chat,
@@ -189,11 +189,28 @@ def _native_log(*, rid: str, data: dict, config: dict, provider_name: str, prese
             up_mark_success(channel)
         else:
             up_mark_failure(channel, error or "")
-    record_metric(RequestContext(
-        request_id=rid, model=data.get("model", ""), leaf_model=leaf,
-        channel=channel, protocol=provider_name, ttft=ttft, elapsed=elapsed,
-        usage=usage, status=status, error=error, generation_id=generation_id,
+    lifecycle = RequestLifecycle(RequestContext(
+        request_id=rid,
+        model=data.get("model", ""),
+        route_model=data.get("model", ""),
+        client_surface="responses",
+        transport="sse" if raw_events and payload.get("stream") else "http",
     ))
+    lifecycle.begin_attempt(
+        config,
+        protocol=provider_name,
+        transport="sse" if raw_events and payload.get("stream") else "http",
+    )
+    ctx = lifecycle.finish(
+        status=status,
+        error=error,
+        termination="error" if status != "ok" else "completed",
+        usage=usage,
+        elapsed=elapsed,
+        ttft=ttft,
+        generation_id=generation_id,
+    )
+    record_metric(ctx)
     # MySQL 用量落库：/codex/responses 面此前只写 MongoDB，导致
     # llm_usage_logs 完全没有该面记录（日志详情页「用量与成本」读 MySQL → 显示无用量）。
     # 口径与 chat.py::_after_generation 保持一致：cost_prompt = 未命中输入 + 缓存命中。

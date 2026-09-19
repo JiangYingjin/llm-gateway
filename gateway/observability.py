@@ -1,7 +1,9 @@
-"""请求观测（PROP-083 P5）：RequestContext + 轻量指标。
+"""请求观测（PROP-083 P5）：请求生命周期上下文 + 轻量指标。
 
-- RequestContext：一次请求的统一上下文（request_id/session/leaf_model/channel/ttft/elapsed/
-  usage/status/error），为未来「统一观测」收口现有散落日志（stream_log/write_chat_log_mongo）打底。
+- RequestContext：一次请求的统一事实源（request/route/attempt/终态），为未来「统一观测」收口
+  现有散落日志（stream_log/write_chat_log_mongo）打底。
+- RequestLifecycle：贯穿候选尝试、failover、事件消费和终态收口；各协议只补充事实，不再各自
+  发明一套请求状态。
 - record_metric()：按 (leaf_model, channel) 累计轻量指标（Redis hash），供容量规划/数据洞察。
   纯新增能力，不改动现有日志路径（行为零变化）。
 """
@@ -12,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .events import Event, EventKind
 from .redis import rd
 
 
@@ -30,6 +33,137 @@ class RequestContext:
     status: str = "ok"         # ok / error
     error: str = ""
     generation_id: str = ""
+    route_model: str = ""       # 路由前的对外模型名
+    transport: str = ""         # http / sse / websocket 等
+    client_surface: str = ""    # chat / responses / cpa 等入口
+    usage_source: str = ""      # upstream / estimated / empty
+    pricing_source: str = ""
+    attempt: int = 0
+    failover_count: int = 0
+    error_class: str = ""
+    termination: str = ""       # completed / error / aborted / client_cancelled
+    attempt_history: list[dict] = field(default_factory=list)
+
+
+class RequestLifecycle:
+    """请求生命周期的唯一事实源。
+
+    该对象只记录请求事实，不负责写 Mongo/MySQL/Redis。这样协议入口、执行器和日志后端可以
+    渐进解耦：执行器记录 attempt/failover，协议消费事件，已有日志代码最终仍从同一个 context
+    取值。``finish`` 可重复调用，便于流式取消和历史兜底日志路径安全收口。
+    """
+
+    _OUTPUT_KINDS = frozenset({
+        EventKind.TEXT_DELTA,
+        EventKind.REASONING_DELTA,
+        EventKind.IMAGE_PART,
+        EventKind.TOOL_CALL_START,
+        EventKind.TOOL_CALL_DELTA,
+        EventKind.TOOL_CALL_END,
+    })
+
+    def __init__(self, context: RequestContext | None = None):
+        self.ctx = context or RequestContext()
+        self._started_at = time.time()
+        self._current_attempt: dict | None = None
+        self._finalized = False
+
+    def begin_attempt(self, config: dict | None = None, *, protocol: str = "",
+                      transport: str = "") -> RequestContext:
+        """记录一次真实上游尝试，并把当前路由事实同步到 context。"""
+        config = config or {}
+        self.ctx.attempt += 1
+        self.ctx.leaf_model = (
+            config.get("_leaf_model") or config.get("leaf_model")
+            or config.get("model_name") or self.ctx.leaf_model
+        )
+        self.ctx.channel = str(config.get("channel") or self.ctx.channel or "")
+        self.ctx.protocol = protocol or str(
+            config.get("protocol") or config.get("provider") or self.ctx.protocol or ""
+        )
+        self.ctx.transport = transport or str(config.get("transport") or self.ctx.transport or "")
+        if self.ctx.attempt > 1:
+            # failover 原因已保留在上一条 attempt_history；顶层 error 表示当前 attempt。
+            self.ctx.error = ""
+            self.ctx.error_class = ""
+        attempt = {
+            "attempt": self.ctx.attempt,
+            "leaf_model": self.ctx.leaf_model,
+            "channel": self.ctx.channel,
+            "protocol": self.ctx.protocol,
+            "started_at": time.time(),
+            "status": "running",
+            "error": "",
+        }
+        self.ctx.attempt_history.append(attempt)
+        self._current_attempt = attempt
+        return self.ctx
+
+    def observe_event(self, event: Event) -> RequestContext:
+        """从统一事件流吸收 usage、TTFT、generation id 和错误事实。"""
+        if event.usage:
+            self.ctx.usage = event.usage
+            self.ctx.usage_source = self.ctx.usage_source or "upstream"
+        elif event.kind is EventKind.USAGE and isinstance(event.payload, dict):
+            self.ctx.usage = event.payload
+            self.ctx.usage_source = self.ctx.usage_source or "upstream"
+        if (
+            self.ctx.ttft is None
+            and event.kind in self._OUTPUT_KINDS
+            and event.payload
+        ):
+            self.ctx.ttft = round(max(0.0, time.time() - self._started_at), 3)
+        if event.kind is EventKind.GENERATION_ID and event.payload:
+            self.ctx.generation_id = str(event.payload)
+        elif event.kind is EventKind.UPSTREAM_ERROR:
+            self.ctx.error = str(event.payload or "上游请求失败")
+            self.ctx.error_class = str(event.meta.get("error_class") or "upstream")
+        elif event.kind is EventKind.DONE:
+            self.ctx.termination = "completed"
+        elif event.kind is EventKind.ABORTED:
+            self.ctx.termination = "aborted"
+        return self.ctx
+
+    def failover(self, reason: str, next_config: dict | None = None, *, protocol: str = "") -> RequestContext:
+        """关闭当前 attempt、增加 failover 计数并开始下一个 attempt。"""
+        self.ctx.failover_count += 1
+        self.ctx.error = reason
+        self.ctx.error_class = self.ctx.error_class or "failover"
+        self._close_attempt("failover", reason)
+        return self.begin_attempt(next_config, protocol=protocol)
+
+    def finish(self, *, status: str = "ok", error: str = "", termination: str | None = None,
+               usage: dict | None = None, elapsed: float | None = None, ttft: float | None = None,
+               generation_id: str = "") -> RequestContext:
+        """收口请求；允许后续兜底路径补齐已知字段，但不反转已完成终态。"""
+        if usage is not None:
+            self.ctx.usage = usage
+            self.ctx.usage_source = self.ctx.usage_source or "upstream"
+        if ttft is not None:
+            self.ctx.ttft = ttft
+        if generation_id:
+            self.ctx.generation_id = generation_id
+        if elapsed is not None:
+            self.ctx.elapsed = elapsed
+        elif not self.ctx.elapsed:
+            self.ctx.elapsed = round(max(0.0, time.time() - self._started_at), 3)
+        if self._finalized:
+            return self.ctx
+        self.ctx.status = status
+        if error:
+            self.ctx.error = error
+            self.ctx.error_class = self.ctx.error_class or "request"
+        self.ctx.termination = termination or ("completed" if status == "ok" else "error")
+        self._close_attempt(status, error)
+        self._finalized = True
+        return self.ctx
+
+    def _close_attempt(self, status: str, error: str = "") -> None:
+        if self._current_attempt is None:
+            return
+        self._current_attempt["status"] = status
+        self._current_attempt["error"] = error
+        self._current_attempt["ended_at"] = time.time()
 
 
 def record_metric(ctx: RequestContext) -> None:

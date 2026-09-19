@@ -2,6 +2,7 @@ import asyncio
 from unittest import mock
 
 from gateway.events import Event, EventKind
+from gateway.observability import RequestContext, RequestLifecycle
 from gateway.request_executor import RequestExecutor, classify_upstream_error
 
 
@@ -89,5 +90,36 @@ def test_executor_does_not_failover_parameter_error():
         assert events[0].kind is EventKind.UPSTREAM_ERROR
         assert executor.failover_count == 0
         failure.assert_called_once_with("a", "upstream HTTP 400")
+
+    _run(scenario())
+
+
+def test_executor_updates_request_lifecycle_across_failover():
+    async def scenario():
+        async def generate(provider, _config):
+            if provider == "first":
+                yield Event(EventKind.UPSTREAM_ERROR, "upstream HTTP 429", meta={"phase": "before_emit"})
+                return
+            yield Event(EventKind.TEXT_DELTA, "ok")
+
+        lifecycle = RequestLifecycle(RequestContext(request_id="req-executor"))
+        executor = RequestExecutor(
+            "first", {"_leaf_model": "first"}, {"model_name": "demo"},
+            lambda _protocol, _config: "second", lambda: None,
+            lifecycle=lifecycle,
+        )
+        with mock.patch.object(executor, "next", side_effect=[
+            ("first", {"_leaf_model": "first", "channel": "a"}, "chat"),
+            ("second", {"_leaf_model": "second", "channel": "b"}, "chat"),
+        ]), mock.patch("gateway.request_executor.up_mark_failure"), mock.patch(
+            "gateway.request_executor.up_mark_success"
+        ):
+            events = [event async for event in executor.execute(generate, model="demo")]
+
+        assert [event.payload for event in events] == ["ok"]
+        assert lifecycle.ctx.attempt == 2
+        assert lifecycle.ctx.failover_count == 1
+        assert lifecycle.ctx.leaf_model == "second"
+        assert [item["status"] for item in lifecycle.ctx.attempt_history] == ["failover", "ok"]
 
     _run(scenario())
