@@ -95,3 +95,36 @@ def test_chat_response_encoder_preserves_tool_identity_and_usage():
     assert encoded["id"] == "resp_1"
     assert encoded["usage"]["total_tokens"] == 5
     assert encoded["output"][1]["call_id"] == "call_1"
+
+
+def test_reasoning_encrypted_content_dropped_is_diagnosed():
+    request = responses_to_request({
+        "model": "demo",
+        "input": [{
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "thought"}],
+            "encrypted_content": "gAAAAAB...",
+        }],
+    })
+    encoded = request_to_chat(request)
+    codes = [d.code for d in encoded.diagnostics]
+    assert "encrypted_content_dropped" in codes
+    assert "reasoning_downgrade" in codes
+
+
+def test_message_metadata_dropped_is_diagnosed():
+    request = responses_to_request({
+        "model": "demo",
+        "input": [{
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "hi"}],
+            "id": "msg_1", "status": "completed",
+        }],
+    })
+    encoded = request_to_chat(request)
+    codes = [d.code for d in encoded.diagnostics]
+    assert "message_metadata_dropped" in codes
+    # 诊断中应列出被丢弃的字段名
+    diag = next(d for d in encoded.diagnostics if d.code == "message_metadata_dropped")
+    assert "id" in diag.message
+    assert "status" in diag.message

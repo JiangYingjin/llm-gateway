@@ -213,6 +213,14 @@ def request_to_chat(request: CanonicalRequest, *, strict: bool = True) -> Encode
             message = {key: value for key, value in data.items() if key in {"role", "content", "name"}}
             message.setdefault("role", "user")
             message["content"] = _content_for_chat(item, diagnostics)
+            # Responses message 元数据（id/status）在 Chat 无对应字段，显式诊断。
+            dropped_keys = set(data.keys()) - {"role", "content", "name"}
+            if dropped_keys:
+                diagnostics.append(ConversionDiagnostic(
+                    "message_metadata_dropped",
+                    f"message 元数据在 Chat 表达中丢弃：{sorted(dropped_keys)}",
+                    item.type,
+                ))
             messages.append(message)
         elif item.type == "function_call":
             messages.append({"role": "assistant", "content": "", "tool_calls": [{
@@ -241,6 +249,13 @@ def request_to_chat(request: CanonicalRequest, *, strict: bool = True) -> Encode
                     output = json.dumps(output, ensure_ascii=False, separators=(",", ":"))
             messages.append({"role": "tool", "content": str(output), "tool_call_id": data.get("call_id", "")})
         elif item.type == "reasoning":
+            # reasoning 降级时 encrypted_content 被静默丢弃，显式诊断。
+            if data.get("encrypted_content"):
+                diagnostics.append(ConversionDiagnostic(
+                    "encrypted_content_dropped",
+                    "reasoning encrypted_content 在 Chat 表达中丢弃",
+                    item.type,
+                ))
             diagnostics.append(ConversionDiagnostic("reasoning_downgrade", "reasoning item 无法由 Chat message 无损表达", item.type))
             messages.append({"role": "assistant", "content": str(data.get("summary") or data.get("content") or "")})
         elif item.type in {"input_image", "input_file"}:
