@@ -60,8 +60,8 @@ check("aicm/terra 命中 → openai-responses + aicodemirror", type(provider).__
 provider, cfg, pn, preset, _ = route("or/dsv4f")
 check("or/dsv4f 命中 → openai-chat + openrouter", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "openrouter", f"channel={cfg.get('channel')}")
 
-provider, cfg, pn, preset, _ = route("oc/dsv4f")
-check("oc/dsv4f 命中 → openai-chat + opencode", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "opencode", f"channel={cfg.get('channel')}")
+provider, cfg, pn, preset, _ = route("oc/spark")
+check("oc/spark 命中 → openai-chat + opencode", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "opencode", f"channel={cfg.get('channel')}")
 
 provider, cfg, pn, preset, _ = route("ark-jiangyj/dsv4f")
 check("ark-jiangyj/dsv4f 命中内联", cfg.get("channel") == "ark-jiangyj", f"channel={cfg.get('channel')}")

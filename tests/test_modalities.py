@@ -37,7 +37,7 @@ TEXT_ONLY_MODELS = [
     "dsv4-pro", "ling",
 ]
 IMAGE_MODELS = [
-    "oc/dsv4f", "or/dsv4f", "ds/flash",          # DeepSeek V4.1 Flash 多模态
+    "oc/spark", "or/dsv4f", "ds/flash",          # DeepSeek V4.1 Flash / Muse Spark 多模态
     "flash", "think", "lite", "lite-preview", "flash:or", "lite:or", "lite-preview:or",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "spark", "auto",
@@ -67,7 +67,7 @@ print("\n=== 4. filter_candidates_by_input ===")
 d4 = MODEL_CONFIGS["dsv4f"]["candidates"]
 kept = filter_candidates_by_input(d4, "image")
 check("含图时排除全部 ark 叶子", not any(c.startswith("ark-") for c in kept), f"-> {kept}")
-check("含图时保留 oc/or/ds", {"oc/dsv4f", "or/dsv4f", "ds/flash"} <= set(kept))
+check("含图时保留 or/ds", {"or/dsv4f", "ds/flash"} <= set(kept))
 check("不要求模态时原样返回", filter_candidates_by_input(d4, None) == d4)
 ark_only = MODEL_CONFIGS["ark/dsv4f"]["candidates"]
 check("无候选可满足时回退原列表（宁可上游报错也不空）",

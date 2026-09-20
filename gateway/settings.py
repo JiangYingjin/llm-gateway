@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY  # noqa: E501（ZDHT_API_KEY、OPENCODE_API_KEY 已注释，zdht/oc 通道停用）
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501（ZDHT_API_KEY 已注释，zdht 通道停用）
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -17,7 +17,7 @@ USD_TO_CNY_EXCHANGE_RATE = 6.7363
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
-# OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"  # opencode 通道停用（2026-09-19，OC Go 订阅取消）
+OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"  # 2026-09-20 恢复（oc/spark 接入）
 KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
@@ -310,6 +310,9 @@ MODEL_CONFIGS = {
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
                "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
+    "oc/spark": {"model_name": "meta/muse-spark-1.3-contributor", "protocol": "openai-chat-completions",
+                  "channel": "opencode", "reasoning": {"enabled": True},
+                  "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
     "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
     "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
     "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},

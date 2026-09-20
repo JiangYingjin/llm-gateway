@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, Dict, Tuple
 import httpx
 
 from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-                        CLASH_PROXY_URL)  # OPENCODE_BASE_URL 已注释（oc 通道停用 2026-09-19）
+                        CLASH_PROXY_URL, OPENCODE_BASE_URL)
 from ..affinity import weak_affinity_key
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat, filter_openai_compatible_tools
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
@@ -52,11 +52,9 @@ class OpenAIChatProtocol:
         if base_url == OPENROUTER_BASE_URL:
             headers["HTTP-Referer"] = OPENROUTER_REFERER
             headers["X-OpenRouter-Title"] = OPENROUTER_TITLE
-        # oc 通道停用（2026-09-19，OC Go 订阅取消）：x-opencode-session 头逻辑随 opencode 通道一并注释，
-        # 恢复订阅后连同 OPENCODE_BASE_URL 一起找回。
-        # if base_url == OPENCODE_BASE_URL:
-        #     # OpenCode Go 要求 x-opencode-session（每对话一个稳定 ID，缺失可能报错/无法优化服务）
-        #     headers["x-opencode-session"] = (self.session or weak_affinity_key(self.messages) or "unknown")
+        if base_url == OPENCODE_BASE_URL:
+            # OpenCode Go 要求 x-opencode-session（每对话一个稳定 ID，缺失可能报错/无法优化服务）
+            headers["x-opencode-session"] = (self.session or weak_affinity_key(self.messages) or "unknown")
         headers.update(self._attribution_headers)
         model_name = config.get("openrouter_model_name") or config.get("model_name")
         if not model_name:

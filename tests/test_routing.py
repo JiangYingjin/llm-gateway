@@ -47,12 +47,12 @@ class TestRouting(unittest.TestCase):
 
     # --- 得分排序 ---
 
-    def test_oc_preferred_offpeak_choose(self):
-        """闲时 oc（¥2.90）得分最高 → 首选 oc（公司 ark 已移出候选）。"""
+    def test_ark_preferred_offpeak_choose(self):
+        """闲时个人 ark（0.75×0.6=0.45）得分最高 → 首选 ark-jiangyj（oc/dsv4f 已停用）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "oc/dsv4f")
-        self.assertEqual(reason, "score=0.850")
+        self.assertEqual(leaf, "ark-jiangyj/dsv4f")
+        self.assertEqual(reason, "score=0.450")
 
     def test_requested_protocol_prefers_matching_leaf(self):
         """同成本候选中，Responses 请求优先 Responses 叶子，Chat 仍优先 Chat 叶子。"""
@@ -84,11 +84,11 @@ class TestRouting(unittest.TestCase):
             off = self.routing.score("ark-jiangyj/dsv4f")
         self.assertGreater(work, off)
 
-    def test_oc_preferred_offpeak_over_personal_ark(self):
-        """闲时 oc（¥2.90）> 个人 ark（¥4.60）。"""
+    def test_or_preferred_offpeak_over_deepseek(self):
+        """闲时 openrouter（0.42）> 官方 deepseek（0.40）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            self.assertGreater(self.routing.score("oc/dsv4f"),
-                               self.routing.score("ark-jiangyj/dsv4f"))
+            self.assertGreater(self.routing.score("or/dsv4f"),
+                               self.routing.score("ds/flash"))
 
     # --- ark/dsv4f：仅 3 个 ark 账号候选 ---
 
@@ -135,11 +135,20 @@ class TestRouting(unittest.TestCase):
     def test_quota_exhausted_excludes(self):
         """配额耗尽（quota used=total）→ 得分为 0 被排除。"""
         from gateway.redis import rd
-        rd.hset("channel:opencode:quota", mapping={"used": "100", "total": "100"})
-        with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            leaf, _ = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertNotEqual(leaf, "oc/dsv4f")
-        rd.delete("channel:opencode:quota")
+        # 用 openrouter 通道测试配额排除（或/dsv4f 属于 openrouter 通道）
+        rd.hset("channel:openrouter:quota", mapping={"used": "100", "total": "100"})
+        # 临时给 openrouter 通道设 quota_threshold 以启用配额检查
+        from gateway.providers.channel import CHANNELS
+        ch = CHANNELS["openrouter"]
+        orig_threshold = ch.quota_threshold
+        ch.quota_threshold = 0.2
+        try:
+            with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
+                leaf, _ = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
+            self.assertNotEqual(leaf, "or/dsv4f")
+        finally:
+            ch.quota_threshold = orig_threshold
+            rd.delete("channel:openrouter:quota")
 
     # --- 亲和优先 ---
 
