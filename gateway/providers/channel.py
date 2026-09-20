@@ -31,7 +31,8 @@ from ..secrets import (
 class Channel:
     base_url: str
     api_key: str
-    provider: str = "openai-chat-completions"   # 协议：openai-chat-completions / openai-responses / gemini
+    provider: str = "openai-chat-completions"   # 默认协议：openai-chat-completions / openai-responses / gemini
+    protocols: Optional[list] = None    # Phase 4：多协议端点声明（如 ["openai-chat-completions", "openai-responses"]）
     proxy: Optional[str] = None        # ""=直连；None=默认走 CLASH_PROXY_URL
     headers: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
@@ -148,6 +149,8 @@ def _chan_to_cfg(ch: Channel) -> dict:
         out["credential_path"] = ch.credential_path
     if ch.use_zstd:
         out["use_zstd"] = True
+    if ch.protocols:
+        out["_channel_protocols"] = list(ch.protocols)
     return out
 
 

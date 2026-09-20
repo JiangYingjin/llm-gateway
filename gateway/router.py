@@ -62,13 +62,31 @@ def filter_candidates_by_input(candidates: list, require_input: Optional[str]) -
     return kept or list(candidates)
 
 
+def _select_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) -> str:
+    """按客户端请求协议选择叶子的实际执行协议。
+
+    Phase 4 叶子级双协议：当通道声明了多个可用协议（_channel_protocols）时，
+    优先匹配客户端请求的协议族；无匹配则回退到叶子默认协议。
+    """
+    default = leaf_cfg.get("protocol") or leaf_cfg.get("provider") or DEFAULT_PROTOCOL
+    channel_protocols = leaf_cfg.get("_channel_protocols")
+    if not channel_protocols or not requested_protocol:
+        return default
+    from .routing import _PROTOCOL_FAMILY
+    req_family = _PROTOCOL_FAMILY.get(requested_protocol, requested_protocol)
+    for proto in channel_protocols:
+        if _PROTOCOL_FAMILY.get(proto, proto) == req_family:
+            return proto
+    return default
+
+
 def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
                       require_input: Optional[str] = None,
                       requested_protocol: Optional[str] = None) -> tuple:
     """从叶子候选选择一个叶子并返回其可执行配置。"""
     candidates = cfg.get("candidates")
     if not candidates:
-        pn = cfg.get("protocol") or cfg.get("provider") or DEFAULT_PROTOCOL
+        pn = _select_protocol(cfg, requested_protocol)
         return cfg, pn
     candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
@@ -86,7 +104,9 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     if ak:
         affinity_set(model, ak, chosen)
     leaf_cfg = resolve_channel(leaf_cfg)
-    return leaf_cfg, leaf_cfg.get("protocol") or leaf_cfg.get("provider") or DEFAULT_PROTOCOL
+    pn = _select_protocol(leaf_cfg, requested_protocol)
+    leaf_cfg["protocol"] = pn
+    return leaf_cfg, pn
 
 
 class ModelRouter:
