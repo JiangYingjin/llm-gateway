@@ -75,9 +75,11 @@ CHANNELS: dict[str, Channel] = {
         base_url="", api_key=GEMINI_API_KEY, provider="gemini",
     ),
     # opencode 通道 2026-09-20 恢复：仅用于 oc/spark（muse-spark-1.3-contributor）
+    # OpenCode 的 /chat/completions 对该模型返回 503 Endpoint unavailable，
+    # /responses 正常，故通道 provider 设为 openai-responses。
     "opencode": Channel(
         base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
-        cost_level=0.85,
+        provider="openai-responses", cost_level=0.85,
     ),
     "ark-jiangyj": Channel(
         base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy="", max_tokens=384000,

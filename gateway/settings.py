@@ -310,7 +310,7 @@ MODEL_CONFIGS = {
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
                "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
-    "oc/spark": {"model_name": "meta/muse-spark-1.3-contributor", "protocol": "openai-chat-completions",
+    "oc/spark": {"model_name": "muse-spark-1.3-contributor", "protocol": "openai-responses",
                   "channel": "opencode", "reasoning": {"enabled": True},
                   "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
     "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
