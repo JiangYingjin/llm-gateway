@@ -213,3 +213,168 @@ def test_native_log_computes_tps(monkeypatch):
     assert len(captured_usage) == 1
     assert captured_usage[0]["tps"] is None
 
+
+def test_native_log_lifecycle_none_creates_default(monkeypatch):
+    """lifecycle=None 时 record_native_response 应自建兼容 RequestLifecycle。"""
+    import time
+    from gateway.observability_responses import record_native_response
+
+    captured_mongo = []
+    monkeypatch.setattr("gateway.observability_responses.write_usage_log", lambda **kwargs: None)
+    monkeypatch.setattr(
+        "gateway.observability_responses.write_chat_log_mongo",
+        lambda **kwargs: captured_mongo.append(kwargs),
+    )
+    monkeypatch.setattr("gateway.observability_responses.stream_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.record_metric", lambda *args: None)
+
+    record_native_response(
+        rid="rid-lifecycle-none",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=time.time() - 1.0,
+        ttft=0.5,
+        response={"usage": {"input_tokens": 10, "output_tokens": 20}},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        lifecycle=None,
+        health_marked=False,
+    )
+    assert len(captured_mongo) == 1
+    # 自建 lifecycle 应写入默认 requested_protocol
+    assert captured_mongo[0]["requested_protocol"] == "openai-responses"
+    assert captured_mongo[0]["leaf_protocol"] == "openai-responses"
+
+
+def test_native_log_status_error_marks_failure(monkeypatch):
+    """status=error 时 health_marked=True 应调用 mark_failure 而非 mark_success。"""
+    import time
+    from gateway.observability_responses import record_native_response
+
+    success_calls = []
+    failure_calls = []
+    monkeypatch.setattr(
+        "gateway.observability_responses.up_mark_success",
+        lambda ch: success_calls.append(ch),
+    )
+    monkeypatch.setattr(
+        "gateway.observability_responses.up_mark_failure",
+        lambda ch, err: failure_calls.append((ch, err)),
+    )
+    monkeypatch.setattr("gateway.observability_responses.write_usage_log", lambda **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.write_chat_log_mongo", lambda **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.stream_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.record_metric", lambda *args: None)
+
+    record_native_response(
+        rid="rid-error",
+        data={"model": "test-model"},
+        config={"channel": "test-ch"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="error",
+        error="upstream timeout",
+        start=time.time() - 1.0,
+        ttft=None,
+        response={},
+        text_parts=[],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=True,
+    )
+    assert success_calls == []
+    assert len(failure_calls) == 1
+    assert failure_calls[0][0] == "test-ch"
+    assert "timeout" in failure_calls[0][1]
+
+
+def test_native_log_usage_missing_skips_usage_log(monkeypatch):
+    """usage 缺失时 write_usage_log 不应被调用，但 Mongo 日志仍写入。"""
+    import time
+    from gateway.observability_responses import record_native_response
+
+    usage_calls = []
+    mongo_calls = []
+    monkeypatch.setattr(
+        "gateway.observability_responses.write_usage_log",
+        lambda **kwargs: usage_calls.append(kwargs),
+    )
+    monkeypatch.setattr(
+        "gateway.observability_responses.write_chat_log_mongo",
+        lambda **kwargs: mongo_calls.append(kwargs),
+    )
+    monkeypatch.setattr("gateway.observability_responses.stream_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.record_metric", lambda *args: None)
+
+    record_native_response(
+        rid="rid-no-usage",
+        data={"model": "test-model"},
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": True},
+        raw_events=[{}],
+        status="ok",
+        error="",
+        start=time.time() - 1.0,
+        ttft=None,
+        response={},
+        text_parts=["hello"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+    )
+    assert usage_calls == []
+    assert len(mongo_calls) == 1
+
+
+def test_native_log_pricing_missing_still_writes_usage(monkeypatch):
+    """pricing 缺失时 write_usage_log 仍应写入，cost 字段为 0。"""
+    import time
+    from gateway.observability_responses import record_native_response
+
+    usage_calls = []
+    monkeypatch.setattr(
+        "gateway.observability_responses.write_usage_log",
+        lambda **kwargs: usage_calls.append(kwargs),
+    )
+    monkeypatch.setattr("gateway.observability_responses.write_chat_log_mongo", lambda **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.stream_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gateway.observability_responses.record_metric", lambda *args: None)
+
+    record_native_response(
+        rid="rid-no-pricing",
+        data={"model": "test-model"},
+        # config 中无 pricing 字段
+        config={"channel": "test"},
+        provider_name="openai-responses",
+        preset="",
+        upstream_url="http://upstream",
+        payload={"stream": False},
+        raw_events=[],
+        status="ok",
+        error="",
+        start=time.time() - 1.0,
+        ttft=None,
+        response={"usage": {"input_tokens": 5, "output_tokens": 10}},
+        text_parts=["hi"],
+        reasoning_parts=[],
+        tool_calls=[],
+        health_marked=False,
+    )
+    assert len(usage_calls) == 1
+    assert usage_calls[0]["cost_usd"] == 0
+    assert usage_calls[0]["prompt_tokens"] == 5
+
