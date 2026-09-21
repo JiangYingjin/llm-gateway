@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AsyncIterator, Callable
 
 import httpx
@@ -374,7 +374,14 @@ class ResponsesSSERunner:
 
 
 class ResponsesTransportDispatcher:
-    """按传输计划选择请求运行器，协议层不再直接分支 SSE/WS。"""
+    """按传输计划选择请求运行器，协议层不再直接分支 SSE/WS。
+
+    ``transport=auto`` 的 WS 失败必须在同一次请求内降级到 SSE。此前这里只记录了
+    session 级降级标记，却把 WS 的 ``UPSTREAM_ERROR`` 直接交给客户端，导致 Codex 在
+    首个输出超过 TTFT（默认 8 秒）时看到“Codex WebSocket 请求失败”，下一次请求才
+    可能走 SSE。只有在 WS 尚未产出可见内容时才允许重放到 SSE，避免已经部分输出后
+    重复请求上游。
+    """
 
     def __init__(self, *, sse_runner: ResponsesSSERunner,
                  websocket_runner: "ResponsesWebSocketRunner",
@@ -390,13 +397,43 @@ class ResponsesTransportDispatcher:
         model_name: str,
         plan: ResponsesTransportPlan,
     ) -> AsyncIterator[Event]:
-        if plan.kind == "websocket":
-            runner = self._websocket_runner
-        else:
+        if plan.kind != "websocket":
             if config.get("oauth_provider") and config.get("transport") == "auto" and self._session:
                 logger.info("Codex WS 已降级或不可用（session=%s），走 SSE", self._session)
-            runner = self._sse_runner
-        async for event in runner.run(config, base_url, model_name, plan):
+            async for event in self._sse_runner.run(config, base_url, model_name, plan):
+                yield event
+            return
+
+        visible_output = False
+        async for event in self._websocket_runner.run(config, base_url, model_name, plan):
+            if event.kind in {
+                EventKind.TEXT_DELTA,
+                EventKind.REASONING_DELTA,
+                EventKind.IMAGE_PART,
+                EventKind.TOOL_CALL_START,
+                EventKind.TOOL_CALL_DELTA,
+                EventKind.TOOL_CALL_END,
+            } and event.payload:
+                visible_output = True
+
+            if (
+                plan.auto_fallback
+                and not visible_output
+                and event.kind is EventKind.UPSTREAM_ERROR
+                and event.meta.get("phase") == "before_emit"
+            ):
+                logger.warning(
+                    "Codex WS 首个输出失败，同请求降级 SSE（session=%s）: %s",
+                    self._session,
+                    event.payload,
+                )
+                fallback_plan = replace(plan, kind="sse")
+                async for fallback_event in self._sse_runner.run(
+                    config, base_url, model_name, fallback_plan,
+                ):
+                    yield fallback_event
+                return
+
             yield event
 
 

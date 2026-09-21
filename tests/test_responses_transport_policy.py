@@ -1,6 +1,7 @@
 import asyncio
 from unittest import mock
 
+from gateway.events import Event, EventKind
 from gateway.providers.responses_transport import (
     ResponsesRequestBuilder,
     ResponsesTransportDispatcher,
@@ -16,6 +17,17 @@ class _RecordingRunner:
     async def run(self, config, base_url, model_name, plan):
         self.calls += 1
         yield self.event
+
+
+class _SequenceRunner:
+    def __init__(self, *events):
+        self.events = events
+        self.calls = 0
+
+    async def run(self, config, base_url, model_name, plan):
+        self.calls += 1
+        for event in self.events:
+            yield event
 
 
 class _CredentialProvider:
@@ -70,7 +82,7 @@ def test_explicit_websocket_does_not_enable_auto_fallback():
 
 def test_dispatcher_selects_runner_from_transport_plan():
     sse_runner = _RecordingRunner("sse")
-    ws_runner = _RecordingRunner("websocket")
+    ws_runner = _RecordingRunner(Event(EventKind.TEXT_DELTA, "websocket"))
     dispatcher = ResponsesTransportDispatcher(
         sse_runner=sse_runner,
         websocket_runner=ws_runner,
@@ -89,9 +101,101 @@ def test_dispatcher_selects_runner_from_transport_plan():
     })))
 
     assert sse_events == ["sse"]
-    assert ws_events == ["websocket"]
+    assert ws_events[0].payload == "websocket"
     assert sse_runner.calls == 1
     assert ws_runner.calls == 1
+
+
+def test_auto_ws_before_output_error_falls_back_to_sse_in_same_request():
+    ws_runner = _RecordingRunner(Event(
+        EventKind.UPSTREAM_ERROR,
+        "Codex WS 8s 内未收到首个输出事件",
+        meta={"phase": "before_emit"},
+    ))
+    sse_runner = _RecordingRunner("sse")
+    dispatcher = ResponsesTransportDispatcher(
+        sse_runner=sse_runner,
+        websocket_runner=ws_runner,
+        session="session-1",
+    )
+
+    async def collect():
+        return [
+            event async for event in dispatcher.run(
+                {"oauth_provider": "openai-codex", "transport": "auto"},
+                "https://example.test",
+                "model",
+                ResponsesTransportPlan.from_config(
+                    {"oauth_provider": "openai-codex", "transport": "auto"},
+                    "session-1",
+                ),
+            )
+        ]
+
+    assert asyncio.run(collect()) == ["sse"]
+    assert ws_runner.calls == 1
+    assert sse_runner.calls == 1
+
+
+def test_auto_ws_does_not_fallback_after_visible_output():
+    ws_runner = _SequenceRunner(
+        Event(EventKind.TEXT_DELTA, "partial"),
+        Event(EventKind.UPSTREAM_ERROR, "late failure", meta={"phase": "before_emit"}),
+    )
+    sse_runner = _RecordingRunner("sse")
+    dispatcher = ResponsesTransportDispatcher(
+        sse_runner=sse_runner,
+        websocket_runner=ws_runner,
+        session="session-1",
+    )
+
+    async def collect():
+        return [
+            event async for event in dispatcher.run(
+                {"oauth_provider": "openai-codex", "transport": "auto"},
+                "https://example.test",
+                "model",
+                ResponsesTransportPlan.from_config(
+                    {"oauth_provider": "openai-codex", "transport": "auto"},
+                    "session-1",
+                ),
+            )
+        ]
+
+    events = asyncio.run(collect())
+    assert [event.kind for event in events] == [EventKind.TEXT_DELTA, EventKind.UPSTREAM_ERROR]
+    assert sse_runner.calls == 0
+
+
+def test_explicit_ws_keeps_before_output_error():
+    ws_runner = _RecordingRunner(Event(
+        EventKind.UPSTREAM_ERROR,
+        "Codex WS 8s 内未收到首个输出事件",
+        meta={"phase": "before_emit"},
+    ))
+    sse_runner = _RecordingRunner("sse")
+    dispatcher = ResponsesTransportDispatcher(
+        sse_runner=sse_runner,
+        websocket_runner=ws_runner,
+        session="session-1",
+    )
+
+    async def collect():
+        return [
+            event async for event in dispatcher.run(
+                {"oauth_provider": "openai-codex", "transport": "websocket"},
+                "https://example.test",
+                "model",
+                ResponsesTransportPlan.from_config(
+                    {"oauth_provider": "openai-codex", "transport": "websocket"},
+                    "session-1",
+                ),
+            )
+        ]
+
+    events = asyncio.run(collect())
+    assert events[0].kind is EventKind.UPSTREAM_ERROR
+    assert sse_runner.calls == 0
 
 
 def test_request_builder_unifies_static_and_oauth_headers():
