@@ -86,7 +86,11 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     """从叶子候选选择一个叶子并返回其可执行配置。"""
     candidates = cfg.get("candidates")
     if not candidates:
+        # 直接使用的叶子也必须展开命名通道；否则通道声明的双协议不会参与选择，
+        # 如 OpenRouter 的 Responses 请求会错误地沿用模型配置中的 Chat 默认协议。
+        cfg = resolve_channel(cfg)
         pn = _select_protocol(cfg, requested_protocol)
+        cfg["protocol"] = pn
         return cfg, pn
     candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
