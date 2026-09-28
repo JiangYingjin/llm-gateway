@@ -38,6 +38,7 @@ class Channel:
     extra: dict = field(default_factory=dict)
     # PROP-082/084 Codex WS：传输 / 上游路径 / OAuth 凭证提供器（credentials.py）
     transport: str = "sse"             # sse / websocket / auto（WS 增量续聊时启用）
+    ttft_timeout: Optional[float] = None  # 首个上游输出事件超时（秒）；None 使用协议默认值
     path: Optional[str] = None         # 覆盖上游路径（如 /codex/responses，默认协议端点）
     oauth_provider: Optional[str] = None  # 命名 OAuth 账号（如 openai-codex → OAuthRefreshProvider）
     credential_path: Optional[str] = None # OAuth 凭证文件路径（默认官方 Codex 软件 ~/.codex/auth.json）
@@ -114,6 +115,7 @@ CHANNELS: dict[str, Channel] = {
     "codex": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
         provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
+        ttft_timeout=20.0,
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
         credential_path="~/.codex/auth.json",
     ),
@@ -142,6 +144,8 @@ def _chan_to_cfg(ch: Channel) -> dict:
         out.setdefault("extra_body", {}).update(ch.extra)
     if ch.transport != "sse":
         out["transport"] = ch.transport
+    if ch.ttft_timeout is not None:
+        out["ttft_timeout"] = ch.ttft_timeout
     if ch.path:
         out["path"] = ch.path
     if ch.oauth_provider:
