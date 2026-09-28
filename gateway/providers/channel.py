@@ -56,6 +56,7 @@ CHANNELS: dict[str, Channel] = {
     "openrouter": Channel(
         base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
         headers={"HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE},
+        protocols=["openai-chat-completions", "openai-responses"],
         max_tokens=384000,
         cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),

@@ -96,6 +96,15 @@ def _validate_channel(owner: str, channel: Any) -> list[str]:
     if provider is not None and provider not in _KNOWN_PROTOCOLS:
         errors.append(f"通道 {owner}: 未知 provider {provider}")
 
+    protocols = _value(channel, "protocols")
+    if protocols is not None:
+        if not isinstance(protocols, list) or not protocols:
+            errors.append(f"通道 {owner}: protocols 应为非空 list")
+        else:
+            for protocol in protocols:
+                if protocol not in _KNOWN_PROTOCOLS:
+                    errors.append(f"通道 {owner}: protocols 含未知协议 {protocol!r}")
+
     errors.extend(_validate_transport_fields(f"通道 {owner}", channel))
     oauth = _value(channel, "oauth_provider")
     if oauth is not None:
@@ -161,10 +170,11 @@ def validate_model_configs(model_configs: dict, channels: dict) -> list[str]:
 
         explicit_protocol = cfg.get("protocol") or cfg.get("provider")
         channel_protocol = _value(channel, "provider") if channel is not None else None
+        channel_protocols = (_value(channel, "protocols") or []) if channel is not None else []
         effective_protocol = explicit_protocol or channel_protocol or _DEFAULT_PROTOCOL
         if effective_protocol not in _KNOWN_PROTOCOLS:
             errors.append(f"模型 {name}: 未知 protocol/provider {effective_protocol}")
-        if explicit_protocol and channel_protocol:
+        if explicit_protocol and channel_protocol and explicit_protocol not in channel_protocols:
             explicit_family = _PROTOCOL_FAMILY.get(explicit_protocol)
             channel_family = _PROTOCOL_FAMILY.get(channel_protocol)
             if explicit_family and channel_family and explicit_family != channel_family:

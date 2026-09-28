@@ -10,6 +10,7 @@ sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.router import _select_protocol  # noqa: E402
 from gateway.providers.channel import Channel, _chan_to_cfg  # noqa: E402
+from gateway.config_validation import validate_model_configs  # noqa: E402
 
 
 def test_select_protocol_no_channel_protocols():
@@ -80,6 +81,40 @@ def test_chan_to_cfg_no_protocols():
     ch = Channel(base_url="http://example.com", api_key="key")
     cfg = _chan_to_cfg(ch)
     assert "_channel_protocols" not in cfg
+
+
+def test_validator_accepts_explicit_protocol_supported_by_channel():
+    """显式模型协议可覆盖通道默认协议，但必须被通道声明支持。"""
+    channel = Channel(
+        base_url="https://example.com/v1", api_key="key",
+        provider="openai-chat-completions",
+        protocols=["openai-chat-completions", "openai-responses"],
+    )
+    configs = {
+        "or/luna": {
+            "model_name": "openai/gpt-6-luna",
+            "protocol": "openai-responses",
+            "channel": "openrouter",
+        }
+    }
+    assert validate_model_configs(configs, {"openrouter": channel}) == []
+
+
+def test_validator_rejects_explicit_protocol_not_supported_by_channel():
+    channel = Channel(
+        base_url="https://example.com/v1", api_key="key",
+        provider="openai-chat-completions",
+        protocols=["openai-chat-completions"],
+    )
+    configs = {
+        "or/luna": {
+            "model_name": "openai/gpt-6-luna",
+            "protocol": "openai-responses",
+            "channel": "openrouter",
+        }
+    }
+    assert any("与通道 provider" in error
+               for error in validate_model_configs(configs, {"openrouter": channel}))
 
 
 if __name__ == "__main__":
