@@ -6,12 +6,13 @@
  instructions，input 不含 system/developer）；非 Codex 路径不受影响（max_output_tokens 等）。
 """
 import asyncio
+import math
 import sys
 
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.providers.openai_responses import _build_payload, _extract_instructions, _pi_user_agent
-from gateway.settings import _pricing_luna, _pricing_luna_fast
+from gateway.settings import LUNA_MODEL_NAME, _pricing_luna, _pricing_luna_fast
 
 
 def _cfg(**kw):
@@ -124,11 +125,20 @@ def test_service_tier_injected():
 
 
 def test_luna_fast_pricing_is_double():
-    standard = _pricing_luna(1000, 200, 400)
-    fast = _pricing_luna_fast(1000, 200, 400)
+    standard = _pricing_luna(1_000_000, 1_000_000, 400_000)
+    fast = _pricing_luna_fast(1_000_000, 1_000_000, 400_000)
+    assert math.isclose(standard["total_usd"], 0.564)
+    assert math.isclose(standard["input_usd"], 0.06)
+    assert math.isclose(standard["completion_usd"], 0.5)
+    assert math.isclose(standard["cache_read_usd"], 0.004)
     for key in ("total_usd", "input_usd", "completion_usd", "cache_read_usd"):
         assert fast[key] == standard[key] * 2, (key, standard, fast)
     print("PASS test_luna_fast_pricing_is_double")
+
+
+def test_luna_gateway_model_is_gpt6():
+    assert LUNA_MODEL_NAME == "gpt-6-luna"
+    print("PASS test_luna_gateway_model_is_gpt6")
 
 
 def test_pi_user_agent():

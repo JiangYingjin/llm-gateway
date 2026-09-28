@@ -98,17 +98,17 @@ def _pricing_dsv4f(in_toks, out_toks, cr=0):
 
 
 def _pricing_luna(in_toks, out_toks, cr=0):
-    """GPT-5.6 Luna 标准模式：$0.20 输入 / $1.20 输出 / $0.02 缓存读。"""
+    """GPT-6 Luna 标准模式：$0.10 输入 / $0.50 输出 / $0.01 缓存读。"""
     i = in_toks - cr
-    return {"total_usd": 0.2e-6 * i + 1.2e-6 * out_toks + 0.02e-6 * cr,
-            "input_usd": 0.2e-6 * i, "completion_usd": 1.2e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
+    return {"total_usd": 0.1e-6 * i + 0.5e-6 * out_toks + 0.01e-6 * cr,
+            "input_usd": 0.1e-6 * i, "completion_usd": 0.5e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
 def _pricing_luna_fast(in_toks, out_toks, cr=0):
-    """GPT-5.6 Luna Fast mode：标准模式 2 倍。"""
+    """GPT-6 Luna Fast mode：标准模式 2 倍。"""
     i = in_toks - cr
-    return {"total_usd": 0.4e-6 * i + 2.4e-6 * out_toks + 0.04e-6 * cr,
-            "input_usd": 0.4e-6 * i, "completion_usd": 2.4e-6 * out_toks, "cache_read_usd": 0.04e-6 * cr}
+    return {"total_usd": 0.2e-6 * i + 1.0e-6 * out_toks + 0.02e-6 * cr,
+            "input_usd": 0.2e-6 * i, "completion_usd": 1.0e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
 
 
 def _pricing_glm53f(in_toks, out_toks, cr=0):
@@ -171,15 +171,21 @@ def _pricing_kimi_k28_highspeed(in_toks, out_toks, cr=0):
     return {key: value * 3 for key, value in cost.items()}
 
 
-LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high")
+LUNA_MODEL_NAME = "gpt-6-luna"
+LUNA_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _luna_effort(effort):
+    """旧 `minimal` 名称保留兼容，但 GPT-6 Luna 上游请求改用官方 `low`。"""
+    return "low" if effort == "minimal" else effort
 
 
 def _luna_config(channel, effort, protocol):
     config = {
-        "model_name": "openai/gpt-5.6-luna" if channel == "openrouter" else "gpt-5.6-luna",
+        "model_name": f"openai/{LUNA_MODEL_NAME}" if channel == "openrouter" else LUNA_MODEL_NAME,
         "protocol": protocol,
         "channel": channel,
-        "reasoning": {"effort": effort},
+        "reasoning": {"effort": _luna_effort(effort)},
         "pricing": _pricing_luna,
     }
     if channel == "openrouter":
@@ -325,21 +331,21 @@ MODEL_CONFIGS = {
 
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"luna:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "candidates": [f"codex-jyjcx/luna:{_effort}", f"or/luna:{_effort}"],
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["luna"] = {
-    "model_name": "gpt-5.6-luna",
+    "model_name": LUNA_MODEL_NAME,
     "candidates": ["codex-jyjcx/luna", "or/luna"],
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
 
 for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"or/luna:{_effort}"] = _luna_config("openrouter", _effort, "openai-chat-completions")
-MODEL_CONFIGS["or/luna"] = _luna_config("openrouter", "medium", "openai-chat-completions")
+    MODEL_CONFIGS[f"or/luna:{_effort}"] = _luna_config("openrouter", _effort, "openai-responses")
+MODEL_CONFIGS["or/luna"] = _luna_config("openrouter", "medium", "openai-responses")
 for _effort in ("none", "minimal", "low", "medium", "high"):
     MODEL_CONFIGS[f"terra:{_effort}"] = {
         "model_name": "gpt-5.6-terra",
@@ -400,49 +406,49 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
 # ChatGPT Codex 订阅叶子（PROP-081/084）：模型名直接携带账号标识。
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex-jyjcx/luna:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "protocol": "openai-responses",
         "channel": "codex",
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["codex-jyjcx/luna"] = {
-    "model_name": "gpt-5.6-luna",
+    "model_name": LUNA_MODEL_NAME,
     "protocol": "openai-responses",
     "channel": "codex",
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
-# Codex Fast mode（2026-09）：不是独立模型，而是 gpt-5.6-luna + service_tier=priority
+# Codex Fast mode（2026-09）：不是独立模型，而是 gpt-6-luna + service_tier=priority
 # （官方 priority 服务层级，社区 pi-openai-fast 同实现；响应更快、耗 credits 更高）。
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex-jyjcx/luna-fast:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "protocol": "openai-responses",
         "channel": "codex",
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "service_tier": "priority",
         "pricing": _pricing_luna_fast,
     }
 MODEL_CONFIGS["codex-jyjcx/luna-fast"] = MODEL_CONFIGS["codex-jyjcx/luna-fast:medium"].copy()
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "candidates": [f"codex-jyjcx/luna:{_effort}"],
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["codex/luna"] = {
-    "model_name": "gpt-5.6-luna",
+    "model_name": LUNA_MODEL_NAME,
     "candidates": ["codex-jyjcx/luna"],
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex/luna-fast:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "candidates": [f"codex-jyjcx/luna-fast:{_effort}"],
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "pricing": _pricing_luna_fast,
     }
 MODEL_CONFIGS["codex/luna-fast"] = MODEL_CONFIGS["codex/luna-fast:medium"].copy()
@@ -451,14 +457,14 @@ MODEL_CONFIGS["codex/luna-fast"] = MODEL_CONFIGS["codex/luna-fast:medium"].copy(
 # 账号/订阅由 CPA 侧管理，网关按普通上游对接（鉴权/日志/路由能力照常）。
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"codex-cpa/luna:{_effort}"] = {
-        "model_name": "gpt-5.6-luna",
+        "model_name": LUNA_MODEL_NAME,
         "protocol": "openai-responses",
         "channel": "cpa",
-        "reasoning": {"effort": _effort},
+        "reasoning": {"effort": _luna_effort(_effort)},
         "pricing": _pricing_luna,
     }
 MODEL_CONFIGS["codex-cpa/luna"] = {
-    "model_name": "gpt-5.6-luna",
+    "model_name": LUNA_MODEL_NAME,
     "protocol": "openai-responses",
     "channel": "cpa",
     "reasoning": {"effort": "medium"},
@@ -480,8 +486,8 @@ CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
-    "luna:none", "luna:low", "luna:medium", "luna:high",
-    "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
+    "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
+    "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high", "luna-fast:xhigh", "luna-fast:max",
     "or/luna", "codex-cpa/luna",
 ]
 for _cm in CODEX_MODEL_SLUGS:
@@ -508,11 +514,11 @@ MEM0_CONTEXT_TEMPLATE = """# 用户画像（仅作背景，勿让回答围绕用
 MEM0_MAX_RETRIES = 3
 MEM0_RETRY_BACKOFF_BASE = 1.0
 
-# GPT-5.6 系（luna / terra / sol 全部档位）原生多模态：按上游 model_name 统一补齐声明，
+# GPT-6 Luna 与 GPT-5.6 terra/sol 原生多模态：按上游 model_name 统一补齐声明，
 # 一次覆盖 luna/terra/sol 及其 codex / codex-cpa / aicm / or / rawchat 各通道的 :effort 变体。
-# 按 model_name 末段匹配，兼容 OpenRouter 通道带厂商前缀的写法（如 openai/gpt-5.6-luna）。
+# 按 model_name 末段匹配，兼容 OpenRouter 通道带厂商前缀的写法（如 openai/gpt-6-luna）。
 for _mk, _cfg in MODEL_CONFIGS.items():
-    if str(_cfg.get("model_name") or "").rsplit("/", 1)[-1] in ("gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"):
+    if str(_cfg.get("model_name") or "").rsplit("/", 1)[-1] in (LUNA_MODEL_NAME, "gpt-5.6-terra", "gpt-5.6-sol"):
         _cfg.setdefault("input_modalities", TEXT_IMAGE)
 
 

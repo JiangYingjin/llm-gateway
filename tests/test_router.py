@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.router import ModelRouter
-from gateway.settings import MODEL_CONFIGS
+from gateway.settings import LUNA_MODEL_NAME, MODEL_CONFIGS
 
 
 def route(model, ws=False):
@@ -34,6 +34,19 @@ check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna", "or/lun
       f"candidates={cfg.get('candidates')}")
 check("luna 默认叶子配置", cfg.get("_leaf_model") in MODEL_CONFIGS["luna"]["candidates"],
       f"preset={preset} leaf={cfg.get('_leaf_model')}")
+
+provider, cfg, pn, preset, _ = route("luna:minimal")
+check("GPT-6 Luna legacy minimal 映射为 low",
+      cfg.get("model_name", "").endswith(LUNA_MODEL_NAME)
+      and cfg.get("reasoning", {}).get("effort") == "low",
+      f"model={cfg.get('model_name')} reasoning={cfg.get('reasoning')}")
+
+provider, cfg, pn, preset, _ = route("or/luna:high")
+check("OpenRouter GPT-6 Luna 走 Responses 并保留工具推理",
+      type(provider).__name__ == "OpenAIResponsesProtocol"
+      and cfg.get("model_name") == "openai/gpt-6-luna"
+      and cfg.get("reasoning", {}).get("effort") == "high",
+      f"provider={type(provider).__name__} model={cfg.get('model_name')} reasoning={cfg.get('reasoning')}")
 
 provider, cfg, pn, preset, _ = route("sol:high")
 check("sol:high 命中 → openai-responses + rawchat", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "rawchat",
@@ -106,6 +119,13 @@ check("codex/luna-fast:high → Fast 高推理叶子",
       cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:high"
       and cfg.get("service_tier") == "priority"
       and cfg.get("reasoning", {}).get("effort") == "high",
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
+
+provider, cfg, pn, preset, _ = route("codex/luna-fast:xhigh")
+check("codex/luna-fast:xhigh → GPT-6 Luna Fast xhigh",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:xhigh"
+      and cfg.get("reasoning", {}).get("effort") == "xhigh"
+      and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 # ---- rawchat force_channel / join_key=False ----
