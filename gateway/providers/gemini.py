@@ -10,7 +10,13 @@ from ..messages import build_gemini_contents, convert_openai_tools_to_gemini, st
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..http_client import get_client
 from ..events import chunk_to_event
-from .base import emit_error
+from .base import (
+    CHUNK_CONTENT,
+    CHUNK_REASONING,
+    CHUNK_IMAGES,
+    CHUNK_TOOL_CALLS,
+    emit_error,
+)
 from .channel import resolve_channel
 
 logger = logging.getLogger(__name__)
