@@ -36,8 +36,10 @@ from .ws_transport import (
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_TTFT_TIMEOUT = 8.0
-DEFAULT_TTFT_RETRIES = 8
+# 普通 Responses 上游可能需要较长时间处理工具定义和上下文；8 秒过短会把
+# 正常的首事件延迟误判为失败。重试只保留一次，避免同一大请求被连续重放。
+DEFAULT_TTFT_TIMEOUT = 20.0
+DEFAULT_TTFT_RETRIES = 1
 DEFAULT_WS_IDLE_TIMEOUT = 300.0
 
 

@@ -38,12 +38,13 @@ class _CredentialProvider:
         }
 
 
-def test_non_oauth_responses_defaults_to_sse_with_historical_retries():
+def test_non_oauth_responses_defaults_to_sse_with_bounded_first_event_retry():
     plan = ResponsesTransportPlan.from_config({})
 
     assert plan.kind == "sse"
+    assert plan.ttft_timeout == 20.0
     assert plan.sse_connect_retries == 2
-    assert plan.ttft_retries == 8
+    assert plan.ttft_retries == 1
     assert plan.auto_fallback is False
 
 

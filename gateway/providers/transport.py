@@ -28,6 +28,7 @@ _T = TypeVar("_T")
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
+_FIRST_EVENT_RETRY_BACKOFF = 0.5
 _UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 
@@ -263,3 +264,6 @@ class SSETransport:
                     "SSE 首事件超时，传输层重新建连（%s/%s）",
                     attempt, timeout_retries,
                 )
+                # 避免上游尚在处理大请求时立即重复提交；重试次数很少，
+                # 这里只保留一个短暂退避，不改变正常流式请求的后续延迟。
+                await asyncio.sleep(_FIRST_EVENT_RETRY_BACKOFF * (2 ** (attempt - 1)))
