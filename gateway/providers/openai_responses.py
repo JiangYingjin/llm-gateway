@@ -60,15 +60,6 @@ logger = logging.getLogger(__name__)
 _REASONING_TYPES = ("response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta")
 
 
-def _is_ws_401(e: Exception) -> bool:
-    """WS 建连异常是否认证失败（HTTP 401 / unauthorized）。"""
-    code = getattr(e, "status_code", None)
-    if code == 401:
-        return True
-    msg = str(e).lower()
-    return "401" in msg or "unauthorized" in msg or "token_expired" in msg
-
-
 class UpstreamResponsesError(RuntimeError):
     """OpenAI Responses 上游在 HTTP 200 SSE 流内报告的失败。"""
 
@@ -564,7 +555,6 @@ class OpenAIResponsesProtocol:
             output_to_input_items=_output_to_input_items,
             iter_events=_iter_responses_events,
             credential_factory=build_credential_provider,
-            is_ws_401=_is_ws_401,
             request_id_factory=_uuid7,
             user_agent_factory=_pi_user_agent,
             pool=WS_POOL,

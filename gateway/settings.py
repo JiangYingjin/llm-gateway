@@ -403,54 +403,41 @@ for _effort in ("none", "minimal", "low", "medium", "high"):
     "pricing": _pricing_sol,
 }
 
-# ChatGPT Codex 订阅叶子（PROP-081/084）：模型名直接携带账号标识。
+# Codex 账户模型：每个账号直接绑定凭证文件；凭证刷新由 CXA 负责。
+def _add_codex_luna_account(account: str) -> None:
+    for suffix, service_tier, pricing in (
+        ("luna", None, _pricing_luna),
+        ("luna-fast", "priority", _pricing_luna_fast),
+    ):
+        for effort in LUNA_EFFORTS:
+            config = {
+                "model_name": LUNA_MODEL_NAME,
+                "protocol": "openai-responses",
+                "channel": account,
+                "reasoning": {"effort": _luna_effort(effort)},
+                "pricing": pricing,
+            }
+            if service_tier:
+                config["service_tier"] = service_tier
+            MODEL_CONFIGS[f"{account}/{suffix}:{effort}"] = config
+        MODEL_CONFIGS[f"{account}/{suffix}"] = MODEL_CONFIGS[
+            f"{account}/{suffix}:medium"
+        ].copy()
+
+
+for _account in ("codex-current", "codex-jyjcx", "codex-zdevin"):
+    _add_codex_luna_account(_account)
+
+# 通用 codex 名称固定指向当前活动凭证；账号专属名称则直达各自文件。
 for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"codex-jyjcx/luna:{_effort}"] = {
-        "model_name": LUNA_MODEL_NAME,
-        "protocol": "openai-responses",
-        "channel": "codex",
-        "reasoning": {"effort": _luna_effort(_effort)},
-        "pricing": _pricing_luna,
-    }
-MODEL_CONFIGS["codex-jyjcx/luna"] = {
-    "model_name": LUNA_MODEL_NAME,
-    "protocol": "openai-responses",
-    "channel": "codex",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_luna,
-}
-# Codex Fast mode（2026-09）：不是独立模型，而是 gpt-6-luna + service_tier=priority
-# （官方 priority 服务层级，社区 pi-openai-fast 同实现；响应更快、耗 credits 更高）。
-for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"codex-jyjcx/luna-fast:{_effort}"] = {
-        "model_name": LUNA_MODEL_NAME,
-        "protocol": "openai-responses",
-        "channel": "codex",
-        "reasoning": {"effort": _luna_effort(_effort)},
-        "service_tier": "priority",
-        "pricing": _pricing_luna_fast,
-    }
-MODEL_CONFIGS["codex-jyjcx/luna-fast"] = MODEL_CONFIGS["codex-jyjcx/luna-fast:medium"].copy()
-for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"codex/luna:{_effort}"] = {
-        "model_name": LUNA_MODEL_NAME,
-        "candidates": [f"codex-jyjcx/luna:{_effort}"],
-        "reasoning": {"effort": _luna_effort(_effort)},
-        "pricing": _pricing_luna,
-    }
-MODEL_CONFIGS["codex/luna"] = {
-    "model_name": LUNA_MODEL_NAME,
-    "candidates": ["codex-jyjcx/luna"],
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_luna,
-}
-for _effort in LUNA_EFFORTS:
-    MODEL_CONFIGS[f"codex/luna-fast:{_effort}"] = {
-        "model_name": LUNA_MODEL_NAME,
-        "candidates": [f"codex-jyjcx/luna-fast:{_effort}"],
-        "reasoning": {"effort": _luna_effort(_effort)},
-        "pricing": _pricing_luna_fast,
-    }
+    for _suffix in ("luna", "luna-fast"):
+        MODEL_CONFIGS[f"codex/{_suffix}:{_effort}"] = {
+            "model_name": LUNA_MODEL_NAME,
+            "candidates": [f"codex-current/{_suffix}:{_effort}"],
+            "reasoning": {"effort": _luna_effort(_effort)},
+            "pricing": _pricing_luna_fast if _suffix == "luna-fast" else _pricing_luna,
+        }
+MODEL_CONFIGS["codex/luna"] = MODEL_CONFIGS["codex/luna:medium"].copy()
 MODEL_CONFIGS["codex/luna-fast"] = MODEL_CONFIGS["codex/luna-fast:medium"].copy()
 # codex-cpa 模型：经本地 CPA（CLIProxyAPI 宿主机数据面 8034，容器内 8317）消费订阅——等价于
 # 「/v1 交给 CPA Responses 后端处理」。与内建 codex channel（官方 OAuth 直连）并列，
@@ -494,6 +481,10 @@ CODEX_MODEL_SLUGS = [
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high", "luna-fast:xhigh", "luna-fast:max",
     "or/luna", "codex-cpa/luna",
+    "codex/luna", "codex/luna-fast",
+    "codex-current/luna", "codex-current/luna-fast",
+    "codex-jyjcx/luna", "codex-jyjcx/luna-fast",
+    "codex-zdevin/luna", "codex-zdevin/luna-fast",
 ]
 for _cm in CODEX_MODEL_SLUGS:
     if _cm not in MODEL_CONFIGS and _cm not in MODEL_ALIASES:

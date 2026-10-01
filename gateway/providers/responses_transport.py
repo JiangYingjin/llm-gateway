@@ -470,7 +470,6 @@ class ResponsesWebSocketRunner:
         output_to_input_items: Callable,
         iter_events: Callable,
         credential_factory: Callable,
-        is_ws_401: Callable,
         request_id_factory: Callable,
         user_agent_factory: Callable,
         pool: WebSocketPool | None = None,
@@ -484,7 +483,6 @@ class ResponsesWebSocketRunner:
         self._output_to_input_items = output_to_input_items
         self._iter_events = iter_events
         self._credential_factory = credential_factory
-        self._is_ws_401 = is_ws_401
         self._request_id_factory = request_id_factory
         self._user_agent_factory = user_agent_factory
         self._pool = pool or WS_POOL
@@ -541,37 +539,8 @@ class ResponsesWebSocketRunner:
                 request, session_id=self.session, account_id=account_id, proxy=proxy,
             )
         except Exception as exc:  # noqa: BLE001
-            # 服务端 401 token_expired：刷新动态凭证后只重试一次。
-            refreshed = ""
-            if self._is_ws_401(exc):
-                try:
-                    refreshed = auth_provider.force_refresh()
-                except Exception as refresh_error:  # noqa: BLE001
-                    logger.warning(
-                        "Codex WS 401 强制刷新失败（%s）: %s", self.session, refresh_error,
-                    )
-            if refreshed:
-                logger.warning(
-                    "Codex WS 401 token_expired → 强制刷新凭证后重试一次（%s）",
-                    self.session,
-                )
-                new_auth = auth_provider.auth_headers(config)
-                ws_headers.update({
-                    key: value for key, value in new_auth.items()
-                    if key in ("Authorization", "chatgpt-account-id")
-                })
-                account_id = new_auth.get("chatgpt-account-id") or account_id
-                request = TransportRequest(ws_url, ws_headers, payload)
-                try:
-                    ws_session = await transport.connect(
-                        request, session_id=self.session, account_id=account_id, proxy=proxy,
-                    )
-                except Exception as retry_error:  # noqa: BLE001
-                    yield connect_fail_event(retry_error)
-                    return
-            else:
-                yield connect_fail_event(exc)
-                return
+            yield connect_fail_event(exc)
+            return
 
         keep = True
         released = {"value": False}
