@@ -14,6 +14,7 @@ from ..ir import (
     responses_tools_to_chat,
 )
 from ..providers.channel import resolve_channel
+from ..settings import CODEX_MODEL_SLUGS, resolve_alias
 from ..providers.openai_responses import (
     OpenAIResponsesProtocol,
     UpstreamHTTPError,
@@ -394,6 +395,32 @@ def _strip_item_references(data: dict) -> dict:
     return result
 
 
+def _is_codex_surface(request) -> bool:
+    """请求是否来自 `/codex` 网关原生 Codex 面。"""
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    return path.startswith("/codex")
+
+
+def _codex_whitelist_error(model: str) -> str | None:
+    """非白名单模型经 /codex/* 进入时的显式拒绝原因（None = 放行）。
+
+    背景：`/codex/responses` 复用 `openai_responses`，不校验白名单，未注册模型名会经
+    `ModelRouter._route_fallback` 静默落到 OpenRouter→OpenAI 官方（另一条计费路径），
+    既不报错也难以察觉。此处改成显式 400，消除静默兜底。
+    """
+    if not model:
+        return None
+    if model in CODEX_MODEL_SLUGS:
+        return None
+    # 别名链解析后再判一次，兼容 kilo/dsf 这类等价名
+    if resolve_alias(model) in CODEX_MODEL_SLUGS:
+        return None
+    return (
+        f"模型 `{model}` 不在 /codex 面的白名单内（CODEX_MODEL_SLUGS）。"
+        f"可用模型见 GET /codex/models。"
+    )
+
+
 async def openai_responses(request):
     if request.method != "POST":
         return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
@@ -403,6 +430,11 @@ async def openai_responses(request):
         return Response(f"无效的 JSON 请求：{exc}", status_code=400,
                         media_type="text/plain; charset=utf-8")
     data = _strip_item_references(data)
+    if _is_codex_surface(request):
+        deny = _codex_whitelist_error(str(data.get("model") or ""))
+        if deny:
+            logger.warning("拒绝 /codex 非白名单模型: %s", data.get("model"))
+            return Response(deny, status_code=400, media_type="text/plain; charset=utf-8")
     auth = request.headers.get("Authorization", "")
     try:
         _cc, provider, config, provider_name, preset = _route_response(data, auth)

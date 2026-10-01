@@ -484,6 +484,11 @@ MODEL_CONFIGS["aicm/sol"] = {
 # 的模型；上游故障（terra/sol/aicm → 401）与非工具型（lite/think → 500）不收录。
 CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
+    # ark/dsv4f：方舟账号内候选路由（仅 ark-* 三上游，无 OpenRouter/DeepSeek 兜底）。
+    # 与 dsv4f 的区别：dsv4f 是「方舟优先 + 兜底」，ark/dsv4f 是「强制只用方舟」。
+    # 灰区：ark-doubao 订阅已失效（2026-09-20 实测 InvalidSubscription），
+    # 请求若被亲和/得分选中 doubao 会先失败一次再切换。
+    "ark/dsv4f",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
