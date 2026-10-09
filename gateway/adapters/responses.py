@@ -19,6 +19,7 @@ from ..providers.openai_responses import (
     OpenAIResponsesProtocol,
     UpstreamHTTPError,
 )
+from ..providers.responses_facade import as_responses_provider
 from ..request_executor import RequestExecutor
 from ..responses_compat import encode_nonstream_response, encode_stream_response
 from ..responses_native import NativeResponsesAccumulator
@@ -172,7 +173,10 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
         active_provider_name = provider_name
         try:
             async def raw_stream(current_provider, current_config):
-                async for chunk in current_provider.raw_stream(current_config, data):
+                # 能力外观：chat/gemini 叶子没有 raw_stream，这里按尝试包装，
+                # failover 到任意候选都无需执行器/路由感知协议差异
+                facade = as_responses_provider(current_provider)
+                async for chunk in facade.raw_stream(current_config, data):
                     yield chunk
 
             (response, raw_events, text_parts, reasoning_parts,
@@ -209,7 +213,9 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
                         headers={"X-Request-Id": rid})
     try:
         result = await executor.execute_call(
-            lambda current_provider, current_config: current_provider.raw_call(current_config, data),
+            lambda current_provider, current_config: as_responses_provider(
+                current_provider
+            ).raw_call(current_config, data),
             model=data.get("model", ""),
             error_from_result=_native_call_error,
         )
@@ -288,7 +294,10 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
         nonlocal active_config, active_provider_name
         try:
             async def raw_stream(current_provider, current_config):
-                async for chunk in current_provider.raw_stream(current_config, data):
+                # 能力外观：chat/gemini 叶子没有 raw_stream，这里按尝试包装，
+                # failover 到任意候选都无需执行器/路由感知协议差异
+                facade = as_responses_provider(current_provider)
+                async for chunk in facade.raw_stream(current_config, data):
                     yield chunk
 
             async for chunk in executor.execute_raw_stream(

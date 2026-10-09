@@ -28,5 +28,5 @@ build-backend = "setuptools.build_meta"
 include = ["gateway*"]
 
 [tool.pytest.ini_options]
-addopts = ["-p", "no:pylint"]
+addopts = ["-p", "no:pylint", "-p", "no:hydra_pytest"]
 asyncio_mode = "auto"

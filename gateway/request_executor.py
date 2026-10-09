@@ -87,6 +87,34 @@ def _status_from_error(message: str) -> int | None:
     return None
 
 
+_INTERNAL_CAPABILITY_ATTRS = ("raw_stream", "raw_call", "generate")
+
+
+def is_internal_capability_error(err: Exception | str) -> bool:
+    """判断错误是否来自网关内部能力缺口，而不是上游故障。
+
+    典型场景：Responses 原生执行面用 ``provider.raw_stream`` / ``raw_call`` 驱动叶子，
+    而 chat / gemini 协议叶子只有 ``generate()``；一旦协议不匹配就抛 ``AttributeError``。
+    这类错误与叶子健康无关：既不能给它写冷却（否则健康的 chat 叶子被误判为故障），
+    也不能发「叶子故障自动切换」通知（会误导运维）。切换候选本身仍然是合理的，
+    所以只降级为 internal 原因并记录诊断。
+
+    正常路径已由 ``providers/responses_facade`` 收敛（协议不匹配时自动合成 Responses
+    能力），这里是防止未来再出现同类能力缺口的兜底。
+    """
+    if isinstance(err, Exception):
+        if err.__class__.__name__ == "ResponsesFacadeError":
+            return True
+        text = str(err) or err.__class__.__name__
+    else:
+        text = str(err or "")
+    if "ResponsesFacadeError" in text or "无法驱动" in text:
+        return True
+    if "object has no attribute" not in text:
+        return False
+    return any(attr in text for attr in _INTERNAL_CAPABILITY_ATTRS)
+
+
 def _has_emitted_output(event: Event) -> bool:
     """判断事件是否已经使请求不可安全重放。"""
     if event.kind in {
@@ -319,13 +347,16 @@ class RequestExecutor:
                 result = await call(provider, config)
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
-                if channel:
+                internal = is_internal_capability_error(exc)
+                if internal:
+                    logger.warning("网关内部能力缺口（不记上游故障、不通知叶子故障）: %s", message[:500])
+                elif channel:
                     up_mark_failure(channel, message)
                 next_candidate = self.next()
                 if next_candidate is not None:
                     next_config = next_candidate[1]
                     self.failover_count += 1
-                    reason = f"retryable: {message}"
+                    reason = f"{'internal' if internal else 'retryable'}: {message}"
                     if on_failover is not None:
                         callback_result = on_failover(config, next_config, reason)
                         if callback_result is not None:
@@ -335,9 +366,10 @@ class RequestExecutor:
                             reason, next_config, protocol=self.current_provider_name,
                         )
                         attempt_started = True
-                    notify_failover(
-                        model, leaf, next_config.get("_leaf_model", ""), reason,
-                    )
+                    if not internal:
+                        notify_failover(
+                            model, leaf, next_config.get("_leaf_model", ""), reason,
+                        )
                     candidate = next_candidate
                     continue
                 if self.lifecycle:
@@ -460,13 +492,19 @@ class RequestExecutor:
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
                 if not emitted:
-                    if channel:
+                    internal = is_internal_capability_error(exc)
+                    if internal:
+                        logger.warning(
+                            "网关内部能力缺口（不记上游故障、不通知叶子故障）: %s",
+                            message[:500],
+                        )
+                    elif channel:
                         up_mark_failure(channel, message)
                     next_candidate = self.next()
                     if next_candidate is not None:
                         next_config = next_candidate[1]
                         self.failover_count += 1
-                        reason = f"retryable: {message}"
+                        reason = f"{'internal' if internal else 'retryable'}: {message}"
                         if on_failover is not None:
                             callback_result = on_failover(config, next_config, reason)
                             if callback_result is not None:
@@ -476,9 +514,10 @@ class RequestExecutor:
                                 reason, next_config, protocol=self.current_provider_name,
                             )
                             attempt_started = True
-                        notify_failover(
-                            model, leaf, next_config.get("_leaf_model", ""), reason,
-                        )
+                        if not internal:
+                            notify_failover(
+                                model, leaf, next_config.get("_leaf_model", ""), reason,
+                            )
                         candidate = next_candidate
                         continue
                 if self.lifecycle:
