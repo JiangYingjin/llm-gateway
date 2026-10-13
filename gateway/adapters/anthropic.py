@@ -1,8 +1,11 @@
 """Anthropic Messages API 代理 — 完整 SSE 协议"""
 
 import json, logging
+from google import genai
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from ..chat import ChatCompletions
+from ..messages import build_gemini_contents
+from ..settings import GEMINI_API_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +175,10 @@ def _stream(resp):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
-def _anthropic_content_to_text(content) -> str:
+_GEMINI_COUNT_MODEL = "gemini-2.5-flash"
+
+
+def _anthropic_text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -184,18 +190,73 @@ def _anthropic_content_to_text(content) -> str:
     return ""
 
 
-def _estimate_input_tokens(data: dict) -> int:
-    """用兼容性估算值实现 Anthropic count_tokens，不返回误导性的固定零。"""
-    text_parts = []
-    system = data.get("system")
-    if system:
-        text_parts.append(_anthropic_content_to_text(system))
+def _anthropic_messages_for_gemini(data: dict) -> list:
+    """将 Anthropic system/messages/tools 转为 Gemini count_tokens 输入。"""
+    system_instruction = _anthropic_text(data.get("system", ""))
+    messages = []
+    if system_instruction:
+        messages.append({"role": "user", "content": system_instruction})
     for message in data.get("messages") or []:
-        text_parts.append(_anthropic_content_to_text(message.get("content", "")))
-    text = " ".join(text_parts)
-    ascii_len = sum(ord(char) < 128 for char in text)
-    cjk_len = len(text) - ascii_len
-    return max(1, ascii_len // 4 + cjk_len // 2)
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role", "user")
+        content = message.get("content", "")
+        parts = []
+        tool_calls = []
+        tool_results = []
+        if isinstance(content, str):
+            normalized_content = content
+        else:
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    continue
+                block_type = block.get("type")
+                if block_type == "text":
+                    parts.append({"type": "text", "text": block.get("text", "")})
+                elif block_type == "image":
+                    source = block.get("source") or {}
+                    if source.get("type") == "base64" and source.get("data"):
+                        media_type = source.get("media_type") or "image/png"
+                        parts.append({"type": "image_url", "image_url": {
+                            "url": f"data:{media_type};base64,{source['data']}"
+                        }})
+                    elif source.get("type") == "url" and source.get("url"):
+                        parts.append({"type": "image_url", "image_url": {"url": source["url"]}})
+                elif block_type == "tool_use":
+                    tool_calls.append({
+                        "id": block.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": block.get("name", ""),
+                            "arguments": json.dumps(block.get("input", {}), ensure_ascii=False),
+                        },
+                    })
+                elif block_type == "tool_result":
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": block.get("tool_use_id", ""),
+                        "content": _anthropic_text(block.get("content", "")),
+                    })
+            normalized_content = parts
+
+        if role not in {"user", "assistant"}:
+            role = "user"
+        if normalized_content or tool_calls:
+            converted = {"role": role, "content": normalized_content}
+            if tool_calls:
+                converted["tool_calls"] = tool_calls
+            messages.append(converted)
+        messages.extend(tool_results)
+
+    tools = [tool for tool in data.get("tools") or [] if isinstance(tool, dict)]
+    if tools:
+        # Gemini Developer API 的 count_tokens 不支持 config.tools；将工具定义
+        # 作为 JSON 内容交给 Gemini tokenizer 计数，避免漏掉工具 schema。
+        messages.insert(0, {
+            "role": "user",
+            "content": json.dumps(tools, ensure_ascii=False, separators=(",", ":")),
+        })
+    return messages
 
 
 async def anthropic_count_tokens(request):
@@ -207,4 +268,17 @@ async def anthropic_count_tokens(request):
         return JSONResponse(
             {"type": "error", "error": {"message": "Invalid JSON"}}, status_code=400
         )
-    return JSONResponse({"input_tokens": _estimate_input_tokens(data)})
+    try:
+        messages = _anthropic_messages_for_gemini(data)
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        result = await client.aio.models.count_tokens(
+            model=_GEMINI_COUNT_MODEL,
+            contents=build_gemini_contents(messages),
+        )
+        return JSONResponse({"input_tokens": result.total_tokens})
+    except Exception as e:
+        logger.warning("anthropic count_tokens via Gemini failed: %s", e, exc_info=True)
+        return JSONResponse(
+            {"type": "error", "error": {"message": "Gemini 词元计数失败"}},
+            status_code=502,
+        )
