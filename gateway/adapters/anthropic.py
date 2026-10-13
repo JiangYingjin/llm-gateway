@@ -1,7 +1,7 @@
 """Anthropic Messages API 代理 — 完整 SSE 协议"""
 
 import json, logging
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from ..chat import ChatCompletions
 
 logger = logging.getLogger(__name__)
@@ -172,5 +172,39 @@ def _stream(resp):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
+def _anthropic_content_to_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
+def _estimate_input_tokens(data: dict) -> int:
+    """用兼容性估算值实现 Anthropic count_tokens，不返回误导性的固定零。"""
+    text_parts = []
+    system = data.get("system")
+    if system:
+        text_parts.append(_anthropic_content_to_text(system))
+    for message in data.get("messages") or []:
+        text_parts.append(_anthropic_content_to_text(message.get("content", "")))
+    text = " ".join(text_parts)
+    ascii_len = sum(ord(char) < 128 for char in text)
+    cjk_len = len(text) - ascii_len
+    return max(1, ascii_len // 4 + cjk_len // 2)
+
+
 async def anthropic_count_tokens(request):
-    return Response(json.dumps({"input_tokens": 0}), media_type="application/json")
+    if request.method != "POST":
+        return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
+    try:
+        data = json.loads(await request.body())
+    except json.JSONDecodeError:
+        return JSONResponse(
+            {"type": "error", "error": {"message": "Invalid JSON"}}, status_code=400
+        )
+    return JSONResponse({"input_tokens": _estimate_input_tokens(data)})
