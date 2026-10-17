@@ -81,20 +81,17 @@ def _pricing_lite_preview(in_toks, out_toks, cr=0):
 
 
 def _pricing_dsv4f(in_toks, out_toks, cr=0):
-    """DeepSeek V4.1 Flash 峰谷定价（2026-09-10 12:00 生效，官方人民币价 ÷ 汇率转美元）：
-    高峰（北京时间周一至周五 9:00-12:00、14:00-18:00）：缓存命中 ¥0.04/M、未命中输入 ¥2/M、输出 ¥8/M；
-    闲时（含周末）：缓存命中 ¥0.02/M、未命中输入 ¥1/M、输出 ¥4/M。"""
+    """DeepSeek V4.1 Flash 官方美元峰谷价（2026-09-10 生效）。"""
     i = in_toks - cr
-    cny = USD_TO_CNY_EXCHANGE_RATE
     t = time.localtime()
     is_peak = t.tm_wday < 5 and (9 <= t.tm_hour < 12 or 14 <= t.tm_hour < 18)
     if is_peak:
-        miss_p, out_p, cache_p = 2.0, 8.0, 0.04
+        miss_p, out_p, cache_p = 0.30, 1.20, 0.006
     else:
-        miss_p, out_p, cache_p = 1.0, 4.0, 0.02
-    return {"total_usd": (miss_p / cny) * 1e-6 * i + (out_p / cny) * 1e-6 * out_toks + (cache_p / cny) * 1e-6 * cr,
-            "input_usd": (miss_p / cny) * 1e-6 * i, "completion_usd": (out_p / cny) * 1e-6 * out_toks,
-            "cache_read_usd": (cache_p / cny) * 1e-6 * cr}
+        miss_p, out_p, cache_p = 0.15, 0.60, 0.003
+    return {"total_usd": miss_p * 1e-6 * i + out_p * 1e-6 * out_toks + cache_p * 1e-6 * cr,
+            "input_usd": miss_p * 1e-6 * i, "completion_usd": out_p * 1e-6 * out_toks,
+            "cache_read_usd": cache_p * 1e-6 * cr}
 
 
 def _pricing_luna(in_toks, out_toks, cr=0):
