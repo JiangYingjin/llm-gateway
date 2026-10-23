@@ -40,7 +40,7 @@ def test_gemini_flash_pricing_tracks_official_rate_period():
 
 
 def test_openrouter_gemini_flash_latest_catalog_entry():
-    model_id = "gemini-flash-latest:or"
+    model_id = "or/gemini-flash-latest"
     config = MODEL_CONFIGS[model_id]
     assert model_id in JCHAT_CATALOG["models"]
     assert "flash" not in JCHAT_CATALOG["models"]
