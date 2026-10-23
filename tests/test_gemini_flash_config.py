@@ -43,6 +43,8 @@ def test_openrouter_gemini_flash_latest_catalog_entry():
     model_id = "gemini-flash-latest:or"
     config = MODEL_CONFIGS[model_id]
     assert model_id in JCHAT_CATALOG["models"]
+    assert "flash" not in JCHAT_CATALOG["models"]
+    assert "flash:or" not in JCHAT_CATALOG["models"]
     assert config["model_name"] == "~google/gemini-flash-latest"
     assert config["protocol"] == "openai-chat-completions"
     assert config["channel"] == "openrouter"

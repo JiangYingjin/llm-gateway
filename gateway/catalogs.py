@@ -13,8 +13,6 @@ JCHAT_CATALOG = {
         "ds/flash:none",
         "dsv4f",
         "luna-fast",
-        "flash",
-        "flash:or",
         "gemini-flash-latest:or",
         "think",
         "think:or",
