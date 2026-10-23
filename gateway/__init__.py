@@ -3,12 +3,8 @@ from starlette.responses import Response, JSONResponse
 
 from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
                        input_modalities_of, output_modalities_of)
+from .catalogs import MODEL_LIST_PRIORITY, get_catalog
 from .chat import ChatCompletions
-
-CHAT_MODELS = [
-    "flash", "flash:or", "think", "think:or", "dsv4-flash", "dsv4-pro",
-    "lite-preview", "lite-preview:or", "lite", "lite:or",
-]
 
 
 def _model_entry(mid: str) -> dict:
@@ -39,10 +35,18 @@ def _model_entry(mid: str) -> dict:
 async def list_models(request):
     seen = set()
     models = []
-    for mid in [*CHAT_MODELS, *MODEL_ALIASES, *MODEL_CONFIGS]:
+    for mid in [*MODEL_LIST_PRIORITY, *MODEL_ALIASES, *MODEL_CONFIGS]:
         if mid not in seen:
             models.append(_model_entry(mid)); seen.add(mid)
     return JSONResponse({"object": "list", "data": models})
+
+
+async def client_catalog(request):
+    """返回部署侧客户端目录；与 OpenAI 兼容的全量 /v1/models 分开。"""
+    catalog = get_catalog(request.path_params["catalog_id"])
+    if catalog is None:
+        return JSONResponse({"error": "unknown_catalog"}, status_code=404)
+    return JSONResponse(catalog)
 
 
 async def codex_models(request):

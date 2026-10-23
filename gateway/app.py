@@ -7,7 +7,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 
-from . import chat_completions, list_models, codex_models
+from . import chat_completions, list_models, codex_models, client_catalog
 from .config_validation import run_validation
 from .token_counter import count_tokens
 
@@ -46,6 +46,7 @@ routes = [
     Route("/v1/chat/completions", chat_completions, methods=["POST"]),
     Route("/chat/completions", chat_completions, methods=["POST"]),
     Route("/v1/models", list_models, methods=["GET"]),
+    Route("/v1/catalogs/{catalog_id:str}", client_catalog, methods=["GET"]),
     Route("/v1/embeddings", embeddings, methods=["POST"]),
     Route("/embeddings", embeddings, methods=["POST"]),
     Route("/v1/rerank", rerank, methods=["POST"]),
