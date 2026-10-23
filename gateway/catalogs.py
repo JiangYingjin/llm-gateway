@@ -29,13 +29,6 @@ JCHAT_CATALOG = {
     "session_title_model": "ds/flash:none",
 }
 
-# 保留既有 /v1/models 前置顺序，避免本次增加客户端目录改变其他客户端默认选择。
-MODEL_LIST_PRIORITY = [
-    "flash", "flash:or", "think", "think:or", "dsv4-flash", "dsv4-pro",
-    "lite-preview", "lite-preview:or", "lite", "lite:or",
-]
-
-
 def _is_registered_model(model_id: str) -> bool:
     resolved = resolve_alias(model_id)
     return model_id in MODEL_CONFIGS or model_id in MODEL_ALIASES or resolved in MODEL_CONFIGS

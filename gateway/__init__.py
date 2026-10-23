@@ -3,7 +3,7 @@ from starlette.responses import Response, JSONResponse
 
 from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
                        input_modalities_of, output_modalities_of)
-from .catalogs import MODEL_LIST_PRIORITY, get_catalog
+from .catalogs import JCHAT_CATALOG, get_catalog
 from .chat import ChatCompletions
 
 
@@ -35,7 +35,7 @@ def _model_entry(mid: str) -> dict:
 async def list_models(request):
     seen = set()
     models = []
-    for mid in [*MODEL_LIST_PRIORITY, *MODEL_ALIASES, *MODEL_CONFIGS]:
+    for mid in [*JCHAT_CATALOG["models"], *MODEL_ALIASES, *MODEL_CONFIGS]:
         if mid not in seen:
             models.append(_model_entry(mid)); seen.add(mid)
     return JSONResponse({"object": "list", "data": models})
