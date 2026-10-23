@@ -5,6 +5,7 @@ import time
 import pytest
 
 from gateway.settings import MODEL_ALIASES, MODEL_CONFIGS, _pricing_gemini_flash
+from gateway.catalogs import JCHAT_CATALOG
 
 
 GEMINI_LEAF = "google-csjiangyj/gemini-3.8-flash:high"
@@ -36,3 +37,13 @@ def test_gemini_flash_pricing_tracks_official_rate_period():
     assert usage["input_usd"] == pytest.approx(input_price * 0.9)
     assert usage["completion_usd"] == pytest.approx(output_price)
     assert usage["cache_read_usd"] == pytest.approx(cache_price * 0.1)
+
+
+def test_openrouter_gemini_flash_latest_catalog_entry():
+    model_id = "gemini-flash-latest:or"
+    config = MODEL_CONFIGS[model_id]
+    assert model_id in JCHAT_CATALOG["models"]
+    assert config["model_name"] == "~google/gemini-flash-latest"
+    assert config["protocol"] == "openai-chat-completions"
+    assert config["channel"] == "openrouter"
+    assert config["input_modalities"] == ("text", "image")

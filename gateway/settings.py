@@ -295,6 +295,7 @@ MODEL_CONFIGS = {
     #                "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
     "or/dsv4f": {"model_name": "deepseek/deepseek-v4.1-flash-1017", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "input_modalities": TEXT_IMAGE},
     "flash:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "gemini-flash-latest:or": {"model_name": "~google/gemini-flash-latest", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini", "input_modalities": TEXT_IMAGE},
