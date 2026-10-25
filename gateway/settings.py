@@ -74,6 +74,20 @@ def _pricing_lite(in_toks, out_toks, cr=0):
             "input_usd": 0.1e-6 * i, "completion_usd": 0.4e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
+def _pricing_haiku(in_toks, out_toks, cr=0, cache_write_tokens=0):
+    """Claude Haiku 5.5 OpenRouter 参考价；>100K 上下文时 cache write 为 $0.625/M。"""
+    cr = min(max(int(cr or 0), 0), max(int(in_toks or 0), 0))
+    cw = min(max(int(cache_write_tokens or 0), 0), max(int(in_toks or 0) - cr, 0))
+    uncached = max(int(in_toks or 0) - cr - cw, 0)
+    write_rate = 0.625 if int(in_toks or 0) > 100_000 else 0.125
+    input_usd = 0.10e-6 * uncached + write_rate * 1e-6 * cw
+    cache_read_usd = 0.01e-6 * cr
+    completion_usd = 0.50e-6 * max(int(out_toks or 0), 0)
+    return {"total_usd": input_usd + cache_read_usd + completion_usd,
+            "input_usd": input_usd, "completion_usd": completion_usd,
+            "cache_read_usd": cache_read_usd, "cache_write_usd": write_rate * 1e-6 * cw}
+
+
 def _pricing_lite_preview(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.3e-6 * i + 2.5e-6 * out_toks + 0.03e-6 * cr,
@@ -205,6 +219,7 @@ MODEL_ALIASES = {
     "ark/doubao": "ark-doubao/dsv4f",
     "kimi": "kimi/k2.8",
     "kimi/k2.8-fast": "kimi/k2.8-highspeed",
+    "or/lite": "lite:or",
     # "ark/zdht": "ark-zdht/dsv4f",  # zdht 账号停用（2026-09-05），恢复见候选处注释
     "glmf": "glm53f",
     "qwenf": "qwen38f",
@@ -298,6 +313,7 @@ MODEL_CONFIGS = {
     "or/gemini-flash-latest": {"model_name": "~google/gemini-flash-latest", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "think:or": {"model_name": "google/gemini-3-flash-preview", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "lite:or": {"model_name": "google/gemini-2.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
+    "haiku": {"model_name": "anthropic/claude-haiku-5.5", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"effort": "none"}, "max_tokens": 128000, "pricing": _pricing_haiku, "pricing_cache_write_tokens": True, "input_modalities": TEXT_IMAGE},
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},

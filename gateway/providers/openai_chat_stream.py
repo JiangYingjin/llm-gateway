@@ -13,6 +13,7 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
     _u = c.get("usage") or {}
     details = _u.get("prompt_tokens_details") or {}
     cache_read_tokens = int(details.get("cached_tokens") or _u.get("cached_tokens") or _u.get("cachedTokens") or 0)
+    cache_write_tokens = int(details.get("cache_write_tokens") or _u.get("cache_write_tokens") or 0)
     input_only = _u.get("input_tokens") if _u.get("input_tokens") is not None else _u.get("inputTokens")
     total_prompt = _u.get("prompt_tokens")
     if input_only is not None:
@@ -23,7 +24,8 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
         input_tokens = max(0, prompt_tokens - cache_read_tokens)
     out_toks = int(_u.get("completion_tokens") or _u.get("output_tokens") or _u.get("outputTokens") or 0)
     usage = {"prompt_tokens": prompt_tokens, "completion_tokens": out_toks,
-             "cache_read_tokens": cache_read_tokens, "input_tokens": input_tokens}
+             "cache_read_tokens": cache_read_tokens, "cache_write_tokens": cache_write_tokens,
+             "input_tokens": input_tokens}
     ctd = _u.get("completion_tokens_details")
     if ctd:
         usage["completion_tokens_details"] = ctd
@@ -56,7 +58,10 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
         usage["cost_details"] = cost_details
     else:
         if config.get("pricing"):
-            cb = config["pricing"](prompt_tokens, out_toks, cache_read_tokens)
+            if config.get("pricing_cache_write_tokens"):
+                cb = config["pricing"](prompt_tokens, out_toks, cache_read_tokens, cache_write_tokens)
+            else:
+                cb = config["pricing"](prompt_tokens, out_toks, cache_read_tokens)
             cr_usd = cb.get("cache_read_usd", 0)
             usage["cost_breakdown"] = {**cb, "total_cny": cb["total_usd"] * rate,
                                         "input_cny": cb["input_usd"] * rate,
