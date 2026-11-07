@@ -14,11 +14,12 @@ from gateway.router import ModelRouter
 from gateway.settings import LUNA_MODEL_NAME, MODEL_CONFIGS
 
 
-def route(model, ws=False):
+def route(model, ws=False, requested_protocol="openai-chat-completions"):
     return ModelRouter(
         model, msgs=[{"role": "user", "content": "hi"}], tools=[], tool_choice="auto",
         prompt="", params={}, web_search=ws, attribution_headers=None,
         affinity_key=lambda: None,
+        requested_protocol=requested_protocol,
     ).route()
 
 
@@ -42,6 +43,13 @@ check("GPT-6 Luna legacy minimal 映射为 low",
       f"model={cfg.get('model_name')} reasoning={cfg.get('reasoning')}")
 
 provider, cfg, pn, preset, _ = route("or/luna:high")
+check("OpenRouter GPT-6 Luna 按默认 Chat 请求选择 Chat",
+      type(provider).__name__ == "OpenAIChatProtocol"
+      and cfg.get("model_name") == "openai/gpt-6-luna"
+      and cfg.get("reasoning", {}).get("effort") == "high",
+      f"provider={type(provider).__name__} model={cfg.get('model_name')} reasoning={cfg.get('reasoning')}")
+
+provider, cfg, pn, preset, _ = route("or/luna:high", requested_protocol="openai-responses")
 check("OpenRouter GPT-6 Luna 走 Responses 并保留工具推理",
       type(provider).__name__ == "OpenAIResponsesProtocol"
       and cfg.get("model_name") == "openai/gpt-6-luna"
@@ -84,7 +92,8 @@ provider, cfg, pn, preset, _ = route("ark/dsv4f")
 check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONFIGS["ark/dsv4f"]["candidates"] and bool(cfg.get("base_url")), f"leaf={cfg.get('_leaf_model')}")
 
 provider, cfg, pn, preset, _ = route("codex-jyjcx/luna")
-check("codex-jyjcx/luna 直连叶子", cfg.get("_leaf_model") == "codex-jyjcx/luna" and cfg.get("channel") == "codex",
+check("codex-jyjcx/luna 直连账号叶子",
+      cfg.get("_leaf_model") == "codex-jyjcx/luna" and cfg.get("channel") == "codex-jyjcx",
       f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
 
 provider, cfg, pn, preset, _ = route("codex-cpa/luna")
@@ -94,36 +103,36 @@ check("codex-cpa/luna 使用通用 CPA 通道",
 
 provider, cfg, pn, preset, _ = route("codex/luna")
 check("codex/luna → 普通 Luna 叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna" and "service_tier" not in cfg,
+      cfg.get("_leaf_model") == "codex-current/luna:medium" and "service_tier" not in cfg,
       f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna-fast")
 check("codex/luna-fast → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:medium" and cfg.get("service_tier") == "priority",
+      cfg.get("_leaf_model") == "codex-current/luna-fast:medium" and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("luna-fast")
 check("luna-fast 别名 → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:medium" and cfg.get("service_tier") == "priority",
+      cfg.get("_leaf_model") == "codex-current/luna-fast:medium" and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("luna-fast:high")
 check("luna-fast:high → Fast 高推理叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:high"
+      cfg.get("_leaf_model") == "codex-current/luna-fast:high"
       and cfg.get("service_tier") == "priority"
       and cfg.get("reasoning", {}).get("effort") == "high",
       f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna-fast:high")
 check("codex/luna-fast:high → Fast 高推理叶子",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:high"
+      cfg.get("_leaf_model") == "codex-current/luna-fast:high"
       and cfg.get("service_tier") == "priority"
       and cfg.get("reasoning", {}).get("effort") == "high",
       f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna-fast:xhigh")
 check("codex/luna-fast:xhigh → GPT-6 Luna Fast xhigh",
-      cfg.get("_leaf_model") == "codex-jyjcx/luna-fast:xhigh"
+      cfg.get("_leaf_model") == "codex-current/luna-fast:xhigh"
       and cfg.get("reasoning", {}).get("effort") == "xhigh"
       and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
