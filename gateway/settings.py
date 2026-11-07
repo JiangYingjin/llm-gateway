@@ -205,8 +205,16 @@ def _luna_config(channel, effort, protocol):
 
 
 MODEL_ALIASES = {
-    "kilo": "dsv4f", "dsv4p": "dsv4-pro",
+    "kilo": "dsf", "dsv4p": "dsv4-pro",
     "dsf": "dsv4f",  # dsf 短名，与 kilo 同为 dsv4f 的别名（元信息/定价/候选完全同源）
+    # dsv4f 命名空间短名：显式映射到已注册目标，避免前缀路由退回全局别名。
+    "or/dsf": "or/dsv4f",
+    "ark/dsf": "ark/dsv4f",
+    "ark-jiangyj/dsf": "ark-jiangyj/dsv4f",
+    "ark-feishu/dsf": "ark-feishu/dsv4f",
+    "ark-doubao/dsf": "ark-doubao/dsv4f",
+    # 预留短名：oc/dsv4f 叶子当前未注册，不要调用；恢复叶子后短名会自动生效。
+    "oc/dsf": "oc/dsv4f",
     # Antigravity Gemini 3.8 Flash：对外保留逐级模型名，最终落到 CPA Responses 叶子。
     "gemini-flash": "gemini-3.8-flash",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
