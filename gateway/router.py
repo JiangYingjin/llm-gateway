@@ -249,7 +249,14 @@ class ModelRouter:
             low = f.lower()
             matched = self._match(low)
             if matched is None:
-                # 有 "/" 但前缀未知：原始兜底（完整 req 走 openai-chat），复刻旧 _route_request 末行
+                # 有 "/" 且前缀未知时，先允许已注册模型以完整叶子名直连。
+                # 例如 google-csjiangyj/gemini-3.8-flash:high 的前缀不是路由前缀，
+                # 但完整键存在于 MODEL_CONFIGS，必须走其声明的 CPA Responses 通道。
+                rule = self.RULES[""]
+                ck = self._lookup("", req, rule)
+                if ck is not None:
+                    return self._route_config(ck, "", rule)
+                # 未配置的完整模型名仍保留原始兜底（openai-chat）。
                 cfg = {"model_name": req}
                 cfg.update(self.params)
                 return self._make_provider("openai-chat-completions", cfg), cfg, "openai-chat-completions", "", self.RULES[""]

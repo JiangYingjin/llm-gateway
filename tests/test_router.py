@@ -71,6 +71,17 @@ check("gemini-flash 别名链 → CPA Responses 叶子",
       and cfg.get("channel") == "cpa",
       f"provider={type(provider).__name__} leaf={cfg.get('_leaf_model')} model={cfg.get('model_name')} channel={cfg.get('channel')}")
 
+provider, cfg, pn, preset, _ = route(
+    "google-csjiangyj/gemini-3.8-flash:high",
+    requested_protocol="openai-responses",
+)
+check("完整 CPA 叶子名 → CPA Responses 通道",
+      type(provider).__name__ == "OpenAIResponsesProtocol"
+      and cfg.get("_leaf_model") == "google-csjiangyj/gemini-3.8-flash:high"
+      and cfg.get("model_name") == "gemini-3.8-flash-high"
+      and cfg.get("channel") == "cpa",
+      f"provider={type(provider).__name__} leaf={cfg.get('_leaf_model')} model={cfg.get('model_name')} channel={cfg.get('channel')}")
+
 # ---- 前缀命中 ----
 provider, cfg, pn, preset, _ = route("ds/flash")
 check("ds/flash 命中 → openai-responses + deepseek", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "deepseek", f"channel={cfg.get('channel')}")
