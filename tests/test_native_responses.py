@@ -75,7 +75,7 @@ def test_or_dsv4f_responses_uses_chat_compatibility_for_reasoning():
 def test_native_responses_applies_model_provider_routing_config():
     # These OpenRouter models have provider.only constraints and still use the
     # native Responses path. Ensure raw passthrough does not silently drop them.
-    for model in ("dsv4-flash", "dsv4f:max", "dsv4-pro"):
+    for model in ("dsv4f:max",):
         _cc, provider, config, provider_name, _preset = adapter._route_response(
             {"model": model, "input": "ping", "stream": False},
             "Bearer sk-jiangyj",

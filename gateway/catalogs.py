@@ -16,7 +16,6 @@ JCHAT_CATALOG = {
         "or/gemini-flash-latest",
         "think",
         "think:or",
-        "dsv4-pro",
         "lite-preview",
         "lite-preview:or",
         "lite",

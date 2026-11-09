@@ -205,7 +205,7 @@ def _luna_config(channel, effort, protocol):
 
 
 MODEL_ALIASES = {
-    "kilo": "dsf", "dsv4p": "dsv4-pro",
+    "kilo": "dsf",
     "dsf": "dsv4f",  # dsf 短名，与 kilo 同为 dsv4f 的别名（元信息/定价/候选完全同源）
     # dsv4f 命名空间短名：显式映射到已注册目标，避免前缀路由退回全局别名。
     "or/dsf": "or/dsv4f",
@@ -325,13 +325,11 @@ MODEL_CONFIGS = {
     "lite-preview": {"model_name": "gemini-3.5-flash-lite", "protocol": "gemini", "reasoning": {"enabled": False}, "pricing": _pricing_lite_preview, "channel": "gemini", "input_modalities": TEXT_IMAGE},
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
-    "dsv4-flash": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
                    "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
-    "dsv4-pro": {"model_name": "deepseek/deepseek-v4-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "max_tokens": 384000, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_ONLY},
     "ling": {"model_name": "inclusionai/ling-3.0-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": False}, "input_modalities": TEXT_ONLY},
     "glm53f": {"model_name": "z-ai/glm-5.3-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_glm53f, "input_modalities": TEXT_IMAGE},
     "qwen38f": {"model_name": "qwen/qwen3.8-flash", "protocol": "openai-chat-completions", "channel": "openrouter", "reasoning": {"enabled": True}, "max_tokens": 131072, "pricing": _pricing_qwen38f, "input_modalities": TEXT_IMAGE},
@@ -492,7 +490,7 @@ MODEL_CONFIGS["aicm/sol"] = {
 # 此列表即「Codex 能切哪些模型」。只收录经 /v1/responses 实测可用、适合编码 agent
 # 的模型；上游故障（terra/sol/aicm → 401）与非工具型（lite/think → 500）不收录。
 CODEX_MODEL_SLUGS = [
-    "dsv4f", "dsv4f:none", "dsv4f:max", "dsv4-pro", "kilo",
+    "dsv4f", "dsv4f:none", "dsv4f:max", "kilo",
     # ark/dsv4f：方舟账号内候选路由（仅 ark-* 三上游，无 OpenRouter/DeepSeek 兜底）。
     # 与 dsv4f 的区别：dsv4f 是「方舟优先 + 兜底」，ark/dsv4f 是「强制只用方舟」。
     # 灰区：ark-doubao 订阅已失效（2026-09-20 实测 InvalidSubscription），

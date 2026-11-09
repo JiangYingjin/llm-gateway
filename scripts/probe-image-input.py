@@ -28,7 +28,7 @@ DEFAULT_TARGETS = [
     "dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash", "ark-jiangyj/dsv4f",
     "flash", "flash:or", "kimi/k3", "kimi/k2.8", "glm53f", "qwen38f",
     "spark", "auto", "luna", "or/luna", "codex-jyjcx/luna",
-    "dsv4-pro", "ling", "ark/dsv4f",
+    "ling", "ark/dsv4f",
 ]
 
 

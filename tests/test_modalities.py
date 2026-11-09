@@ -4,7 +4,7 @@
 覆盖：
 1. 叶子模态声明（依据 docs/image-input-capabilities.md 的实测/权威结论）
 2. 路由模型的并集语义（dsv4f 含图像；ark/dsv4f 仅文本）
-3. 别名解析后的模态（kilo→dsv4f、dsv4p→dsv4-pro）
+3. 别名解析后的模态（kilo→dsv4f）
 4. filter_candidates_by_input：过滤 + 空集回退
 5. messages_include_image：image_url / input_image / 工具输出内嵌图
 6. /v1/models 条目的 OpenAI catalog 风格字段
@@ -34,7 +34,7 @@ def check(name, cond, detail=""):
 
 TEXT_ONLY_MODELS = [
     "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f",  # 0731 血统，纯文本
-    "dsv4-pro", "ling",
+    "ling",
 ]
 IMAGE_MODELS = [
     "oc/spark", "or/dsv4f", "ds/flash",          # DeepSeek V4.1 Flash / Muse Spark 多模态
@@ -61,7 +61,6 @@ check("luna 含 image", supports_image_input("luna"))
 
 print("\n=== 3. 别名解析后的模态 ===")
 check("kilo(=dsv4f) 支持图像", supports_image_input("kilo"))
-check("dsv4p(=dsv4-pro) 仅文本", input_modalities_of("dsv4p") == ["text"])
 
 print("\n=== 4. filter_candidates_by_input ===")
 d4 = MODEL_CONFIGS["dsv4f"]["candidates"]
