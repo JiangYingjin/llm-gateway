@@ -60,6 +60,18 @@ def test_raw_payload_preserves_responses_fields():
     assert payload["store"] is False
 
 
+def test_or_dsv4f_responses_uses_chat_compatibility_for_reasoning():
+    for model in ("or/dsv4f", "or/dsf"):
+        _cc, provider, config, provider_name, _preset = adapter._route_response(
+            {"model": model, "input": "请简要思考后回答：2+2 等于几？", "stream": True},
+            "Bearer sk-jiangyj",
+        )
+        assert provider_name == "openai-chat-completions"
+        assert config["protocol"] == "openai-chat-completions"
+        assert config["_leaf_model"] == "or/dsv4f"
+        assert type(provider).__name__ == "OpenAIChatProtocol"
+
+
 def test_native_responses_accumulator_unifies_stream_facts():
     accumulator = NativeResponsesAccumulator(
         lambda chunk: "upstream-error" if chunk.get("type") == "error" else None,

@@ -14,7 +14,7 @@ from ..ir import (
     responses_tools_to_chat,
 )
 from ..providers.channel import resolve_channel
-from ..settings import CODEX_MODEL_SLUGS, resolve_alias
+from ..settings import CODEX_MODEL_SLUGS, MODEL_CONFIGS, resolve_alias
 from ..providers.openai_responses import (
     OpenAIResponsesProtocol,
     UpstreamHTTPError,
@@ -78,8 +78,11 @@ def _route_response(data: dict, auth: str):
         if key in data:
             route_body[key] = data[key]
     cc = ChatCompletions.from_body(route_body, auth)
-    # 路由阶段按 Responses 客户端协议偏好候选；兼容入口稍后才把请求编码为 Chat。
-    cc._routing_protocol = "openai-responses"
+    # 通常优先用 Responses 上游；个别叶子可声明 Responses 客户端应通过
+    # Chat→Responses 兼容层接入，避免原生 Responses 返回客户端未展示的事件变体。
+    resolved_model = resolve_alias(str(data.get("model") or ""))
+    model_config = MODEL_CONFIGS.get(resolved_model) or {}
+    cc._routing_protocol = model_config.get("_responses_protocol") or "openai-responses"
     provider, config, provider_name, preset = cc._route_request(
         messages, cc._requires_web_search(cc.prompt), cc._extract_request_params())
     return cc, provider, config, provider_name, preset
