@@ -195,9 +195,17 @@ class ResponsesRawRunner:
         if not model_name:
             raise ValueError("model_name is required in config")
 
+        # 原生 Responses 透传也必须应用模型级 extra_body。否则 OpenRouter 的
+        # provider.only / provider.order 只在 Chat 路径生效，Responses 请求会
+        # 落回 OpenRouter 默认供应商选择，绕过模型配置中的路由约束。
+        payload = dict(body)
+        extra_body = config.get("extra_body")
+        if isinstance(extra_body, dict):
+            payload.update(extra_body)
+
         request = self._request_builder.build(
             config,
-            body,
+            payload,
             model_name=model_name,
             stream=stream,
             accept_event_stream=stream,
