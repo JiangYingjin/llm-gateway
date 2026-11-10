@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, "/opt/llm-gateway")
 
-from gateway.messages import responses_reasoning_echo  # noqa: E402
+from gateway.messages import reasoning_echo_gaps, responses_reasoning_echo  # noqa: E402
 
 
 def _turn(i, *, reasoning=None, text=None):
@@ -145,6 +145,26 @@ def test_idempotent():
 def test_handles_empty_and_non_list():
     assert responses_reasoning_echo([], thinking=True) == []
     assert responses_reasoning_echo(None, thinking=True) is None
+
+
+def test_gaps_counts_missing_turns():
+    """gaps 用于诊断留痕：统计待补轮次数。"""
+    items = [{"role": "user", "content": [{"type": "input_text", "text": "go"}]}]
+    items += _turn(1) + _turn(2)
+    assert reasoning_echo_gaps(items) == 2
+
+
+def test_gaps_zero_after_patch():
+    """修补后必须归零——否则空格占位会被反复当成缺失（日志噪声 + 破坏幂等）。"""
+    items = [{"role": "user", "content": [{"type": "input_text", "text": "go"}]}]
+    items += _turn(1) + _turn(2)
+    patched = responses_reasoning_echo(items, thinking=True)
+    assert reasoning_echo_gaps(patched) == 0
+
+
+def test_gaps_zero_for_plain_chat():
+    """纯问答没有工具轮次，不应报缺口。"""
+    assert reasoning_echo_gaps([{"role": "user", "content": "hi"}]) == 0
 
 
 if __name__ == "__main__":

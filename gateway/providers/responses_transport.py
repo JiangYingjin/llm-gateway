@@ -15,7 +15,7 @@ from typing import AsyncIterator, Callable
 import httpx
 
 from ..events import Event, EventKind
-from ..messages import responses_reasoning_echo
+from ..messages import reasoning_echo_gaps, responses_reasoning_echo
 from ..secrets import RAWCHAT_API_KEY
 from ..settings import OPENCODE_BASE_URL
 from .transport import (
@@ -218,7 +218,19 @@ class ResponsesRawRunner:
                 and str(reasoning.get("effort") or "").lower() == "none"
             )
             if thinking:
-                payload["input"] = responses_reasoning_echo(payload["input"], thinking=True)
+                before = payload["input"]
+                gaps = reasoning_echo_gaps(before)
+                payload["input"] = responses_reasoning_echo(before, thinking=True)
+                if gaps:
+                    # 占位修补必须留痕：否则上游真实 reasoning 缺失会被静默掩盖，
+                    # 日后排查「思考为什么是空的」无从下手。
+                    logger.warning(
+                        "reasoning_placeholder_injected leaf=%s channel=%s gaps=%d input_items=%d",
+                        config.get("_leaf_model") or model_name,
+                        config.get("channel") or "",
+                        gaps,
+                        len(payload["input"]),
+                    )
 
         request = self._request_builder.build(
             config,

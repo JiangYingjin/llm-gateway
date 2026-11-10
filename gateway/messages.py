@@ -529,6 +529,84 @@ def build_responses_input(messages: list, *, thinking: bool = False) -> list:
     return items
 
 
+def _has_reasoning_text(part: dict) -> bool:
+    """该 part 是否带可回传的 reasoning_text。
+
+    判定标准是「非空字符串」而非「非空白」：DeepSeek 实测接受单个空格 `" "`、
+    只拒绝空串 `""`（2026-11-10）。若这里用 `.strip()`，空格占位会被当成缺失，
+    导致同一份 input 反复被判为需要修补（日志噪声 + 幂等性破坏）。
+    """
+    return str(part.get("text") or "") != ""
+
+
+def _reasoning_has_text(item: dict) -> bool:
+    """该 reasoning item 是否已带可回传的 reasoning_text。"""
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if (isinstance(part, dict) and part.get("type") == "reasoning_text"
+                    and _has_reasoning_text(part)):
+                return True
+    return False
+
+
+def _normalize_reasoning(item: dict) -> dict:
+    """补齐 reasoning item 的 content：优先用原 reasoning_text，其次 summary，最后占位。"""
+    if _reasoning_has_text(item):
+        return item
+    texts = []
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "reasoning_text":
+                text = str(part.get("text") or "")
+                if text != "":
+                    texts.append(text)
+    if not texts:
+        summary = item.get("summary")
+        if isinstance(summary, list):
+            for part in summary:
+                if isinstance(part, dict) and str(part.get("text") or "").strip():
+                    texts.append(str(part["text"]))
+    fixed = dict(item)
+    fixed["content"] = [{"type": "reasoning_text", "text": "\n".join(texts) if texts else " "}]
+    return fixed
+
+
+def _starts_assistant_turn(item: dict) -> bool:
+    """是否属于「assistant 输出轮次」的组成 item（可在其中出现/插入 reasoning）。"""
+    if not isinstance(item, dict):
+        return False
+    if item.get("type") in ("reasoning", "function_call"):
+        return True
+    return item.get("role") == "assistant"
+
+
+def _reasoning_echo_plan(items: list) -> "tuple[dict[int, None], dict[int, dict]]":
+    """扫描 input，返回（需插入占位的轮次起点集合，需修补的 reasoning 下标 → 新 item）。
+
+    每条 function_call 回溯到它所属轮次的起点；同一轮多个并行 function_call
+    只用轮次起点去重，保证一轮只补一次。
+    """
+    insert_at: dict[int, None] = {}
+    fix_at: dict[int, dict] = {}
+    for i, item in enumerate(items):
+        if not (isinstance(item, dict) and item.get("type") == "function_call"):
+            continue
+        start = i
+        while start > 0 and _starts_assistant_turn(items[start - 1]):
+            start -= 1
+        reasoning_idx = next((j for j in range(start, i + 1)
+                              if isinstance(items[j], dict)
+                              and items[j].get("type") == "reasoning"), None)
+        if reasoning_idx is None:
+            insert_at.setdefault(start, None)
+        elif not _reasoning_has_text(items[reasoning_idx]):
+            # 已有 reasoning 但正文为空 → 用原文本/summary/占位补足（空串同样 400）
+            fix_at.setdefault(reasoning_idx, _normalize_reasoning(items[reasoning_idx]))
+    return insert_at, fix_at
+
+
 def responses_reasoning_echo(items: list, *, thinking: bool) -> list:
     """原生 Responses 透传前的 reasoning 回传兜底。
 
@@ -551,65 +629,7 @@ def responses_reasoning_echo(items: list, *, thinking: bool) -> list:
     if not thinking or not isinstance(items, list) or not items:
         return items
 
-    def _reasoning_has_text(item: dict) -> bool:
-        """该 reasoning item 是否已带可回传的非空 reasoning_text。"""
-        content = item.get("content")
-        if isinstance(content, list):
-            for part in content:
-                if (isinstance(part, dict) and part.get("type") == "reasoning_text"
-                        and str(part.get("text") or "").strip()):
-                    return True
-        return False
-
-    def _normalize_reasoning(item: dict) -> dict:
-        """补齐 reasoning item 的 content：优先用原 reasoning_text，其次 summary，最后占位。"""
-        if _reasoning_has_text(item):
-            return item
-        texts = []
-        content = item.get("content")
-        if isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "reasoning_text":
-                    text = str(part.get("text") or "")
-                    if text.strip():
-                        texts.append(text)
-        if not texts:
-            summary = item.get("summary")
-            if isinstance(summary, list):
-                for part in summary:
-                    if isinstance(part, dict) and str(part.get("text") or "").strip():
-                        texts.append(str(part["text"]))
-        fixed = dict(item)
-        fixed["content"] = [{"type": "reasoning_text", "text": "\n".join(texts) if texts else " "}]
-        return fixed
-
-    def _starts_assistant_turn(item: dict) -> bool:
-        """是否属于「assistant 输出轮次」的组成 item（可在其中出现/插入 reasoning）。"""
-        if not isinstance(item, dict):
-            return False
-        if item.get("type") in ("reasoning", "function_call"):
-            return True
-        return item.get("role") == "assistant"
-
-    # 每条 function_call 回溯到它所属轮次的起点，收集需要补 reasoning 的插入位置。
-    # 同一轮多个并行 function_call 只补一次（用轮次起点去重）。
-    insert_at: dict[int, None] = {}
-    fix_at: dict[int, dict] = {}
-    for i, item in enumerate(items):
-        if not (isinstance(item, dict) and item.get("type") == "function_call"):
-            continue
-        start = i
-        while start > 0 and _starts_assistant_turn(items[start - 1]):
-            start -= 1
-        reasoning_idx = next((j for j in range(start, i + 1)
-                              if isinstance(items[j], dict)
-                              and items[j].get("type") == "reasoning"), None)
-        if reasoning_idx is None:
-            insert_at.setdefault(start, None)
-        elif not _reasoning_has_text(items[reasoning_idx]):
-            # 已有 reasoning 但正文为空 → 用原文本/summary/占位补足（空串同样 400）
-            fix_at.setdefault(reasoning_idx, _normalize_reasoning(items[reasoning_idx]))
-
+    insert_at, fix_at = _reasoning_echo_plan(items)
     if not insert_at and not fix_at:
         return items
 
@@ -621,6 +641,17 @@ def responses_reasoning_echo(items: list, *, thinking: bool) -> list:
                         "content": [{"type": "reasoning_text", "text": " "}]})
         out.append(fix_at.get(i, item))
     return out
+
+
+def reasoning_echo_gaps(items: list) -> int:
+    """返回需要 reasoning 回传兜底的轮次数（0 表示无需修补）。
+
+    供调用方判断是否发生了「静默修补」并留痕，避免上游真实 reasoning 缺失被掩盖。
+    """
+    if not isinstance(items, list) or not items:
+        return 0
+    insert_at, fix_at = _reasoning_echo_plan(items)
+    return len(insert_at) + len(fix_at)
 
 
 def extract_prompt_from_messages(messages: list) -> str:

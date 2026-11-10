@@ -42,10 +42,12 @@ async def main():
     cfg = {"base_url": f"ws://127.0.0.1:{port}", "api_key": "x", "model_name": "gpt-5.6-luna",
            "transport": "auto", "path": "/codex/responses", "oauth_provider": "openai-codex",
            "store": False}
-    # 覆盖 oauth headers（mock 不需要真 token），但保留 oauth_provider 走 WS 路径
+    # 覆盖 oauth headers（mock 不需要真 token），但保留 oauth_provider 走 WS 路径。
+    # 凭证层已改为 CodexCredentialProvider（每次直读 auth.json、不缓存不刷新），
+    # 故此处替换它的 auth_headers 而不是已移除的 OAuthRefreshProvider。
     import gateway.credentials as cred_mod
-    orig = cred_mod.OAuthRefreshProvider.auth_headers
-    cred_mod.OAuthRefreshProvider.auth_headers = lambda self, config: {
+    orig = cred_mod.CodexCredentialProvider.auth_headers
+    cred_mod.CodexCredentialProvider.auth_headers = lambda self, config: {
         "Authorization": "Bearer test", "chatgpt-account-id": "acct_mock", "originator": "pi"}
     try:
         answers = []
@@ -77,7 +79,7 @@ async def main():
         print(f"PASS 端到端增量（R2/R3 仅增量 input + previous_response_id）: {ok}")
         assert ok, f"增量未生效: {RECEIVED}"
     finally:
-        cred_mod.OAuthRefreshProvider.auth_headers = orig
+        cred_mod.CodexCredentialProvider.auth_headers = orig
         srv.close()
         await srv.wait_closed()
 

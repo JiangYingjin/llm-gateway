@@ -217,37 +217,21 @@ def _codex_normalize_input(items: list) -> list:
         if it.get("type") == "message" and it.get("role") in ("user", "system", "developer"):
             it.pop("type", None)
         elif it.get("type") == "reasoning":
+            # Codex 历史 reasoning item 只认 summary，**不能带 content/reasoning_text**：
+            # 带 content 会报 `inputN.summary missing_required_parameter`（PROP-082 §5.4、
+            # pi-codex-request-alignment 均有记录，2026-09-03 已踩过）。
+            # DeepSeek 原生 Responses 的「必须回传 reasoning_text」是另一条契约，
+            # 由 `responses_reasoning_echo` 在非 Codex 的原生透传路径处理，不要在这里混用。
             content = it.pop("content", None)
             summary = it.get("summary")
-            # DeepSeek 官方（openai-responses 通道）在 thinking 模式下强制要求把本轮
-            # reasoning_text 原样回传，缺了会报 HTTP 400：
-            #   "The `reasoning_text` in the thinking mode must be passed back to the API."
-            # （2026-11-10 实测）。因此不能把 content 丢弃后只留 summary：
-            # 有 reasoning_text 分片时保留 content；仅在完全没有可回传内容时才用 summary 兜底。
-            reasoning_texts = []
-            if isinstance(content, list):
+            if not summary and isinstance(content, list):
+                summary = []
                 for part in content:
                     if not isinstance(part, dict):
                         continue
-                    if part.get("type") == "reasoning_text" and part.get("text"):
-                        reasoning_texts.append({"type": "reasoning_text", "text": str(part["text"])})
-                if not summary and not reasoning_texts:
-                    for part in content:
-                        if not isinstance(part, dict):
-                            continue
-                        text = part.get("text") or part.get("summary_text")
-                        if text:
-                            summary = summary or []
-                            summary.append({"type": "summary_text", "text": str(text)})
-            # 反向兜底：Codex 回传的 reasoning 常常只有 summary、没有 content。
-            # DeepSeek 只认 content[].reasoning_text，缺了同样报 400，因此把 summary
-            # 文本提升为 reasoning_text 一并回传（内容等价，仅换了承载字段）。
-            if not reasoning_texts and isinstance(summary, list):
-                for part in summary:
-                    if isinstance(part, dict) and part.get("text"):
-                        reasoning_texts.append({"type": "reasoning_text", "text": str(part["text"])})
-            if reasoning_texts:
-                it["content"] = reasoning_texts
+                    text = part.get("text") or part.get("summary_text")
+                    if text:
+                        summary.append({"type": "summary_text", "text": str(text)})
             it["summary"] = summary or [{"type": "summary_text", "text": " "}]
         out.append(it)
     return out
