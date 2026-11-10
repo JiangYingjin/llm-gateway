@@ -15,7 +15,7 @@ from gateway import affinity as aff
 
 
 DSV4F_CANDIDATES = MODEL_CONFIGS["dsv4f"]["candidates"]
-ARK_ONLY = {"ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"}
+ARK_ONLY = {"ark-feishu/dsv4f"}
 
 
 def _leaf_channels() -> list:
@@ -48,40 +48,35 @@ class TestRouting(unittest.TestCase):
     # --- 得分排序 ---
 
     def test_ark_preferred_offpeak_choose(self):
-        """闲时个人 ark（0.75×0.6=0.45）得分最高 → 首选 ark-jiangyj（oc/dsv4f 已停用）。"""
+        """闲时 ark-feishu（0.75×0.6=0.45）得分最高 → 首选 ark-feishu（jiangyj/doubao 已过期移除）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "ark-jiangyj/dsv4f")
+        self.assertEqual(leaf, "ark-feishu/dsv4f")
         self.assertEqual(reason, "score=0.450")
 
     def test_requested_protocol_prefers_matching_leaf(self):
-        """同成本候选中，Responses 请求优先 Responses 叶子，Chat 仍优先 Chat 叶子。"""
-        with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
-            chat_leaf, _ = self.routing.choose(
-                DSV4F_CANDIDATES, "dsv4f", None,
-                requested_protocol="openai-chat-completions",
-            )
-            responses_leaf, reason = self.routing.choose(
-                DSV4F_CANDIDATES, "dsv4f", None,
-                requested_protocol="openai-responses",
-            )
-        self.assertEqual(chat_leaf, "ark-jiangyj/dsv4f")
-        self.assertEqual(responses_leaf, "ark-doubao/dsv4f")
-        self.assertIn("protocol=openai-responses", reason)
+        """同协议加分：Chat 请求下 Chat 叶子分更高，Responses 请求下 Responses 叶子分更高。"""
+        with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
+            feishu_chat = self.routing.score("ark-feishu/dsv4f", "openai-chat-completions")
+            feishu_resp = self.routing.score("ark-feishu/dsv4f", "openai-responses")
+            deepseek_chat = self.routing.score("ds/flash", "openai-chat-completions")
+            deepseek_resp = self.routing.score("ds/flash", "openai-responses")
+        self.assertGreater(feishu_chat, feishu_resp)
+        self.assertGreater(deepseek_resp, deepseek_chat)
 
     def test_primary_ark_first_worktime(self):
-        """工作时段个人 ark（0.75）> oc（0.51）→ 首选 ark-jiangyj。"""
+        """工作时段 ark-feishu（0.75）> openrouter（0.42）→ 首选 ark-feishu。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "ark-jiangyj/dsv4f")
+        self.assertEqual(leaf, "ark-feishu/dsv4f")
         self.assertEqual(reason, "score=0.750")
 
     def test_personal_ark_boosted_worktime(self):
-        """工作时段个人 ark 得分 > 闲时（时段偏好生效）。"""
+        """工作时段方舟账号得分 > 闲时（时段偏好生效）。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
-            work = self.routing.score("ark-jiangyj/dsv4f")
+            work = self.routing.score("ark-feishu/dsv4f")
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            off = self.routing.score("ark-jiangyj/dsv4f")
+            off = self.routing.score("ark-feishu/dsv4f")
         self.assertGreater(work, off)
 
     def test_or_preferred_offpeak_over_deepseek(self):
@@ -90,16 +85,16 @@ class TestRouting(unittest.TestCase):
             self.assertGreater(self.routing.score("or/dsv4f"),
                                self.routing.score("ds/flash"))
 
-    # --- ark/dsv4f：仅 3 个 ark 账号候选 ---
+    # --- ark/dsv4f：仅 ark-feishu 一个已续费账号 ---
 
     def test_ark_dsv4f_candidates_are_ark_only(self):
-        """ark/dsv4f 与 dsv4f 相似（策略路由），但候选仅限 3 个 ark 账号。"""
+        """ark/dsv4f 与 dsv4f 相似（策略路由），但候选仅限仍有效的 ark 账号（当前仅 feishu）。"""
         self.assertEqual(set(MODEL_CONFIGS["ark/dsv4f"]["candidates"]), ARK_ONLY)
         self.assertEqual(MODEL_CONFIGS["ark/dsv4f"]["max_tokens"],
                          MODEL_CONFIGS["dsv4f"]["max_tokens"])
 
     def test_ark_dsv4f_chooses_healthy_ark(self):
-        """健康时 ark/dsv4f 必选中 3 个 ark 账号之一，不会越界到 oc/or/ds。"""
+        """健康时 ark/dsv4f 必选中 ark 账号，不会越界到 or/ds。"""
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
             leaf, reason = self.routing.choose(MODEL_CONFIGS["ark/dsv4f"]["candidates"], "ark/dsv4f", None)
         self.assertIn(leaf, ARK_ONLY)
@@ -114,13 +109,13 @@ class TestRouting(unittest.TestCase):
 
     # --- 健康 ---
 
-    def test_primary_ark_cooled_fails_to_second_ark(self):
-        """工作时段首选 ark-jiangyj 429 冷却 → 切同分次选 ark-feishu。"""
-        uh.mark_failure("ark-jiangyj", "429")
+    def test_primary_ark_cooled_fails_to_openrouter(self):
+        """工作时段首选 ark-feishu 冷却 → 切次优 or/dsv4f。"""
+        uh.mark_failure("ark-feishu", "429")
         with mock.patch("gateway.routing.time.strftime", return_value="09:30"):
             leaf, reason = self.routing.choose(DSV4F_CANDIDATES, "dsv4f", None)
-        self.assertEqual(leaf, "ark-feishu/dsv4f")
-        self.assertEqual(reason, "score=0.750")
+        self.assertEqual(leaf, "or/dsv4f")
+        self.assertEqual(reason, "score=0.420")
 
     def test_all_cooled_falls_back(self):
         """全冷却 → 尽力而为（最近到期），不抛异常。"""

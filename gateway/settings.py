@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501（ZDHT_API_KEY 已注释，zdht 通道停用）
+from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -228,7 +228,6 @@ MODEL_ALIASES = {
     "kimi": "kimi/k2.8",
     "kimi/k2.8-fast": "kimi/k2.8-highspeed",
     "or/lite": "lite:or",
-    # "ark/zdht": "ark-zdht/dsv4f",  # zdht 账号停用（2026-09-05），恢复见候选处注释
     "glmf": "glm53f",
     "qwenf": "qwen38f",
 }
@@ -271,15 +270,13 @@ MODEL_CONFIGS = {
         "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "cpa",
         "max_tokens": 65536, "pricing": _pricing_gemini_flash, "input_modalities": TEXT_IMAGE,
     },
-    # 注：ark-zdht/dsv4f（公司账号）曾因 cost_level=1.0 恒为首选，订阅失效后触发
-    #     大量「zdht→feishu」故障自动切换通知；2026-09-05 已从策略候选移除并整体注释
-    #     （叶子/通道/别名/密钥）。订阅恢复后需：候选列表加回 ark-zdht/dsv4f + 恢复下述
-    #     叶子定义、channel.py CHANNELS["ark-zdht"]、MODEL_ALIASES、secrets.py ZDHT_API_KEY。
+    # ark 账号状态（2026-11-10）：ark-feishu 正常；ark-jiangyj / ark-doubao 已过期未续费，
+    # 故从策略候选移除（叶子与显式别名保留，续费后把对应叶子加回候选即可）。
     "dsv4f": {"model_name": "deepseek-v4.1-flash",
-              "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
+              "candidates": ["ark-feishu/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
-                  "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f"],
+                  "candidates": ["ark-feishu/dsv4f"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
                            "channel": "ark-jiangyj",
@@ -305,9 +302,6 @@ MODEL_CONFIGS = {
                   "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_api, "input_modalities": TEXT_IMAGE},
     "kimi/k2.8-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
                              "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_highspeed, "input_modalities": TEXT_IMAGE},
-    # "ark-zdht/dsv4f": {"model_name": "deepseek-v4-flash-ga-260731", "protocol": "openai-chat-completions",
-    #                     "channel": "ark-zdht",
-    #                     "max_tokens": 384000, "pricing": _pricing_dsv4f},
     # oc/dsv4f（opencode 通道，OpenCode Go 订阅）2026-09-19 取消订阅并申请退款，整体停用。
     #     oc/dsv4f 曾是 dsv4f 首选候选之一（闲时 ¥2.90/亿最便宜），订阅取消后请求会 401/InvalidSubscription。
     #     恢复订阅后需：候选列表加回 oc/dsv4f（dsv4f、dsv4f:none 两处）+ 恢复下述叶子定义、
@@ -326,7 +320,7 @@ MODEL_CONFIGS = {
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
-                   "candidates": ["ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
+                   "candidates": ["ark-feishu/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},

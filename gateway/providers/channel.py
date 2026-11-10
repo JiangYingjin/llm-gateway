@@ -21,7 +21,7 @@ from ..settings import (
     CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
-    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, KIMI_CODING_PLAN_API_KEY,  # ZDHT_API_KEY 已注释（zdht 账号停用）
+    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, KIMI_CODING_PLAN_API_KEY,
     DEEPSEEK_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY, OPENCODE_API_KEY,
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY, CPA_API_KEY,
 )
@@ -64,7 +64,7 @@ CHANNELS: dict[str, Channel] = {
     "deepseek": Channel(
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
         provider="openai-responses", proxy="", max_tokens=384000,
-        cost_level=0.40,  # ¥14.45 原价实时扣费，最终兜底
+        cost_level=0.25,  # ¥14.45 原价实时扣费；最终兜底，排在订阅/中转之后
     ),
     "rawchat": Channel(
         base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
@@ -105,10 +105,6 @@ CHANNELS: dict[str, Channel] = {
         provider="openai-responses", proxy="", max_tokens=8192,
         cost_level=1.0,  # Coding Plan 为订阅制，模型配置使用零 token 成本记账
     ),
-    # "ark-zdht": Channel(
-#     base_url=ARK_CODING_BASE_URL, api_key=ZDHT_API_KEY, proxy="", max_tokens=384000,
-#     cost_level=1.0,  # 公司付费=免费，全天最高
-# ),  # zdht 账号停用（2026-09-05），恢复候选项时一并启用
     # Codex OAuth 凭证由 CXA 刷新；网关每次请求读取指定文件。
     "codex-current": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
