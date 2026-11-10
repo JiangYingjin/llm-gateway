@@ -2,7 +2,7 @@ import json
 from starlette.responses import Response, JSONResponse
 
 from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
-                       input_modalities_of, output_modalities_of)
+                       input_modalities_of, output_modalities_of, reasoning_of)
 from .catalogs import JCHAT_CATALOG, get_catalog
 from .chat import ChatCompletions
 
@@ -14,6 +14,9 @@ def _model_entry(mid: str) -> dict:
     - ``input_modalities``：模型可接受的输入模态（含 "image" 即可收图）
     - ``output_modalities``：模型可产生的输出模态
     - ``architecture.modality``：OpenRouter 风格的简写串（如 ``text+image->text``）
+    - ``reasoning``：推理/思考能力（``{"enabled": bool, "variants": [...], "defaultVariant": ...}``）；
+      客户端（ZCode 等）据此决定是否展示思考过程。缺该字段时客户端会静默不显示，
+      即便上游 runtime 实际返回了 reasoning——这是 2026-11-10 排查 dsv4f 不显示思考过程的根因。
     路由模型按候选并集给出「可接受」的模态；实际落点由候选过滤保证只选支持的叶子。
     """
     in_mods = input_modalities_of(mid)
@@ -29,6 +32,7 @@ def _model_entry(mid: str) -> dict:
             "output_modalities": out_mods,
             "modality": f"{'+'.join(in_mods)}->{'+'.join(out_mods)}",
         },
+        "reasoning": reasoning_of(mid),
     }
 
 

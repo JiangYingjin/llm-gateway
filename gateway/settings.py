@@ -564,6 +564,54 @@ def supports_image_input(model_key: str) -> bool:
     return "image" in input_modalities_of(model_key)
 
 
+def reasoning_of(model_key: str) -> dict:
+    """模型的推理/思考能力声明，供 /v1/models 对外暴露（ZCode 等客户端据此展示思考过程）。
+
+    - 叶子：读自身 reasoning（形态如 {"enabled": True} 或 {"effort": "high"}）
+    - 路由：取候选并集——任一候选支持推理即视为该模型支持；汇总候选出现的 effort 作为档位。
+      全部候选都显式关闭时才判定不支持。
+
+    对外结构对齐 OpenRouter 的 reasoning 元信息习惯：
+        {"enabled": bool, "variants": [...], "defaultVariant": "..."}
+    不支持时只返回 {"enabled": False}，避免客户端渲染空的档位选择器。
+    """
+    key = resolve_alias(model_key or "") or model_key
+    cfg = MODEL_CONFIGS.get(key) or MODEL_CONFIGS.get(model_key) or {}
+
+    declared: list = []
+    cands = cfg.get("candidates")
+    if cands:
+        for c in cands:
+            leaf = MODEL_CONFIGS.get(c)
+            if leaf and "candidates" not in leaf:
+                declared.append(leaf.get("reasoning") or {})
+            elif leaf:
+                declared.append(reasoning_of(c))
+    elif isinstance(cfg.get("reasoning"), dict):
+        declared.append(cfg["reasoning"])
+
+    variants: list = []
+    any_enabled = False
+    default = None
+    for r in declared:
+        if not r or r.get("enabled") is False:
+            continue
+        any_enabled = True
+        eff = r.get("effort")
+        if eff and eff not in variants:
+            variants.append(eff)
+        if default is None:
+            default = eff
+
+    if not any_enabled:
+        return {"enabled": False}
+    out = {"enabled": True}
+    if variants:
+        out["variants"] = variants
+        out["defaultVariant"] = default or variants[0]
+    return out
+
+
 # 启动校验：模型路由候选必须是已注册叶子模型；叶子必须显式声明通道。
 
 # 启动校验（PROP-070）：叶子（无 candidates）必须显式通道——channel 引用、内联 base_url/api_key，二选一，
