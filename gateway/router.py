@@ -80,6 +80,24 @@ def _select_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) -> str:
     return default
 
 
+def _leaf_responses_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) -> Optional[str]:
+    """叶子声明的 Responses 接入偏好优先于通道双协议匹配。
+
+    `_responses_protocol` 是叶子物理属性：某些上游的 Responses 实现并不流式（例如
+    OpenRouter 的 `/responses` 桥接会把 function_call 参数聚合成单个 delta），
+    必须经 Chat 兼容层接入才能拿到增量事件。策略别名（kilo→dsv4f→or/dsv4f）
+    先选叶子再选协议，若只按客户端请求协议匹配通道双协议，会丢失叶子声明并退回
+    原生 Responses。这里在选协议前统一收口，只在客户端请求 Responses 族时生效。
+    """
+    pref = leaf_cfg.get("_responses_protocol")
+    if not pref or not requested_protocol:
+        return requested_protocol
+    from .routing import _PROTOCOL_FAMILY
+    if _PROTOCOL_FAMILY.get(requested_protocol, requested_protocol) != "openai-responses":
+        return requested_protocol
+    return pref
+
+
 def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
                       require_input: Optional[str] = None,
                       requested_protocol: Optional[str] = None) -> tuple:
@@ -89,7 +107,7 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
         # 直接使用的叶子也必须展开命名通道；否则通道声明的双协议不会参与选择，
         # 如 OpenRouter 的 Responses 请求会错误地沿用模型配置中的 Chat 默认协议。
         cfg = resolve_channel(cfg)
-        pn = _select_protocol(cfg, requested_protocol)
+        pn = _select_protocol(cfg, _leaf_responses_protocol(cfg, requested_protocol))
         cfg["protocol"] = pn
         return cfg, pn
     candidates = filter_candidates_by_input(candidates, require_input)
@@ -108,7 +126,7 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     if ak:
         affinity_set(model, ak, chosen)
     leaf_cfg = resolve_channel(leaf_cfg)
-    pn = _select_protocol(leaf_cfg, requested_protocol)
+    pn = _select_protocol(leaf_cfg, _leaf_responses_protocol(leaf_cfg, requested_protocol))
     leaf_cfg["protocol"] = pn
     return leaf_cfg, pn
 
