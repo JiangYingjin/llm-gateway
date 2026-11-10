@@ -507,7 +507,7 @@ async def _compat_openai_responses(request, data: dict | None = None):
     result = await cc.process()
     if not stream:
         return _nonstream(result, data)
-    return _stream(result)
+    return _stream(result, model)
 
 
 def _convert_input(items):
@@ -519,5 +519,5 @@ def _nonstream(resp, orig_data):
     return encode_nonstream_response(resp, orig_data)
 
 
-def _stream(resp):
-    return encode_stream_response(resp)
+def _stream(resp, model: str = "unknown"):
+    return encode_stream_response(resp, model)

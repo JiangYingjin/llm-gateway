@@ -27,9 +27,9 @@ def _chat_chunk(obj):
     return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
 
 
-def _run_stream(events):
+def _run_stream(events, model="unknown"):
     async def _collect():
-        resp = encode_stream_response(_FakeResp(events))
+        resp = encode_stream_response(_FakeResp(events), model)
         out = []
         async for chunk in resp.body_iterator:
             out.append(chunk.decode() if isinstance(chunk, bytes) else chunk)
@@ -224,6 +224,28 @@ def test_completed_is_terminal_event():
     events = _parse_events(_run_stream(_events_text_only()))
     assert len(events) > 0
     assert events[-1]["event"] == "response.completed", f"最后一个事件不是 response.completed: {events[-1]}"
+
+
+def test_created_event_satisfies_client_schema():
+    """response.created 必须带 created_at/model，否则 ZCode 严格 schema 会丢弃为 unknown_chunk。"""
+    events = _parse_events(_run_stream(_events_text_only(), model="dsv4f"))
+    created = [e for e in events if e["event"] == "response.created"][0]["data"]
+    assert isinstance(created["response"].get("created_at"), int), created
+    assert created["response"].get("model") == "dsv4f", created
+
+
+def test_function_call_events_satisfy_client_schema():
+    """function_call 的 added/done 事件必须带 arguments 与 status，否则 ZCode 工具调用丢失。"""
+    events = _parse_events(_run_stream(_events_tool_call_only()))
+    added = [e for e in events if e["event"] == "response.output_item.added"
+             and e["data"].get("item", {}).get("type") == "function_call"]
+    done = [e for e in events if e["event"] == "response.output_item.done"
+            and e["data"].get("item", {}).get("type") == "function_call"]
+    assert added, "缺少 function_call 的 output_item.added"
+    assert done, "缺少 function_call 的 output_item.done"
+    assert added[0]["data"]["item"].get("arguments") == "", added[0]
+    assert added[0]["data"]["item"].get("status") == "in_progress", added[0]
+    assert done[0]["data"]["item"].get("status") == "completed", done[0]
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 import json
+import time
 import uuid
 from starlette.responses import Response, StreamingResponse
 from .ir import chat_response_to_responses
@@ -18,10 +19,11 @@ def encode_nonstream_response(resp, orig_data: dict) -> Response:
     return Response(json.dumps(out, ensure_ascii=False), media_type="application/json; charset=utf-8")
 
 
-def encode_stream_response(resp) -> StreamingResponse:
+def encode_stream_response(resp, model: str = "unknown") -> StreamingResponse:
     resp_id = f"resp_{uuid.uuid4().hex[:12]}"
     msg_id = f"msg_{uuid.uuid4().hex[:12]}"
     reasoning_id = f"rs_{uuid.uuid4().hex[:12]}"
+    created_at = int(time.time())
 
     async def gen():
         nonlocal resp_id, msg_id, reasoning_id
@@ -30,7 +32,9 @@ def encode_stream_response(resp) -> StreamingResponse:
         reasoning_parts = []
         reasoning_started = False
         final_usage = {}
-        yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response'}})}\n\n"
+        # 事件结构必须满足 OpenAI Responses schema（ZCode/AI SDK 用严格 Zod 校验）：
+        # 缺字段的事件会被静默降级为 unknown_chunk，表现为「只看到思考、无工具调用/正文」。
+        yield f"event: response.created\ndata: {json.dumps({'type': 'response.created','response': {'id': resp_id,'object': 'response','created_at': created_at,'model': model,'status': 'in_progress'}}, ensure_ascii=False)}\n\n"
         yield f"event: response.in_progress\ndata: {json.dumps({'type': 'response.in_progress','response': {'id': resp_id}})}\n\n"
         yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': 0,'item': {'id': msg_id,'type': 'message','role': 'assistant','content': []}})}\n\n"
         yield f"event: response.content_part.added\ndata: {json.dumps({'type': 'response.content_part.added','output_index': 0,'content_index': 0,'part': {'type': 'output_text'}})}\n\n"
@@ -69,7 +73,9 @@ def encode_stream_response(resp) -> StreamingResponse:
                     yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': 0,'item': output[0]})}\n\n"
                 for output_index, item in enumerate(tool_calls.values(), start=2 if reasoning_started else 1):
                     clean = {k: v for k, v in item.items() if not k.startswith("_")}
-                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': output_index,'item': clean})}\n\n"
+                    # Responses schema 要求 function_call 完成项带 status=completed。
+                    clean["status"] = "completed"
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done','output_index': output_index,'item': clean}, ensure_ascii=False)}\n\n"
                 yield f"event: response.completed\ndata: {json.dumps({'type': 'response.completed','response': {'id': resp_id, 'usage': response_usage, 'output': output}})}\n\n"
                 return
             try:
@@ -112,7 +118,9 @@ def encode_stream_response(resp) -> StreamingResponse:
                                 '_synth_id': not bool(t.get("id"))}
                         tool_calls[idx] = item
                         tool_output_index = idx + (2 if reasoning_started else 1)
-                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': tool_output_index,'item': {'type': 'function_call','id': real_id,'call_id': real_id,'name': item['name']}})}\n\n"
+                        # arguments/status 是 Responses schema 的必需字段；缺失时客户端
+                        # 会丢弃该 output_item.added，后续参数分片也无从归属。
+                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added','output_index': tool_output_index,'item': {'type': 'function_call','id': real_id,'call_id': real_id,'name': item['name'],'arguments': '','status': 'in_progress'}}, ensure_ascii=False)}\n\n"
                     else:
                         # 极少数上游首个分片不带 id：后续补到时替换合成 id（保持稳定聚合）
                         if t.get("id") and item.get("_synth_id"):
