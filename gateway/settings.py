@@ -333,9 +333,12 @@ MODEL_CONFIGS = {
     "oc/spark": {"model_name": "muse-spark-1.3-contributor", "protocol": "openai-responses",
                   "channel": "opencode", "reasoning": {"enabled": True},
                   "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
-    "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
-    "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
-    "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    # requires_reasoning_echo：DeepSeek 原生 Responses 在 thinking 下要求每个工具轮次回传
+    # reasoning，缺失即 400。原生透传路径不经过 build_responses_input，由
+    # ResponsesRawRunner.prepare 依此声明补占位。见 docs/deepseek-reasoning-text-400-troubleshooting.md。
+    "ds/flash": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "high"}, "requires_reasoning_echo": True, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "ds/flash:none": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "none"}, "requires_reasoning_echo": True, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
+    "ds/flash:max": {"model_name": "deepseek-flash", "protocol": "openai-responses", "channel": "deepseek", "reasoning": {"effort": "max"}, "requires_reasoning_echo": True, "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_IMAGE},
     "flux-klein": {"openrouter_model_name": "black-forest-labs/flux.2-klein-4b", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
     "flux-pro": {"openrouter_model_name": "black-forest-labs/flux.2-pro", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},
     "seedream": {"openrouter_model_name": "bytedance-seed/seedream-4.5", "protocol": "openai-chat-completions", "reasoning": {"enabled": False}, "channel": "openrouter", "input_modalities": TEXT_IMAGE, "output_modalities": IMAGE_OUTPUT},

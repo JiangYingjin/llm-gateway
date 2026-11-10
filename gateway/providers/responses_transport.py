@@ -15,6 +15,7 @@ from typing import AsyncIterator, Callable
 import httpx
 
 from ..events import Event, EventKind
+from ..messages import responses_reasoning_echo
 from ..secrets import RAWCHAT_API_KEY
 from ..settings import OPENCODE_BASE_URL
 from .transport import (
@@ -202,6 +203,22 @@ class ResponsesRawRunner:
         extra_body = config.get("extra_body")
         if isinstance(extra_body, dict):
             payload.update(extra_body)
+
+        # 原生透传不经过 build_responses_input，需要在这里补 reasoning 回传兜底。
+        # 只对显式声明该能力的叶子生效（如 ds/flash），避免给 OpenAI 官方等
+        # 不要求回传的上游塞入多余 reasoning item。
+        #
+        # thinking 判定只认「实际发给上游的 payload」：实测 ds/flash:none 不带 reasoning
+        # 字段时 DeepSeek 仍按默认开启思考并做该校验（同样 400），因此不能因为叶子配置
+        # 写了 effort=none 就跳过；只有请求体显式 effort=none 才认为真的关闭了思考。
+        if config.get("requires_reasoning_echo") and isinstance(payload.get("input"), list):
+            reasoning = payload.get("reasoning")
+            thinking = not (
+                isinstance(reasoning, dict)
+                and str(reasoning.get("effort") or "").lower() == "none"
+            )
+            if thinking:
+                payload["input"] = responses_reasoning_echo(payload["input"], thinking=True)
 
         request = self._request_builder.build(
             config,

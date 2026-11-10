@@ -529,6 +529,100 @@ def build_responses_input(messages: list, *, thinking: bool = False) -> list:
     return items
 
 
+def responses_reasoning_echo(items: list, *, thinking: bool) -> list:
+    """原生 Responses 透传前的 reasoning 回传兜底。
+
+    背景（2026-11-10 实测）：DeepSeek（`api.deepseek.com` 原生 Responses）在 thinking 模式下
+    要求**每个带 `function_call` 的 assistant 轮次**都必须回传该轮 reasoning，缺失即 400
+    `The reasoning_text in the thinking mode must be passed back to the API.`。
+
+    与 `build_responses_input` 的区别：那个函数只作用于「Chat 消息 → Responses items」的转换
+    路径（客户端发 chat 结构、或落到 chat 叶子）；原生 Responses 叶子拿到的 `input` 是客户端
+    已构造好的 Responses items 数组，`build_responses_input` 完全不参与。于是同一个非法请求
+    打兼容层叶子返回 200、打原生叶子返回 400。
+
+    本函数补上这条路径，规则全部来自实测：
+    - **逐轮补**：3 轮工具循环里只补首轮或只补末轮都仍 400（不是「补一处就够」）；
+    - **文本必须非空**：`text=""` 仍 400，`text=" "` 通过；
+    - **必须是 `content[].reasoning_text`**：只给 `summary` 仍 400。
+
+    `thinking=False`（如 `effort=none`）时原样返回——关闭思考的上游不做回传校验。
+    """
+    if not thinking or not isinstance(items, list) or not items:
+        return items
+
+    def _reasoning_has_text(item: dict) -> bool:
+        """该 reasoning item 是否已带可回传的非空 reasoning_text。"""
+        content = item.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if (isinstance(part, dict) and part.get("type") == "reasoning_text"
+                        and str(part.get("text") or "").strip()):
+                    return True
+        return False
+
+    def _normalize_reasoning(item: dict) -> dict:
+        """补齐 reasoning item 的 content：优先用原 reasoning_text，其次 summary，最后占位。"""
+        if _reasoning_has_text(item):
+            return item
+        texts = []
+        content = item.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "reasoning_text":
+                    text = str(part.get("text") or "")
+                    if text.strip():
+                        texts.append(text)
+        if not texts:
+            summary = item.get("summary")
+            if isinstance(summary, list):
+                for part in summary:
+                    if isinstance(part, dict) and str(part.get("text") or "").strip():
+                        texts.append(str(part["text"]))
+        fixed = dict(item)
+        fixed["content"] = [{"type": "reasoning_text", "text": "\n".join(texts) if texts else " "}]
+        return fixed
+
+    def _starts_assistant_turn(item: dict) -> bool:
+        """是否属于「assistant 输出轮次」的组成 item（可在其中出现/插入 reasoning）。"""
+        if not isinstance(item, dict):
+            return False
+        if item.get("type") in ("reasoning", "function_call"):
+            return True
+        return item.get("role") == "assistant"
+
+    # 每条 function_call 回溯到它所属轮次的起点，收集需要补 reasoning 的插入位置。
+    # 同一轮多个并行 function_call 只补一次（用轮次起点去重）。
+    insert_at: dict[int, None] = {}
+    fix_at: dict[int, dict] = {}
+    for i, item in enumerate(items):
+        if not (isinstance(item, dict) and item.get("type") == "function_call"):
+            continue
+        start = i
+        while start > 0 and _starts_assistant_turn(items[start - 1]):
+            start -= 1
+        reasoning_idx = next((j for j in range(start, i + 1)
+                              if isinstance(items[j], dict)
+                              and items[j].get("type") == "reasoning"), None)
+        if reasoning_idx is None:
+            insert_at.setdefault(start, None)
+        elif not _reasoning_has_text(items[reasoning_idx]):
+            # 已有 reasoning 但正文为空 → 用原文本/summary/占位补足（空串同样 400）
+            fix_at.setdefault(reasoning_idx, _normalize_reasoning(items[reasoning_idx]))
+
+    if not insert_at and not fix_at:
+        return items
+
+    out: list = []
+    for i, item in enumerate(items):
+        if i in insert_at:
+            # 该轮完全没有 reasoning：在轮次最前面注入占位（实测空格即可通过校验）
+            out.append({"type": "reasoning",
+                        "content": [{"type": "reasoning_text", "text": " "}]})
+        out.append(fix_at.get(i, item))
+    return out
+
+
 def extract_prompt_from_messages(messages: list) -> str:
     if not messages:
         return ""
