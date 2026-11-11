@@ -1,3 +1,6 @@
+from unittest import mock
+
+from gateway.chat import ChatCompletions
 from gateway.router import resolve_and_merge
 from gateway.settings import MODEL_CONFIGS
 
@@ -62,3 +65,22 @@ def test_strategy_alias_keeps_leaf_responses_preference():
     assert resolved["_leaf_model"] == "or/dsv4f"
     assert protocol == "openai-chat-completions"
     assert resolved["protocol"] == "openai-chat-completions"
+
+
+def test_chat_max_completion_tokens_is_forwarded_and_capped_by_leaf():
+    request = ChatCompletions.from_body(
+        {
+            "model": "kilo",
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_completion_tokens": 16384,
+        },
+        "Bearer sk-jiangyj",
+    )
+
+    with mock.patch("gateway.router.choose", return_value=("or/dsv4f", "test")):
+        _provider, config, _provider_name, _preset = request._route_request(
+            request.messages, False, request._extract_request_params(),
+        )
+
+    assert config["_leaf_model"] == "or/dsv4f"
+    assert config["max_tokens"] == 16384
