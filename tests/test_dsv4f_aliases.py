@@ -6,7 +6,7 @@ import json
 import pytest
 
 from gateway import list_models
-from gateway.router import ModelRouter
+from gateway.router import ModelRouter, resolve_and_merge
 from gateway.settings import MODEL_ALIASES, MODEL_CONFIGS, resolve_alias
 
 
@@ -96,3 +96,33 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
     ):
         alias_entry = {**entries[alias], "id": entries[target]["id"]}
         assert alias_entry == entries[target]
+
+
+def test_alias_max_tokens_only_tightens_leaf_limit():
+    """别名 384000 不能放宽叶子 130000，否则 OpenRouter 过滤掉固定的供应商。"""
+    alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["or/dsv4f"]}
+
+    merged, _ = resolve_and_merge(alias_cfg, lambda: None)
+
+    assert merged["_leaf_model"] == "or/dsv4f"
+    assert merged["max_tokens"] == MODEL_CONFIGS["or/dsv4f"]["max_tokens"] == 130000
+    assert merged["extra_body"]["provider"]["order"] == ["primeintellect"]
+
+
+def test_alias_max_tokens_still_applies_without_leaf_limit():
+    """叶子未声明上限时，别名上限仍然生效（不让 min 把旧行为一并砍掉）。"""
+    leaf = {**MODEL_CONFIGS["or/dsv4f"]}
+    leaf.pop("max_tokens")
+    configs = dict(MODEL_CONFIGS)
+    configs["test/no-limit"] = leaf
+    import gateway.router as router_module
+
+    original = router_module.MODEL_CONFIGS
+    router_module.MODEL_CONFIGS = configs
+    try:
+        alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["test/no-limit"]}
+        merged, _ = resolve_and_merge(alias_cfg, lambda: None)
+    finally:
+        router_module.MODEL_CONFIGS = original
+
+    assert merged["max_tokens"] == MODEL_CONFIGS["dsv4f"]["max_tokens"]

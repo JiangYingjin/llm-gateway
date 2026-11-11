@@ -116,7 +116,15 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     chosen, reason = choose(candidates, model, ak, requested_protocol)
     leaf_cfg = dict(MODEL_CONFIGS[chosen])
     for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
-        if key in cfg:
+        if key not in cfg:
+            continue
+        if key == "max_tokens":
+            # 别名只能收紧输出上限，不能放宽。叶子的上限常按上游端点能力设定
+            # （or/dsv4f 的 130000 就是卡住 PrimeIntellect 的 131072 输出上限），
+            # 若被别名（dsv4f 的 384000）无条件覆盖，OpenRouter 会因端点能力不足
+            # 过滤掉 provider.order 里固定的供应商，静默回落到别的端点（如 Relace）。
+            leaf_cfg[key] = min(cfg[key], leaf_cfg.get(key, cfg[key]))
+        else:
             leaf_cfg[key] = cfg[key]
     leaf_cfg["_leaf_model"] = chosen
     leaf_cfg["candidates"] = list(candidates)
