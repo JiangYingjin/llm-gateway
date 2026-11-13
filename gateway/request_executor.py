@@ -13,6 +13,7 @@ import re
 from typing import Any, Optional
 
 from .providers.channel import CHANNELS, resolve_channel
+from .dynamic_config import apply_override
 from .routing import score
 from .affinity import set as affinity_set
 from .upstream_health import is_healthy as channel_is_healthy
@@ -56,6 +57,7 @@ def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optiona
             continue
         cfg = resolve_channel(dict(leaf_cfg))
         cfg["_leaf_model"] = leaf
+        cfg = apply_override(cfg)
         ak = affinity_key()
         if ak:
             affinity_set(base_cfg.get("model_name") or "", ak, leaf)

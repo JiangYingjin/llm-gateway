@@ -23,6 +23,7 @@ from .settings import (
     OPENCODE_BASE_URL,
 )
 from .providers.channel import resolve_channel
+from .dynamic_config import apply_override
 from .routing import choose
 from .affinity import set as affinity_set
 from .secrets import OPENCODE_API_KEY  # 2026-09-20 恢复（oc/spark 接入）
@@ -109,7 +110,7 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
         cfg = resolve_channel(cfg)
         pn = _select_protocol(cfg, _leaf_responses_protocol(cfg, requested_protocol))
         cfg["protocol"] = pn
-        return cfg, pn
+        return apply_override(cfg), pn
     candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
     ak = affinity_key()
@@ -134,7 +135,7 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     leaf_cfg = resolve_channel(leaf_cfg)
     pn = _select_protocol(leaf_cfg, _leaf_responses_protocol(leaf_cfg, requested_protocol))
     leaf_cfg["protocol"] = pn
-    return leaf_cfg, pn
+    return apply_override(leaf_cfg), pn
 
 
 class ModelRouter:
