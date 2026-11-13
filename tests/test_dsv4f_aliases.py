@@ -107,7 +107,7 @@ def test_alias_max_tokens_only_tightens_leaf_limit():
     assert merged["_leaf_model"] == "or/dsv4f"
     assert merged["max_tokens"] == MODEL_CONFIGS["or/dsv4f"]["max_tokens"] == 130000
     assert merged["extra_body"]["provider"] == {
-        "order": ["primeintellect", "particle-ai/us/flex"],
+        "order": ["deepseek", "together", "primeintellect"],
         "allow_fallbacks": False,
     }
 
