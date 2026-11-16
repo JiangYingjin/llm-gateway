@@ -14,25 +14,25 @@ CHAT_COMPLETIONS_LOG_MONGO = True
 CHAT_RAW_STREAM_LOG_MONGO = True
 USD_TO_CNY_EXCHANGE_RATE = 6.7363
 
-# ── 出口策略：国产模型直连、其余走 mihomo（2026-11-16）──────────────────────
-# OpenRouter 同一个域名下既有地区受限模型（Gemini/Claude/OpenAI 对中国出口拒绝），
-# 也有直连完全正常的国产模型（deepseek/qwen/glm/kimi…）。域名规则无法区分，
-# 只有网关知道 model 字段，所以出口判定放在这里：
-#   ""        → 直连（proxy=None，绕开机场隧道）
-#   None      → 走 mihomo（CLASH_PROXY_URL，按规则/策略组选节点）
-# 实测依据见 ~/.cursor/docs/mihomo/openrouter-link-stability-and-conditional-reload-20261116.md
-# LLM_DIRECT_CN_MODELS=0 可一键回滚成「全部走代理」。
+# ── 出口策略：OpenRouter 一律走 mihomo 代理（2026-11-16 调整）──────────────
+# 早前按「厂商」分流（国产直连）来自 5k prompt 的结论；200k 真实负载下直连反而更慢：
+# 请求体 0.8–1.3MB，国内直连 Cloudflare 上行仅 0.7MB/s，跨境 RTT 也更高——
+# 实测 200k prompt TTFT：直连 1.65s vs 代理 0.79s，且代理轮次间更稳（极差 1.15x）。
+# 见 ~/.cursor/docs/mihomo/openrouter-link-stability-and-conditional-reload-20261116.md
+# 默认全部走代理；LLM_DIRECT_CN_MODELS=1 可恢复「国产模型直连」做对照实验。
+#   ""              → 直连（proxy=None，绕开机场隧道）
+#   CLASH_PROXY_URL → 走 mihomo（按规则/策略组选节点）
 DIRECT_MODEL_ORGS = frozenset({
     "deepseek", "qwen", "z-ai", "moonshotai", "minimax",
     "inclusionai", "stepfun", "xiaomi", "baidu", "tencent", "bytedance",
 })
-LLM_DIRECT_CN_MODELS = os.environ.get("LLM_DIRECT_CN_MODELS", "1") not in (
+LLM_DIRECT_CN_MODELS = os.environ.get("LLM_DIRECT_CN_MODELS", "0") not in (
     "0", "false", "False", "no",
 )
 
 
-def model_proxy(model_name: str, default=None):
-    """按上游模型厂商决定出口：国产模型返回 ""（直连），其余返回 default（走 mihomo）。"""
+def model_proxy(model_name: str, default=CLASH_PROXY_URL):
+    """出口地址：默认走 mihomo；开启直连实验时，国产厂商返回 ""（直连）。"""
     if not LLM_DIRECT_CN_MODELS:
         return default
     name = model_name or ""
@@ -559,8 +559,8 @@ for _mk, _cfg in MODEL_CONFIGS.items():
     if str(_cfg.get("model_name") or "").rsplit("/", 1)[-1] in (LUNA_MODEL_NAME, "gpt-5.6-terra", "gpt-5.6-sol"):
         _cfg.setdefault("input_modalities", TEXT_IMAGE)
 
-# 出口策略落地：OpenRouter 叶子按厂商选出口（国产直连、其余走 mihomo）。
-# 显式写了 proxy 的叶子不覆盖；其它通道各有自己的网络目标，不在此处理。
+# 出口策略落地：OpenRouter 叶子显式写代理地址（None 在 responses 协议里等于直连，
+# 所以这里给具体 URL 而不是留空）。显式写了 proxy 的叶子不覆盖。
 for _mk, _cfg in MODEL_CONFIGS.items():
     if _cfg.get("channel") != "openrouter" or "proxy" in _cfg:
         continue

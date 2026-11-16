@@ -1,12 +1,11 @@
-"""出口策略：国产模型直连、其余走 mihomo（2026-11-16）。"""
+"""出口策略：OpenRouter 默认一律走 mihomo 代理；直连仅作可选的对照实验（2026-11-16）。"""
 import pytest
 
 from gateway import settings
-from gateway.settings import MODEL_CONFIGS, model_proxy
+from gateway.settings import CLASH_PROXY_URL, MODEL_CONFIGS, model_proxy
 from gateway.providers.channel import resolve_channel
 
-
-@pytest.mark.parametrize("name", [
+CN_MODELS = [
     "deepseek/deepseek-v4.1-flash-1017",
     "deepseek/deepseek-v4-pro",
     "qwen/qwen3.8-flash",
@@ -17,46 +16,52 @@ from gateway.providers.channel import resolve_channel
     "inclusionai/ling-3.0-flash",
     "stepfun/step-3.7-flash",
     "xiaomi/mimo-v2.6-flash",
-])
-def test_cn_org_models_go_direct(name):
-    assert model_proxy(name, default=None) == ""
+]
+
+
+@pytest.mark.parametrize("name", CN_MODELS)
+def test_default_routes_everything_through_proxy(name):
+    assert model_proxy(name) == CLASH_PROXY_URL
 
 
 @pytest.mark.parametrize("name", [
     "google/gemini-3-flash-preview",
-    "google/gemini-2.5-flash-lite",
     "anthropic/claude-haiku-5.5",
     "openai/gpt-6-luna",
     "meta/muse-spark-1.2-contributor",
-    "mistralai/mistral-large",
 ])
-def test_region_restricted_models_keep_proxy(name):
-    assert model_proxy(name, default=None) is None
+def test_region_restricted_models_use_proxy(name):
+    assert model_proxy(name) == CLASH_PROXY_URL
 
 
-def test_names_without_org_prefix_keep_default():
-    # 方舟等通道用裸模型名，不该被误判成国产直连
-    assert model_proxy("deepseek-v4-flash", default=None) is None
+def test_direct_experiment_switch(monkeypatch):
+    """LLM_DIRECT_CN_MODELS=1 时国产厂商直连，其余仍走代理。"""
+    monkeypatch.setattr(settings, "LLM_DIRECT_CN_MODELS", True)
+
+    assert settings.model_proxy("deepseek/deepseek-v4.1-flash-1017") == ""
+    assert settings.model_proxy("qwen/qwen3.8-flash") == ""
+    assert settings.model_proxy("google/gemini-3-flash-preview") == CLASH_PROXY_URL
 
 
-def test_default_is_returned_for_non_cn(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_DIRECT_CN_MODELS", False)
-    assert settings.model_proxy("deepseek/deepseek-v4.1-flash-1017", default="http://p") == "http://p"
+def test_names_without_org_prefix_use_default():
+    # 方舟等通道用裸模型名，不该被误判
+    assert model_proxy("deepseek-v4-flash") == CLASH_PROXY_URL
 
 
-def test_openrouter_leaf_configs_wired():
-    assert MODEL_CONFIGS["or/dsv4f"]["proxy"] == ""
-    assert MODEL_CONFIGS["dsv4f:max"]["proxy"] == ""
-    assert MODEL_CONFIGS["glm53f"]["proxy"] == ""
-    assert MODEL_CONFIGS["qwen38f"]["proxy"] == ""
-    assert MODEL_CONFIGS["ling"]["proxy"] == ""
-    # 地区受限模型保持走代理（None = 走 mihomo）
-    assert not MODEL_CONFIGS["or/gemini-flash-latest"]["proxy"]
-    assert not MODEL_CONFIGS["haiku"]["proxy"]
+def test_openrouter_leaf_configs_wired_to_proxy():
+    for key in ("or/dsv4f", "dsv4f:max", "glm53f", "qwen38f", "ling",
+                "or/luna", "or/gemini-flash-latest", "haiku"):
+        assert MODEL_CONFIGS[key]["proxy"] == CLASH_PROXY_URL, key
+
+
+def test_non_openrouter_channels_untouched():
+    # DeepSeek 官方通道的 leaf 不写 proxy，由通道定义决定（proxy="" 直连）
+    assert "proxy" not in MODEL_CONFIGS["ds/flash"]
+    resolved = resolve_channel(dict(MODEL_CONFIGS["ds/flash"]))
+    assert resolved["proxy"] == ""
 
 
 def test_resolve_channel_keeps_leaf_proxy():
-    # openrouter 通道自身不带 proxy，叶子显式值必须保留（否则上面的接线会被覆盖）
     resolved = resolve_channel({"channel": "openrouter", "model_name": "x", "proxy": ""})
     assert resolved["proxy"] == ""
 
