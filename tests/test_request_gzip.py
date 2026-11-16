@@ -23,6 +23,14 @@ def test_large_payload_is_compressed():
     assert json.loads(gzip.decompress(out.body)) == BIG
 
 
+def test_medium_payload_above_1kb_is_compressed():
+    # 阈值 1KB：普通几轮对话的请求体（几 KB）也应压缩
+    medium = {"messages": [{"role": "user", "content": "x" * 2000}]}
+    out = maybe_gzip_request(_plain(medium))
+    assert out.headers["Content-Encoding"] == "gzip"
+    assert json.loads(gzip.decompress(out.body)) == medium
+
+
 def test_small_payload_untouched():
     small = {"messages": [{"role": "user", "content": "hi"}]}
     out = maybe_gzip_request(_plain(small))

@@ -44,7 +44,7 @@ _REQUEST_GZIP_HOSTS = tuple(
     for h in os.environ.get("LLM_REQUEST_GZIP_HOSTS", "openrouter.ai").split(",")
     if h.strip()
 )
-_REQUEST_GZIP_MIN_BYTES = int(os.environ.get("LLM_REQUEST_GZIP_MIN_BYTES", "32768"))
+_REQUEST_GZIP_MIN_BYTES = int(os.environ.get("LLM_REQUEST_GZIP_MIN_BYTES", "1024"))
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
