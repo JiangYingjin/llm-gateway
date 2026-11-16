@@ -14,6 +14,31 @@ CHAT_COMPLETIONS_LOG_MONGO = True
 CHAT_RAW_STREAM_LOG_MONGO = True
 USD_TO_CNY_EXCHANGE_RATE = 6.7363
 
+# ── 出口策略：国产模型直连、其余走 mihomo（2026-11-16）──────────────────────
+# OpenRouter 同一个域名下既有地区受限模型（Gemini/Claude/OpenAI 对中国出口拒绝），
+# 也有直连完全正常的国产模型（deepseek/qwen/glm/kimi…）。域名规则无法区分，
+# 只有网关知道 model 字段，所以出口判定放在这里：
+#   ""        → 直连（proxy=None，绕开机场隧道）
+#   None      → 走 mihomo（CLASH_PROXY_URL，按规则/策略组选节点）
+# 实测依据见 ~/.cursor/docs/mihomo/openrouter-link-stability-and-conditional-reload-20261116.md
+# LLM_DIRECT_CN_MODELS=0 可一键回滚成「全部走代理」。
+DIRECT_MODEL_ORGS = frozenset({
+    "deepseek", "qwen", "z-ai", "moonshotai", "minimax",
+    "inclusionai", "stepfun", "xiaomi", "baidu", "tencent", "bytedance",
+})
+LLM_DIRECT_CN_MODELS = os.environ.get("LLM_DIRECT_CN_MODELS", "1") not in (
+    "0", "false", "False", "no",
+)
+
+
+def model_proxy(model_name: str, default=None):
+    """按上游模型厂商决定出口：国产模型返回 ""（直连），其余返回 default（走 mihomo）。"""
+    if not LLM_DIRECT_CN_MODELS:
+        return default
+    name = model_name or ""
+    org = name.split("/", 1)[0].lower() if "/" in name else ""
+    return "" if org in DIRECT_MODEL_ORGS else default
+
 ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
@@ -533,6 +558,13 @@ MEM0_RETRY_BACKOFF_BASE = 1.0
 for _mk, _cfg in MODEL_CONFIGS.items():
     if str(_cfg.get("model_name") or "").rsplit("/", 1)[-1] in (LUNA_MODEL_NAME, "gpt-5.6-terra", "gpt-5.6-sol"):
         _cfg.setdefault("input_modalities", TEXT_IMAGE)
+
+# 出口策略落地：OpenRouter 叶子按厂商选出口（国产直连、其余走 mihomo）。
+# 显式写了 proxy 的叶子不覆盖；其它通道各有自己的网络目标，不在此处理。
+for _mk, _cfg in MODEL_CONFIGS.items():
+    if _cfg.get("channel") != "openrouter" or "proxy" in _cfg:
+        continue
+    _cfg["proxy"] = model_proxy(_cfg.get("model_name", ""))
 
 
 def input_modalities_of(model_key: str) -> list:
