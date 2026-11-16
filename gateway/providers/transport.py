@@ -13,9 +13,13 @@ Transport 只负责「字节/帧 → 内部事件流」前的网络传输：请�
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 import logging
+import os
 from dataclasses import dataclass
 from typing import AsyncIterator, Callable, Optional, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -25,6 +29,22 @@ from .base import aiter_sse_json
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+
+# ── 请求体 gzip（200k token 请求的 TTFT 主要花在「上传」上）──────────────────
+# 实测（2026-11-16，233k tokens）：请求体 0.8MB，直连 OpenRouter 上行只有 0.7MB/s，
+# 光上传就 1.1-2.0s；gzip 后 0.018MB，首 delta 2.3-3.2s → 1.5-1.9s（直连）/
+# 1.15s → 0.78s（经 SG 代理）。压缩本身 1-3ms，值得默认开启。
+# 只对**已验证接受 Content-Encoding: gzip** 的上游打开（OpenRouter 实测 200）；
+# 其它通道未经确认，保持原样，避免被当成坏 JSON 直接 400。
+_REQUEST_GZIP_ENABLED = os.environ.get("LLM_REQUEST_GZIP", "1") not in (
+    "0", "false", "False", "no",
+)
+_REQUEST_GZIP_HOSTS = tuple(
+    h.strip().lower()
+    for h in os.environ.get("LLM_REQUEST_GZIP_HOSTS", "openrouter.ai").split(",")
+    if h.strip()
+)
+_REQUEST_GZIP_MIN_BYTES = int(os.environ.get("LLM_REQUEST_GZIP_MIN_BYTES", "32768"))
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
@@ -61,6 +81,40 @@ def _coerce_request(
     if headers is None or payload is None:
         raise TypeError("旧式传输调用必须同时提供 url、headers、payload")
     return TransportRequest(request_or_url, headers, payload, body)
+
+
+def _gzip_host_allowed(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in _REQUEST_GZIP_HOSTS)
+
+
+def _encode_json(payload: dict) -> bytes:
+    # 与 httpx 的 json= 编码保持一致，便于同一请求在压缩前后字节等价
+    return json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
+    """对白名单上游的大请求体做 gzip，返回新的 TransportRequest（否则原样返回）。
+
+    只在请求体超过阈值、上游在允许名单、且尚未带 Content-Encoding 时生效；
+    已有编码（如 Codex 的 zstd）不重复压缩。
+    """
+    if not _REQUEST_GZIP_ENABLED or not _gzip_host_allowed(request.url):
+        return request
+    if any(k.lower() == "content-encoding" for k in request.headers):
+        return request
+    body = request.body if request.body is not None else _encode_json(request.payload)
+    if len(body) < _REQUEST_GZIP_MIN_BYTES:
+        return request
+    packed = gzip.compress(body, compresslevel=6)
+    headers = dict(request.headers)
+    headers["Content-Encoding"] = "gzip"
+    log = logger.info if len(body) >= 262_144 else logger.debug
+    log("请求体 gzip: %s %.2fMB -> %.2fMB", urlsplit(request.url).hostname or "?",
+        len(body) / 1048576, len(packed) / 1048576)
+    return TransportRequest(request.url, headers, request.payload, packed)
 
 
 class UpstreamHTTPError(Exception):
@@ -122,7 +176,9 @@ class HTTPTransport:
         *,
         body: Optional[bytes] = None,
     ) -> tuple[int, dict, bytes]:
-        request_data = _coerce_request(request_or_url, headers, payload, body=body)
+        request_data = maybe_gzip_request(
+            _coerce_request(request_or_url, headers, payload, body=body)
+        )
         client = get_client(self._proxy)
         if request_data.body is not None:
             request = client.build_request(
@@ -177,7 +233,9 @@ class SSETransport:
         body 非 None 时用原始字节（如 zstd 压缩，Content-Encoding 由调用方在 headers 设），
         否则用 payload（json 序列化）。
         """
-        request_data = _coerce_request(request_or_url, headers, payload, body=body)
+        request_data = maybe_gzip_request(
+            _coerce_request(request_or_url, headers, payload, body=body)
+        )
         client = get_client(self._proxy)
         resp = None
         for attempt in range(self._connect_retries + 1):

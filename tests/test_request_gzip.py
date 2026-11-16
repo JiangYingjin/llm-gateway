@@ -1,0 +1,76 @@
+"""请求体 gzip：200k token 请求的 TTFT 主要花在上传（2026-11-16）。"""
+import gzip
+import json
+
+import pytest
+
+from gateway.providers import transport
+from gateway.providers.transport import TransportRequest, maybe_gzip_request
+
+URL = "https://openrouter.ai/api/v1/chat/completions"
+BIG = {"messages": [{"role": "user", "content": "x" * 200_000}]}
+
+
+def _plain(payload, url=URL, headers=None, body=None):
+    return TransportRequest(url, headers or {"Content-Type": "application/json"}, payload, body)
+
+
+def test_large_payload_is_compressed():
+    out = maybe_gzip_request(_plain(BIG))
+
+    assert out.headers["Content-Encoding"] == "gzip"
+    assert out.body is not None and len(out.body) < len(json.dumps(BIG))
+    assert json.loads(gzip.decompress(out.body)) == BIG
+
+
+def test_small_payload_untouched():
+    small = {"messages": [{"role": "user", "content": "hi"}]}
+    out = maybe_gzip_request(_plain(small))
+
+    assert out is not None and out.body is None
+    assert "Content-Encoding" not in out.headers
+
+
+def test_other_hosts_untouched():
+    out = maybe_gzip_request(_plain(BIG, url="https://ark.cn-beijing.volces.com/api/v3/chat/completions"))
+    assert out.body is None
+    assert "Content-Encoding" not in out.headers
+
+
+def test_lookalike_host_not_matched():
+    out = maybe_gzip_request(_plain(BIG, url="https://evil-openrouter.ai/x"))
+    assert out.body is None
+
+
+def test_subdomain_matched():
+    out = maybe_gzip_request(_plain(BIG, url="https://api.openrouter.ai/x"))
+    assert out.headers["Content-Encoding"] == "gzip"
+
+
+def test_existing_content_encoding_not_overwritten():
+    out = maybe_gzip_request(
+        _plain(BIG, headers={"Content-Type": "application/json", "Content-Encoding": "zstd"})
+    )
+    assert out.headers["Content-Encoding"] == "zstd"
+    assert out.body is None
+
+
+def test_raw_body_is_compressed_too():
+    raw = b'{"messages":[{"role":"user","content":"' + b"y" * 100_000 + b'"}]}'
+    out = maybe_gzip_request(_plain(None, body=raw))
+
+    assert out.headers["Content-Encoding"] == "gzip"
+    assert gzip.decompress(out.body) == raw
+
+
+def test_env_switch_disables(monkeypatch):
+    monkeypatch.setattr(transport, "_REQUEST_GZIP_ENABLED", False)
+    out = maybe_gzip_request(_plain(BIG))
+    assert out.body is None
+
+
+@pytest.mark.parametrize("host", ["openrouter.ai", "some.other.host"])
+def test_allowlist_is_configurable(monkeypatch, host):
+    monkeypatch.setattr(transport, "_REQUEST_GZIP_HOSTS", (host,))
+    out = maybe_gzip_request(_plain(BIG, url=f"https://{host}/v1/chat/completions"))
+    assert out.headers["Content-Encoding"] == "gzip"
