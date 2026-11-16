@@ -27,9 +27,8 @@ def route(model: str):
     [
         ("or/dsf", "or/dsv4f"),
         ("ark/dsf", "ark/dsv4f"),
-        ("ark-jiangyj/dsf", "ark-jiangyj/dsv4f"),
+        # ark-jiangyj/dsf、ark-doubao/dsf 已于 2026-11-16 弃用（账号过期）
         ("ark-feishu/dsf", "ark-feishu/dsv4f"),
-        ("ark-doubao/dsf", "ark-doubao/dsv4f"),
         ("oc/dsf", "oc/dsv4f"),
     ],
 )
@@ -48,9 +47,7 @@ def test_kilo_alias_chains_through_dsf_to_dsv4f():
     ("alias", "target", "channel"),
     [
         ("or/dsf", "or/dsv4f", "openrouter"),
-        ("ark-jiangyj/dsf", "ark-jiangyj/dsv4f", "ark-jiangyj"),
         ("ark-feishu/dsf", "ark-feishu/dsv4f", "ark-feishu"),
-        ("ark-doubao/dsf", "ark-doubao/dsv4f", "ark-doubao"),
     ],
 )
 def test_namespaced_alias_routes_to_the_same_leaf(alias, target, channel):
@@ -78,9 +75,7 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         "kilo",
         "or/dsf",
         "ark/dsf",
-        "ark-jiangyj/dsf",
         "ark-feishu/dsf",
-        "ark-doubao/dsf",
         "oc/dsf",
     )
     assert set(aliases) <= entries.keys()
@@ -90,9 +85,7 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         ("kilo", "dsv4f"),
         ("or/dsf", "or/dsv4f"),
         ("ark/dsf", "ark/dsv4f"),
-        ("ark-jiangyj/dsf", "ark-jiangyj/dsv4f"),
         ("ark-feishu/dsf", "ark-feishu/dsv4f"),
-        ("ark-doubao/dsf", "ark-doubao/dsv4f"),
     ):
         alias_entry = {**entries[alias], "id": entries[target]["id"]}
         assert alias_entry == entries[target]

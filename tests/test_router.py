@@ -95,8 +95,7 @@ check("or/dsv4f 命中 → openai-chat + openrouter", type(provider).__name__ ==
 provider, cfg, pn, preset, _ = route("oc/spark")
 check("oc/spark 命中 → openai-responses + opencode", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "opencode", f"channel={cfg.get('channel')}")
 
-provider, cfg, pn, preset, _ = route("ark-jiangyj/dsv4f")
-check("ark-jiangyj/dsv4f 命中内联", cfg.get("channel") == "ark-jiangyj", f"channel={cfg.get('channel')}")
+# 2026-11-16 弃用 ark-jiangyj 叶子（账号过期），不再断言该路由。
 
 # ---- 策略路由（candidates）----
 provider, cfg, pn, preset, _ = route("ark/dsv4f")

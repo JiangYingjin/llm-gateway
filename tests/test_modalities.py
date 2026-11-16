@@ -33,7 +33,7 @@ def check(name, cond, detail=""):
 
 
 TEXT_ONLY_MODELS = [
-    "ark-jiangyj/dsv4f", "ark-feishu/dsv4f", "ark-doubao/dsv4f",  # 0731 血统，纯文本
+    "ark-feishu/dsv4f",  # 0731 血统，纯文本；ark-jiangyj/ark-doubao 叶子已于 2026-11-16 弃用
     "ling",
 ]
 IMAGE_MODELS = [

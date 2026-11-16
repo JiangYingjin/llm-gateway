@@ -235,9 +235,11 @@ MODEL_ALIASES = {
     # dsv4f 命名空间短名：显式映射到已注册目标，避免前缀路由退回全局别名。
     "or/dsf": "or/dsv4f",
     "ark/dsf": "ark/dsv4f",
-    "ark-jiangyj/dsf": "ark-jiangyj/dsv4f",
+    # 2026-11-16 弃用：ark-jiangyj / ark-doubao 账号过期且短期不再使用；恢复时取消注释，
+    # 并同步恢复 MODEL_CONFIGS 对应叶子与客户端模型列表。
+    # "ark-jiangyj/dsf": "ark-jiangyj/dsv4f",
     "ark-feishu/dsf": "ark-feishu/dsv4f",
-    "ark-doubao/dsf": "ark-doubao/dsv4f",
+    # "ark-doubao/dsf": "ark-doubao/dsv4f",
     # 预留短名：oc/dsv4f 叶子当前未注册，不要调用；恢复叶子后短名会自动生效。
     "oc/dsf": "oc/dsv4f",
     # Antigravity Gemini 3.8 Flash：对外保留逐级模型名，最终落到 CPA Responses 叶子。
@@ -247,9 +249,10 @@ MODEL_ALIASES = {
     "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
     # "oc/flash": "oc/dsv4f",  # oc 通道停用（2026-09-19，OC Go 订阅取消），恢复见候选处注释
-    "ark/jiangyj": "ark-jiangyj/dsv4f",
+    # 2026-11-16 弃用（账号过期，短期不再使用）；ark/feishu 暂保留，后续按计划退场。
+    # "ark/jiangyj": "ark-jiangyj/dsv4f",
     "ark/feishu": "ark-feishu/dsv4f",
-    "ark/doubao": "ark-doubao/dsv4f",
+    # "ark/doubao": "ark-doubao/dsv4f",
     "kimi": "kimi/k2.8",
     "kimi/k2.8-fast": "kimi/k2.8-highspeed",
     "or/lite": "lite:or",
@@ -303,15 +306,17 @@ MODEL_CONFIGS = {
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
                   "candidates": ["ark-feishu/dsv4f"],
                   "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
-                           "channel": "ark-jiangyj",
-                           "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
+    # 2026-11-16 弃用 ark-jiangyj 叶子（账号过期未续费）；恢复时取消注释并加回所需候选。
+    # "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
+    #                        "channel": "ark-jiangyj",
+    #                        "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     "ark-feishu/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
                           "channel": "ark-feishu",
                           "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
-    "ark-doubao/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-responses",
-                          "channel": "ark-doubao",
-                          "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
+    # 2026-11-16 弃用 ark-doubao 叶子（账号过期未续费）；恢复时取消注释并加回所需候选。
+    # "ark-doubao/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-responses",
+    #                       "channel": "ark-doubao",
+    #                       "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
     # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
     # pricing 使用 Kimi Open Platform API 参考价；Coding Plan 本身按订阅额度扣减，
