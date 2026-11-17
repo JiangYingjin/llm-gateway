@@ -258,7 +258,10 @@ class ResponsesRawRunner:
         if proxy == "":
             proxy = None
         plan = ResponsesTransportPlan.from_config(config, self.session)
-        if plan.kind == "websocket":
+        # 只有拿到稳定 session 才走 WS：WS 的收益来自连接复用与 previous_response_id
+        # 增量；无 session 时每轮都要新建/关闭 WS，反而比 SSE 的 keep-alive 池多一次
+        # 握手，因此直接走 SSE。
+        if plan.kind == "websocket" and self.session:
             async for chunk in self._stream_ws(
                 payload, upstream_url, headers, plan, proxy,
             ):
