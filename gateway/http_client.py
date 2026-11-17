@@ -21,8 +21,14 @@ from .settings import CLASH_PROXY_URL  # noqa: F401  # 供调用方引用统一�
 logger = logging.getLogger(__name__)
 
 # 连接池上限：max_connections 控制并发连接（超限排队），
-# max_keepalive 控制空闲 keep-alive 连接保留数（防空闲连接占 FD）
-DEFAULT_LIMITS = httpx.Limits(max_connections=500, max_keepalive_connections=100)
+# max_keepalive 控制空闲 keep-alive 连接保留数（防空闲连接占 FD）。
+# keepalive_expiry 从 httpx 默认 5s 提到 300s（2026-11-17）：对话场景两轮间隔
+# 常超过 5s，默认值会让每个新轮次重新 TCP+TLS 握手（实测冷连接多 55ms TLS +
+# 一次 Cloudflare 边缘冷路径，约 100ms/TTFB）；300s 覆盖正常思考间隔，
+# 上限由 max_keepalive_connections=100 兜住，不会无限堆积。
+DEFAULT_LIMITS = httpx.Limits(
+    max_connections=500, max_keepalive_connections=100, keepalive_expiry=300.0,
+)
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 
 # HTTP/2 开关（分通道，2026-08-21 生产实测）：

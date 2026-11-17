@@ -1,14 +1,15 @@
 {
-    "name": "llm-gateway-blue",
-    "cwd": "/opt/llm-gateway",
-    "script": "/opt/llm-gateway/scripts/start-blue.sh",
-    "env": {
-        "PYTHONPATH": "/opt/llm-gateway"
-    },
-    "out_file": "/opt/llm-gateway/llm-gateway.log",
-    "error_file": "/opt/llm-gateway/llm-gateway.log",
-    "merge_logs": true,
-    "max_restarts": 10,
-    "restart_delay": 1000,
-    "kill_timeout": 15000
+  "name": "llm-gateway-blue",
+  "cwd": "/opt/llm-gateway",
+  "script": "/opt/llm-gateway/scripts/start-blue.sh",
+  "env": {
+    "PYTHONPATH": "/opt/llm-gateway",
+    "LLM_WS_DEBUG": "0"
+  },
+  "out_file": "/opt/llm-gateway/llm-gateway.log",
+  "error_file": "/opt/llm-gateway/llm-gateway.log",
+  "merge_logs": true,
+  "max_restarts": 10,
+  "restart_delay": 1000,
+  "kill_timeout": 15000
 }

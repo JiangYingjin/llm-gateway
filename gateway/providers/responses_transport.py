@@ -244,13 +244,26 @@ class ResponsesRawRunner:
         return config, request.payload, request.url, request.headers, request.body
 
     async def stream(self, config: dict, body: dict) -> AsyncIterator[dict]:
-        """发送原生 Responses SSE 并产出上游 JSON event。"""
+        """发送原生 Responses 流并产出上游 JSON event（WS 优先，失败回落 SSE）。
+
+        原生 `/v1/responses` 与 `/codex/responses` 的客户端（Codex CLI/桌面端）在
+        ``transport=auto`` 的 OAuth 通道上优先走 WebSocket：同一 session 复用连接并
+        用 ``previous_response_id`` 只发增量 input，省掉每轮的全量上传与上游 re-prefill。
+        建连失败时同请求回落 SSE（与内部事件流路径的降级语义一致）。
+        """
         config, payload, upstream_url, headers, zstd_body = self.prepare(
             config, body, stream=True,
         )
         proxy = config.get("proxy")
         if proxy == "":
             proxy = None
+        plan = ResponsesTransportPlan.from_config(config, self.session)
+        if plan.kind == "websocket":
+            async for chunk in self._stream_ws(
+                payload, upstream_url, headers, plan, proxy,
+            ):
+                yield chunk
+            return
         transport = SSETransport(
             proxy=proxy,
             connect_retries=0 if config.get("oauth_provider") else 2,
@@ -258,6 +271,123 @@ class ResponsesRawRunner:
         request = TransportRequest(upstream_url, headers, payload, zstd_body)
         async for chunk in transport.stream(request):
             yield chunk
+
+    @staticmethod
+    def _cached_body(ws_session, body: dict) -> dict:
+        """增量请求体：非 input 字段一致且 input 前缀匹配时只发新增部分。
+
+        任何失配（客户端换了 system/instructions、历史被改写、上下文被裁剪）都清掉
+        continuation 并退回全量，避免 ``previous_response_id`` 指向不存在的上下文。
+        """
+        cont = ws_session.continuation
+        if not cont or not cont.get("last_response_id"):
+            return body
+
+        def strip(d: dict) -> dict:
+            return {k: v for k, v in d.items() if k not in ("input", "previous_response_id")}
+
+        def same(a, b) -> bool:
+            return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(
+                b, ensure_ascii=False, sort_keys=True
+            )
+
+        if not same(strip(body), strip(cont.get("last_request_body") or {})):
+            ws_session.continuation = None
+            return body
+        current = body.get("input") or []
+        baseline = list((cont.get("last_request_body") or {}).get("input") or []) + list(
+            cont.get("last_response_items") or []
+        )
+        if len(current) < len(baseline) or not same(current[: len(baseline)], baseline):
+            ws_session.continuation = None
+            return body
+        delta = current[len(baseline):]
+        if not delta:
+            ws_session.continuation = None
+            return body
+        return {**body, "previous_response_id": cont["last_response_id"], "input": delta}
+
+    async def _stream_ws(
+        self,
+        payload: dict,
+        upstream_url: str,
+        headers: dict,
+        plan: ResponsesTransportPlan,
+        proxy,
+    ) -> AsyncIterator[dict]:
+        """原生 Responses WebSocket 流：帧即上游 JSON event，直接透传给客户端。"""
+        ws_url = upstream_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        account_id = headers.get("chatgpt-account-id") or ""
+        # WS 帧是 JSON 文本，不能带 HTTP 的编码/长度/协商头
+        ws_headers = {
+            k: v for k, v in headers.items()
+            if k.lower() not in ("content-encoding", "content-length", "accept")
+        }
+        ws_headers["OpenAI-Beta"] = "responses_websockets=2026-02-06"
+        if self.session:
+            ws_headers["session-id"] = self.session
+            ws_headers["x-client-request-id"] = self.session
+
+        transport = WebSocketTransport(pool=WS_POOL)
+        try:
+            ws_session = await transport.connect(
+                TransportRequest(ws_url, ws_headers, payload),
+                session_id=self.session,
+                account_id=account_id,
+                proxy=proxy,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Codex WS 建连失败（session=%s），本次回落 SSE: %s", self.session, exc)
+            if self.session:
+                record_ws_fallback(self.session)
+            WS_STATS["fallbacks"] += 1
+            async for chunk in SSETransport(proxy=proxy, connect_retries=0).stream(
+                TransportRequest(upstream_url, headers, payload)
+            ):
+                yield chunk
+            return
+
+        send_body = self._cached_body(ws_session, payload) if self.session else payload
+        WS_STATS["requests"] += 1
+        WS_STATS["delta_requests" if send_body.get("previous_response_id") else "full_requests"] += 1
+        WS_STATS["connections_reused" if ws_session.reused else "connections_created"] += 1
+        if _ws_debug_enabled():
+            logger.warning(
+                "Codex WS raw [%s] reuse=%s cont=%s prev=%s input_items=%s",
+                self.session,
+                ws_session.reused,
+                bool(ws_session.continuation),
+                bool(send_body.get("previous_response_id")),
+                len(send_body.get("input") or []),
+            )
+
+        last_response_id = None
+        last_output = None
+        keep = True
+        try:
+            await transport.send(ws_session, send_body)
+            async for chunk in transport.stream(ws_session, idle_timeout=plan.ws_idle_timeout):
+                typ = str(chunk.get("type") or "")
+                if typ in ("response.completed", "response.done"):
+                    response = chunk.get("response") or {}
+                    last_response_id = response.get("id")
+                    last_output = response.get("output") or []
+                yield chunk
+                if typ in ("response.completed", "response.done", "response.incomplete"):
+                    break
+        except Exception as exc:  # noqa: BLE001
+            keep = False
+            ws_session.continuation = None
+            logger.warning("Codex WS raw 流失败（session=%s）: %s", self.session, exc)
+            raise
+        finally:
+            if keep and self.session and last_response_id and last_output is not None:
+                ws_session.continuation = {
+                    "last_request_body": payload,
+                    "last_response_id": last_response_id,
+                    "last_response_items": last_output,
+                }
+            transport.release(self.session, account_id, ws_session, keep=keep)
 
     async def call(
         self,
@@ -488,6 +618,12 @@ WS_STATS = {
 }
 
 
+def _ws_debug_enabled() -> bool:
+    """LLM_WS_DEBUG=1 时把 WS 复用/增量诊断提到 WARNING 级（默认仓库日志级别只到 WARNING）。"""
+    import os
+
+    return os.environ.get("LLM_WS_DEBUG", "").strip() not in ("", "0", "false", "False")
+
 class ResponsesWebSocketRunner:
     """OpenAI Responses WebSocket 请求运行器。
 
@@ -595,7 +731,9 @@ class ResponsesWebSocketRunner:
                 self._build_cached_body(ws_session, payload)
                 if self.session else payload
             )
-            logger.info(
+            # 诊断：logger.info 在默认 WARNING 级别下不可见，用 LLM_WS_DEBUG 显式打开
+            ws_log = logger.warning if _ws_debug_enabled() else logger.debug
+            ws_log(
                 "Codex WS [%s] reuse=%s cont_before=%s prev=%s",
                 self.session,
                 ws_session.reused,

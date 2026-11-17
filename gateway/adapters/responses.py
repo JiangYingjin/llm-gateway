@@ -64,12 +64,15 @@ def _response_tools_to_chat(tools):
     return responses_tools_to_chat(tools)
 
 
-def _route_response(data: dict, auth: str):
+def _route_response(data: dict, auth: str, session: str | None = None):
     """复用现有模型路由，但不改变原始 Responses 请求。
 
     路由探测只关心「模型名 → 叶子」选择；native Responses 叶子（kimi/ds/codex 等）
     的请求会原样透传，不需要 Chat 表达，故此处用宽松转换（strict=False）——
     item_reference 等原生续聊 item 跳过即可，不应阻塞路由。
+
+    ``session`` 是 WS 增量续聊键（PROP-082）：Codex 客户端按会话带 `session-id`，
+    同一键的连续请求复用上游 WS 连接与 previous_response_id。
     """
     route_body = _encode_responses_for_chat(data, strict=False).body
     messages = route_body["messages"]
@@ -78,6 +81,8 @@ def _route_response(data: dict, auth: str):
         if key in data:
             route_body[key] = data[key]
     cc = ChatCompletions.from_body(route_body, auth)
+    if session:
+        cc.jchat_session_id = session
     # 通常优先用 Responses 上游；个别叶子可声明 Responses 客户端应通过
     # Chat→Responses 兼容层接入，避免原生 Responses 返回客户端未展示的事件变体。
     resolved_model = resolve_alias(str(data.get("model") or ""))
@@ -448,8 +453,19 @@ async def openai_responses(request):
             logger.warning("拒绝 /codex 非白名单模型: %s", data.get("model"))
             return Response(deny, status_code=400, media_type="text/plain; charset=utf-8")
     auth = request.headers.get("Authorization", "")
+    # WS 增量续聊键（PROP-082）：Codex 客户端按会话发 `session-id` 头；body 的
+    # session_id 只作为兼容回退，且必须从上游 payload 中剔除（ChatGPT codex
+    # 后端会以 `Unsupported parameter: session_id` 拒绝）。
+    session = (
+        request.headers.get("session-id")
+        or request.headers.get("x-session-id")
+        or data.get("session_id")
+    )
+    if session:
+        session = str(session).strip() or None
+    data.pop("session_id", None)
     try:
-        _cc, provider, config, provider_name, preset = _route_response(data, auth)
+        _cc, provider, config, provider_name, preset = _route_response(data, auth, session=session)
     except ResponseConversionError as exc:
         return Response(str(exc), status_code=422, media_type="text/plain; charset=utf-8")
     except ValueError as exc:
@@ -468,10 +484,10 @@ async def openai_responses(request):
             request, data, provider, config, provider_name, preset,
             create_provider=create_provider, affinity_key=affinity_key,
         )
-    return await _compat_openai_responses(request, data)
+    return await _compat_openai_responses(request, data, session=session)
 
 
-async def _compat_openai_responses(request, data: dict | None = None):
+async def _compat_openai_responses(request, data: dict | None = None, session: str | None = None):
     if request.method != "POST":
         return Response("仅支持 POST 请求", status_code=405, headers={"Allow": "POST"})
     if data is None:
@@ -495,6 +511,8 @@ async def _compat_openai_responses(request, data: dict | None = None):
         raise
 
     cc.stream = stream
+    if session and not cc.jchat_session_id:
+        cc.jchat_session_id = session
     cc._routing_protocol = "openai-chat-completions"
     cc._client_surface = "responses-compat"
     cc._requested_protocol = "openai-responses"
