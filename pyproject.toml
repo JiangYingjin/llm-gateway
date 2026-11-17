@@ -10,6 +10,8 @@ dependencies = [
     "Pillow>=10.0",
     "openai>=1.0",
     "httpx>=0.27",
+    # 压缩：httpx 用它协商上游 zstd 响应；codex 通道 use_zstd 的请求体压缩也依赖它
+    "zstandard>=0.23",
     "websockets>=15.0",
     "pymongo>=4.5",
     "pymysql>=1.0",
