@@ -247,7 +247,10 @@ class ChatCompletions:
                 _gid = ""
 
             cc, cr, tcl, cim = [], [], [], []
-            _std = False
+            # 按 tool call index 记录「是否已下发过 delta」：并行调用时可能只有部分
+            # 调用有 delta（上游也可能完全不发 delta、只在 END 里给完整参数），
+            # 用整条流的单一布尔会导致缺 delta 的调用被抑制、参数丢失。
+            _std_idx: set = set()
             upstream_error = ""
             _leaf = cfg_cur.get("_leaf_model") or resolve_leaf_model(log_m or request_model)
             _channel = cfg_cur.get("channel") or ""
@@ -294,13 +297,13 @@ class ChatCompletions:
                             yield ev
                     elif k is EventKind.TOOL_CALL_END and ev.payload:
                         tcl.append(ev.payload)
-                        if ds and not _std:
+                        if ds and (ev.payload.get("index") not in _std_idx):
                             yield ev
                     elif k is EventKind.TOOL_CALL_START and ev.payload:
                         if ds:
                             yield ev
                     elif k is EventKind.TOOL_CALL_DELTA and ev.payload:
-                        _std = True
+                        _std_idx.add(ev.payload.get("index"))
                         if ds:
                             yield ev
                     elif k is EventKind.IMAGE_PART and ev.payload:

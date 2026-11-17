@@ -410,6 +410,11 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
 
     tool_calls: list = []
     current_call: dict | None = None
+    # 并行工具调用时上游可能**不发** function_call_arguments.delta，只发
+    # function_call_arguments.done / output_item.done（携带完整 arguments，
+    # 实测 gpt-6-luna 并行场景即如此）。必须按 item_id 归位，否则所有参数
+    # 会落到「最后一个」调用上或整体为空。
+    calls_by_item: dict[str, dict] = {}
     completed = False
     last_event_type = ""
     last_reasoning_summary: tuple | None = None
@@ -440,17 +445,37 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
         elif typ == "response.output_item.added":
             item = chunk.get("item") or {}
             if item.get("type") == "function_call":
-                current_call = {"id": item.get("id", ""), "name": item.get("name", ""), "arguments": ""}
+                current_call = {"id": item.get("id", ""), "name": item.get("name", ""),
+                                "arguments": "", "_index": len(tool_calls)}
                 tool_calls.append(current_call)
+                key = item.get("id") or item.get("call_id") or ""
+                if key:
+                    calls_by_item[key] = current_call
                 yield Event(EventKind.TOOL_CALL_START,
                             {"index": len(tool_calls) - 1, "id": current_call["id"],
                              "name": current_call["name"]})
         elif typ == "response.function_call_arguments.delta":
-            if current_call is not None:
-                current_call["arguments"] += chunk.get("delta", "")
+            call = calls_by_item.get(str(chunk.get("item_id") or "")) or current_call
+            if call is not None:
+                delta = chunk.get("delta", "")
+                call["arguments"] += delta
                 yield Event(EventKind.TOOL_CALL_DELTA,
-                            {"index": len(tool_calls) - 1, "id": current_call["id"],
-                             "function": {"arguments": chunk.get("delta", "")}})
+                            {"index": call.get("_index", 0), "id": call["id"],
+                             "function": {"arguments": delta}})
+        elif typ == "response.function_call_arguments.done":
+            # done 事件带完整 arguments，作为权威值覆盖增量累积结果
+            call = calls_by_item.get(str(chunk.get("item_id") or "")) or current_call
+            args = chunk.get("arguments")
+            if call is not None and isinstance(args, str) and args:
+                call["arguments"] = args
+        elif typ == "response.output_item.done":
+            item = chunk.get("item") or {}
+            if item.get("type") == "function_call":
+                key = item.get("id") or item.get("call_id") or ""
+                call = calls_by_item.get(key)
+                args = item.get("arguments")
+                if call is not None and isinstance(args, str) and args:
+                    call["arguments"] = args
         elif typ == "response.output_text.delta":
             delta = chunk.get("delta", "")
             if delta:

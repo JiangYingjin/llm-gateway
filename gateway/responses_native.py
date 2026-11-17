@@ -30,6 +30,7 @@ class NativeResponsesAccumulator:
     def __init__(self, error_from_chunk: Callable[[dict], str | None]):
         self.result = NativeResponsesResult()
         self._error_from_chunk = error_from_chunk
+        self._calls_by_item: dict[str, dict] = {}
 
     def consume(self, chunk: dict) -> None:
         result = self.result
@@ -57,7 +58,7 @@ class NativeResponsesAccumulator:
         elif typ == "response.output_item.added":
             item = chunk.get("item") or {}
             if item.get("type") == "function_call":
-                result.tool_calls.append({
+                call = {
                     "id": item.get("id", ""),
                     "call_id": item.get("call_id", ""),
                     "type": "function",
@@ -65,13 +66,37 @@ class NativeResponsesAccumulator:
                         "name": item.get("name", ""),
                         "arguments": "",
                     },
-                })
-        elif typ == "response.function_call_arguments.delta" and result.tool_calls:
-            result.tool_calls[-1]["function"]["arguments"] += str(
-                chunk.get("delta") or ""
-            )
+                }
+                result.tool_calls.append(call)
+                key = str(item.get("id") or item.get("call_id") or "")
+                if key:
+                    self._calls_by_item[key] = call
+        elif typ == "response.function_call_arguments.delta":
+            call = self._find_call(chunk.get("item_id"))
+            if call is not None:
+                call["function"]["arguments"] += str(chunk.get("delta") or "")
+        elif typ == "response.function_call_arguments.done":
+            # 并行调用时上游只发 done（携带完整参数），delta 可能完全缺失
+            call = self._find_call(chunk.get("item_id"))
+            args = chunk.get("arguments")
+            if call is not None and isinstance(args, str) and args:
+                call["function"]["arguments"] = args
+        elif typ == "response.output_item.done":
+            item = chunk.get("item") or {}
+            if item.get("type") == "function_call":
+                call = self._find_call(item.get("id") or item.get("call_id"))
+                args = item.get("arguments")
+                if call is not None and isinstance(args, str) and args:
+                    call["function"]["arguments"] = args
         elif typ in ("response.completed", "response.incomplete"):
             result.response = dict(chunk.get("response") or {})
+
+    def _find_call(self, item_id) -> dict | None:
+        key = str(item_id or "")
+        call = self._calls_by_item.get(key)
+        if call is None and self.result.tool_calls:
+            call = self.result.tool_calls[-1]
+        return call
 
     def finalize(self) -> NativeResponsesResult:
         """补齐聚合响应；不伪造缺失的上游 response。"""
