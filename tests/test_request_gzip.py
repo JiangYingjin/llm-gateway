@@ -1,4 +1,7 @@
-"""请求体 gzip：200k token 请求的 TTFT 主要花在上传（2026-11-16）。"""
+"""请求体压缩：200k token 请求的 TTFT 主要花在「上传」上（2026-11-16）。
+
+2026-11-17 起优先 zstd（OpenRouter 实测接受），zstd 不可用时回退 gzip L1。
+"""
 import gzip
 import json
 
@@ -15,20 +18,28 @@ def _plain(payload, url=URL, headers=None, body=None):
     return TransportRequest(url, headers or {"Content-Type": "application/json"}, payload, body)
 
 
+def _decompress(out):
+    enc = out.headers["Content-Encoding"]
+    if enc == "zstd":
+        return transport.zstd.ZstdDecompressor().decompress(out.body)
+    assert enc == "gzip"
+    return gzip.decompress(out.body)
+
+
 def test_large_payload_is_compressed():
     out = maybe_gzip_request(_plain(BIG))
 
-    assert out.headers["Content-Encoding"] == "gzip"
+    assert out.headers["Content-Encoding"] in ("zstd", "gzip")
     assert out.body is not None and len(out.body) < len(json.dumps(BIG))
-    assert json.loads(gzip.decompress(out.body)) == BIG
+    assert json.loads(_decompress(out)) == BIG
 
 
 def test_medium_payload_above_1kb_is_compressed():
     # 阈值 1KB：普通几轮对话的请求体（几 KB）也应压缩
     medium = {"messages": [{"role": "user", "content": "x" * 2000}]}
     out = maybe_gzip_request(_plain(medium))
-    assert out.headers["Content-Encoding"] == "gzip"
-    assert json.loads(gzip.decompress(out.body)) == medium
+    assert out.headers["Content-Encoding"] in ("zstd", "gzip")
+    assert json.loads(_decompress(out)) == medium
 
 
 def test_small_payload_untouched():
@@ -52,7 +63,7 @@ def test_lookalike_host_not_matched():
 
 def test_subdomain_matched():
     out = maybe_gzip_request(_plain(BIG, url="https://api.openrouter.ai/x"))
-    assert out.headers["Content-Encoding"] == "gzip"
+    assert out.headers["Content-Encoding"] in ("zstd", "gzip")
 
 
 def test_existing_content_encoding_not_overwritten():
@@ -67,18 +78,25 @@ def test_raw_body_is_compressed_too():
     raw = b'{"messages":[{"role":"user","content":"' + b"y" * 100_000 + b'"}]}'
     out = maybe_gzip_request(_plain(None, body=raw))
 
-    assert out.headers["Content-Encoding"] == "gzip"
-    assert gzip.decompress(out.body) == raw
+    assert out.headers["Content-Encoding"] in ("zstd", "gzip")
+    assert _decompress(out) == raw
 
 
 def test_env_switch_disables(monkeypatch):
-    monkeypatch.setattr(transport, "_REQUEST_GZIP_ENABLED", False)
+    monkeypatch.setattr(transport, "_REQUEST_COMPRESS_ENABLED", False)
     out = maybe_gzip_request(_plain(BIG))
     assert out.body is None
+
+
+def test_zstd_can_be_disabled(monkeypatch):
+    monkeypatch.setattr(transport, "_REQUEST_ZSTD_ENABLED", False)
+    out = maybe_gzip_request(_plain(BIG))
+    assert out.headers["Content-Encoding"] == "gzip"
+    assert json.loads(gzip.decompress(out.body)) == BIG
 
 
 @pytest.mark.parametrize("host", ["openrouter.ai", "some.other.host"])
 def test_allowlist_is_configurable(monkeypatch, host):
     monkeypatch.setattr(transport, "_REQUEST_GZIP_HOSTS", (host,))
     out = maybe_gzip_request(_plain(BIG, url=f"https://{host}/v1/chat/completions"))
-    assert out.headers["Content-Encoding"] == "gzip"
+    assert out.headers["Content-Encoding"] in ("zstd", "gzip")

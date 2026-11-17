@@ -23,6 +23,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
+try:  # zstd 是可选优化：缺失时自动回退 gzip
+    import zstandard as zstd
+except Exception:  # noqa: BLE001
+    zstd = None
+
 from ..http_client import get_client
 from .base import aiter_sse_json
 
@@ -30,13 +35,15 @@ logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
-# ── 请求体 gzip（200k token 请求的 TTFT 主要花在「上传」上）──────────────────
+# ── 请求体压缩（200k token 请求的 TTFT 主要花在「上传」上）──────────────────
 # 实测（2026-11-16，233k tokens）：请求体 0.8MB，直连 OpenRouter 上行只有 0.7MB/s，
 # 光上传就 1.1-2.0s；gzip 后 0.018MB，首 delta 2.3-3.2s → 1.5-1.9s（直连）/
 # 1.15s → 0.78s（经 SG 代理）。压缩本身 1-3ms，值得默认开启。
-# 只对**已验证接受 Content-Encoding: gzip** 的上游打开（OpenRouter 实测 200）；
-# 其它通道未经确认，保持原样，避免被当成坏 JSON 直接 400。
-_REQUEST_GZIP_ENABLED = os.environ.get("LLM_REQUEST_GZIP", "1") not in (
+# 2026-11-17 起优先 zstd level 3：OpenRouter 实测接受 Content-Encoding: zstd，
+# 744KB 请求体压缩从 gzip L6 的 21.5ms 降到 1.75ms（体积 112KB → 135KB，
+# 上行差异在噪声内），大幅减少 event loop 阻塞；zstd 不可用时回退 gzip L1。
+# 只对**已验证接受对应编码**的上游打开；其它通道保持原样，避免被当成坏 JSON 直接 400。
+_REQUEST_COMPRESS_ENABLED = os.environ.get("LLM_REQUEST_GZIP", "1") not in (
     "0", "false", "False", "no",
 )
 _REQUEST_GZIP_HOSTS = tuple(
@@ -45,6 +52,10 @@ _REQUEST_GZIP_HOSTS = tuple(
     if h.strip()
 )
 _REQUEST_GZIP_MIN_BYTES = int(os.environ.get("LLM_REQUEST_GZIP_MIN_BYTES", "1024"))
+_REQUEST_ZSTD_ENABLED = os.environ.get("LLM_REQUEST_ZSTD", "1") not in (
+    "0", "false", "False", "no",
+)
+_REQUEST_ZSTD_LEVEL = int(os.environ.get("LLM_REQUEST_ZSTD_LEVEL", "3"))
 
 _UPSTREAM_CONNECT_RETRIES = 2
 _UPSTREAM_RETRY_BACKOFF = 0.5
@@ -96,24 +107,28 @@ def _encode_json(payload: dict) -> bytes:
 
 
 def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
-    """对白名单上游的大请求体做 gzip，返回新的 TransportRequest（否则原样返回）。
+    """对白名单上游的大请求体做压缩，返回新的 TransportRequest（否则原样返回）。
 
+    优先 zstd（CPU 约为 gzip L6 的 1/12，体积接近），不可用时回退 gzip L1。
     只在请求体超过阈值、上游在允许名单、且尚未带 Content-Encoding 时生效；
     已有编码（如 Codex 的 zstd）不重复压缩。
     """
-    if not _REQUEST_GZIP_ENABLED or not _gzip_host_allowed(request.url):
+    if not _REQUEST_COMPRESS_ENABLED or not _gzip_host_allowed(request.url):
         return request
     if any(k.lower() == "content-encoding" for k in request.headers):
         return request
     body = request.body if request.body is not None else _encode_json(request.payload)
     if len(body) < _REQUEST_GZIP_MIN_BYTES:
         return request
-    packed = gzip.compress(body, compresslevel=6)
+    if _REQUEST_ZSTD_ENABLED and zstd is not None:
+        encoding, packed = "zstd", zstd.ZstdCompressor(level=_REQUEST_ZSTD_LEVEL).compress(body)
+    else:
+        encoding, packed = "gzip", gzip.compress(body, compresslevel=1)
     headers = dict(request.headers)
-    headers["Content-Encoding"] = "gzip"
+    headers["Content-Encoding"] = encoding
     log = logger.info if len(body) >= 262_144 else logger.debug
-    log("请求体 gzip: %s %.2fMB -> %.2fMB", urlsplit(request.url).hostname or "?",
-        len(body) / 1048576, len(packed) / 1048576)
+    log("请求体 %s 压缩: %s %.2fMB -> %.2fMB", encoding,
+        urlsplit(request.url).hostname or "?", len(body) / 1048576, len(packed) / 1048576)
     return TransportRequest(request.url, headers, request.payload, packed)
 
 

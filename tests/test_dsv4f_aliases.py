@@ -91,8 +91,13 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         assert alias_entry == entries[target]
 
 
-def test_alias_max_tokens_only_tightens_leaf_limit():
-    """别名 384000 不能放宽叶子 130000，否则 OpenRouter 过滤掉固定的供应商。"""
+def test_alias_max_tokens_only_tightens_leaf_limit(monkeypatch):
+    """别名 384000 不能放宽叶子 130000，否则 OpenRouter 过滤掉固定的供应商。
+
+    provider.order 可能被 Redis 运行时覆盖（provider-order set），本测试只验证
+    settings.py 的静态默认，故先屏蔽动态覆盖，避免线上覆盖导致单测失败。
+    """
+    monkeypatch.setattr("gateway.dynamic_config.get_override", lambda *a, **k: None)
     alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["or/dsv4f"]}
 
     merged, _ = resolve_and_merge(alias_cfg, lambda: None)

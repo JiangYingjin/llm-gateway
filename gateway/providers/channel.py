@@ -64,6 +64,10 @@ CHANNELS: dict[str, Channel] = {
     "deepseek": Channel(
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
         provider="openai-responses", proxy="", max_tokens=384000,
+        # 冷启动 200k+ 上下文的 prefill 可超过 20s（默认首事件超时）；实测一次
+        # 150k 冷请求触发 20s 超时重连，TTFT 被放大到 30s 并给通道写冷却。
+        # 45s 覆盖历史最大 14.5s 与冷启动长尾，避免同一大请求被重复提交。
+        ttft_timeout=45.0,
         cost_level=0.25,  # ¥14.45 原价实时扣费；最终兜底，排在订阅/中转之后
     ),
     "rawchat": Channel(

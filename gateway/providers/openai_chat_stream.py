@@ -1,10 +1,30 @@
 import logging
+import time
 from typing import Any, Callable, Dict
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from .base import CHUNK_CONTENT, CHUNK_REASONING, CHUNK_IMAGES, CHUNK_TOOL_CALLS, CHUNK_TOOL_CALL_DELTA
 
 logger = logging.getLogger(__name__)
+
+# 汇率进程内缓存：usage_from_chunk 在**每个 SSE chunk** 上被调用，原来每次都做
+# 同步 Redis GET（0.08ms/次）。单请求 20-50 个 chunk 尚可，但并发流式下会在
+# event loop 上串行累积。汇率变化以分钟计，60s 缓存足够；Redis 异常时回退常量。
+_RATE_TTL = 60.0
+_rate_cache: tuple[float, float] | None = None
+
+
+def _exchange_rate() -> float:
+    global _rate_cache
+    now = time.monotonic()
+    if _rate_cache is not None and now - _rate_cache[0] < _RATE_TTL:
+        return _rate_cache[1]
+    try:
+        rate = float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
+    except Exception:  # noqa: BLE001
+        rate = USD_TO_CNY_EXCHANGE_RATE
+    _rate_cache = (now, rate)
+    return rate
 
 
 def usage_from_chunk(c: dict | None, config: dict) -> dict:
@@ -29,7 +49,7 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
     ctd = _u.get("completion_tokens_details")
     if ctd:
         usage["completion_tokens_details"] = ctd
-    rate = float(rd.get("ExchangeRate.USD/CNY") or USD_TO_CNY_EXCHANGE_RATE)
+    rate = _exchange_rate()
     try:
         cost_usd = _u.get("cost")
         has_cost = cost_usd is not None and float(cost_usd) > 0
