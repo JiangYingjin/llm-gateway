@@ -271,7 +271,7 @@ def _log_outcome(*, rid: str, model: str, resolved: str, payload: dict, config: 
                  ttft: Optional[float] = None, upstream_url: str = "", error: str = "") -> None:
     leaf = (config or {}).get("_leaf_model") or resolved
     usage = _usage_from_images((obj or {}).get("usage")) if status < 400 else {}
-    # 真实 API 价（GPT Image 2：文本输入 $5/M、图片输入 $8/M、图片输出 $30/M、文本输出 $8/M）。
+    # 按上游 model_name 查价格表（2.6 与 2 同价；1-mini 用更便宜的独立费率）。
     # ChatGPT 订阅只是付费方式不同，按官方单价折算才能和 flux 等图像日志横向比较。
     cost = price_image_usage((obj or {}).get("usage") or {}, config.get("model_name") or "")
     ok = status < 400 and not error
