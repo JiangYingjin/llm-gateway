@@ -308,7 +308,15 @@ MODEL_ALIASES = {
     "gemini-3.8-flash": "google/gemini-3.8-flash",
     "google/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash",
     "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
+    # Nano Banana 预设：规范拼写为 nano-banano*；nano-banana* 是兼容旧脚本/旧文档的别名。
     "nano-banano": "gemini-flash-image", "nano-banano-2": "gemini-flash-image-2",
+    "nano-banana": "gemini-flash-image", "nano-banana-2": "gemini-flash-image-2",
+    # 旧 Codex 内置 image_gen 工具/旧脚本写死 gpt-image-2；网关已升级到 2.6，
+    # 保留兼容别名并在响应头 X-Image-Model-Alias 标注，避免静默升级。
+    "gpt-image-2": "gpt-image-2.6-flare",
+    "gpt-image-2-codex": "gpt-image-2.6-flare",
+    "codex/gpt-image-2": "gpt-image-2.6-flare",
+    "openai/gpt-image-2": "gpt-image-2.6-flare",
     # "oc/flash": "oc/dsv4f",  # oc 通道停用（2026-09-19，OC Go 订阅取消），恢复见候选处注释
     # 2026-11-16 弃用（账号过期，短期不再使用）；ark/feishu 暂保留，后续按计划退场。
     # "ark/jiangyj": "ark-jiangyj/dsv4f",

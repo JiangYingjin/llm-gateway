@@ -47,10 +47,19 @@ logger = logging.getLogger(__name__)
 _DATA_URL_PLACEHOLDER = "data:{};base64,<{} chars>"
 # multipart 里允许透传的标量字段（与 Codex Images API 请求体同名）。
 _MULTIPART_SCALARS = (
-    "model", "prompt", "n", "size", "quality", "background", "output_format",
-    "output_compression", "moderation", "response_format", "user",
+    "model", "prompt", "n", "size", "quality", "complexity", "background",
+    "output_format", "output_compression", "moderation", "response_format",
+    "safety_identifier", "input_fidelity", "frame_count", "frame_duration_ms",
+    "user",
 )
-_MULTIPART_INTS = ("n", "output_compression")
+_MULTIPART_INTS = ("n", "output_compression", "frame_count", "frame_duration_ms")
+# 旧 Codex 内置工具/旧脚本写死的模型名；命中时在响应头标注实际落到的 2.6 模型。
+LEGACY_IMAGE_ALIASES = {
+    "gpt-image-2": "gpt-image-2.6-flare",
+    "gpt-image-2-codex": "gpt-image-2.6-flare",
+    "codex/gpt-image-2": "gpt-image-2.6-flare",
+    "openai/gpt-image-2": "gpt-image-2.6-flare",
+}
 
 
 def _error(message: str, status: int, code: str = "invalid_request_error",
@@ -169,6 +178,7 @@ _IMAGE_MIME_BY_FORMAT = {
     "jpg": "image/jpeg",
     "webp": "image/webp",
     "gif": "image/gif",
+    "svg": "image/svg+xml",
 }
 
 
@@ -238,6 +248,16 @@ async def _multipart_to_payload(request) -> tuple[Optional[dict], Optional[Respo
             })
     if not images:
         return None, _error("edits 需要至少一张输入图（image 字段）", 400)
+    if form.get("markup"):
+        markup = form.get("markup")
+        if isinstance(markup, str):
+            payload["markup"] = {"image_url": markup}
+        else:
+            raw = await markup.read()
+            mime = markup.content_type or "image/png"
+            payload["markup"] = {
+                "image_url": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}",
+            }
     if form.get("mask"):
         return None, _error(
             "mask 暂不支持：Codex 原生 Images 契约没有 mask 字段；"
@@ -358,6 +378,7 @@ async def _handle(request, kind: str) -> Response:
     assert payload is not None
 
     model = str(payload.get("model") or "").strip()
+    alias_from = model if model in LEGACY_IMAGE_ALIASES else None
     try:
         validate_api_auth(request.headers.get("Authorization") or "", model)
     except ValueError as exc:
@@ -373,6 +394,8 @@ async def _handle(request, kind: str) -> Response:
         return _error("edits 需要 images 字段（Codex 原生 JSON 契约）", 400)
 
     resolved = resolve_alias(model)
+    if alias_from:
+        logger.warning("images legacy alias: %s -> %s", alias_from, resolved)
     cfg = MODEL_CONFIGS.get(resolved)
     if not cfg:
         return _error(f"模型 {model} 不存在", 404, "model_not_found")
@@ -445,6 +468,8 @@ async def _handle(request, kind: str) -> Response:
                  error=error_message)
 
     response_headers = {"X-Request-Id": rid}
+    if alias_from:
+        response_headers["X-Image-Model-Alias"] = f"{alias_from} -> {resolved}"
     for name in PASSTHROUGH_RESPONSE_HEADERS:
         value = headers.get(name) or headers.get(name.title())
         if value:

@@ -153,11 +153,38 @@ def test_image_models_registered_and_resolve_to_images_protocol(model):
 
 
 def test_retired_image_models_are_absent():
-    for model in ("gpt-image-2", "gpt-image-1-mini"):
+    # gpt-image-1 已官方下线；gpt-image-1-mini 2026-12-01 下线，网关不注册。
+    for model in ("gpt-image-1", "gpt-image-1-mini"):
         assert model not in MODEL_CONFIGS
         assert f"codex/{model}" not in MODEL_ALIASES
         assert f"openai/{model}" not in MODEL_ALIASES
         assert not any(name.endswith(f"/{model}") for name in MODEL_CONFIGS)
+
+
+def test_legacy_gpt_image_2_alias_resolves_to_2_6_flare():
+    # 旧 Codex 内置工具/旧脚本写死 gpt-image-2；网关保留别名并标注升级。
+    assert resolve_alias("gpt-image-2") == "gpt-image-2.6-flare"
+    assert resolve_alias("gpt-image-2-codex") == "gpt-image-2.6-flare"
+    assert resolve_alias("codex/gpt-image-2") == "gpt-image-2.6-flare"
+    assert resolve_alias("openai/gpt-image-2") == "gpt-image-2.6-flare"
+
+
+def test_legacy_gpt_image_2_alias_is_marked_in_response_header(monkeypatch, quiet_logs):
+    seen = {}
+
+    async def fake_image_call(self, config, kind, payload, *, extra_headers=None):
+        seen["model"] = payload["model"]
+        return _canned_image_response()
+
+    monkeypatch.setattr(OpenAIImagesProtocol, "image_call", fake_image_call)
+    body = json.dumps({"model": "gpt-image-2", "prompt": "a cat"}).encode()
+    response = _run(images_adapter.images_generations(_request(
+        "/v1/images/generations", body,
+        {"content-type": "application/json", "authorization": "Bearer sk-jiangyj"},
+    )))
+    assert response.status_code == 200
+    assert seen["model"] == "gpt-image-2.6-flare"
+    assert response.headers["x-image-model-alias"] == "gpt-image-2 -> gpt-image-2.6-flare"
 
 
 def test_direct_image_leaf_keeps_images_protocol():
@@ -263,6 +290,49 @@ def test_multipart_edit_is_normalized_to_codex_json_contract():
     encoded = payload["images"][0]["image_url"]
     assert encoded.startswith("data:image/png;base64,")
     assert base64.b64decode(encoded.split(",", 1)[1]) == png
+
+
+def test_multipart_edit_forwards_2_6_fields_and_markup():
+    boundary = "----gwtest26"
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    markup = b"\x89PNG\r\n\x1a\n" + b"M" * 32
+    body = b"".join([
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-2.6-flare\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nmake it blue\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"complexity\"\r\n\r\nlow\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"frame_count\"\r\n\r\n4\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"frame_duration_ms\"\r\n\r\n100\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"safety_identifier\"\r\n\r\nhash-user-1\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"output_format\"\r\n\r\ngif\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode(),
+        png,
+        f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"markup\"; filename=\"m.png\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode(),
+        markup,
+        f"\r\n--{boundary}--\r\n".encode(),
+    ])
+    request = _request("/v1/images/edits", body,
+                       {"content-type": f"multipart/form-data; boundary={boundary}"})
+    payload, error = _run(images_adapter._read_payload(request, "edits"))
+    assert error is None
+    assert payload["model"] == "gpt-image-2.6-flare"
+    assert payload["complexity"] == "low"
+    assert payload["frame_count"] == 4
+    assert payload["frame_duration_ms"] == 100
+    assert payload["safety_identifier"] == "hash-user-1"
+    assert payload["output_format"] == "gif"
+    assert payload["markup"]["image_url"].startswith("data:image/png;base64,")
+    assert base64.b64decode(payload["markup"]["image_url"].split(",", 1)[1]) == markup
+
+
+def test_image_mime_supports_svg():
+    assert images_adapter._IMAGE_MIME_BY_FORMAT["svg"] == "image/svg+xml"
+    images = _chat_style_images({
+        "output_format": "svg",
+        "data": [{"b64_json": "PHN2Zz48L3N2Zz4="}],
+    })
+    assert images == [{"image_url": {"url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="}}]
 
 
 def test_generations_rejects_multipart():
