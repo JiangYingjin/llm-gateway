@@ -298,10 +298,9 @@ MODEL_CONFIGS = {
         "model_name": "gemini-3.8-flash-high", "protocol": "openai-responses", "channel": "cpa",
         "max_tokens": 65536, "pricing": _pricing_gemini_flash, "input_modalities": TEXT_IMAGE,
     },
-    # ark 账号状态（2026-11-10）：ark-feishu 正常；ark-jiangyj / ark-doubao 已过期未续费，
-    # 故从策略候选移除（叶子与显式别名保留，续费后把对应叶子加回候选即可）。
+    # Ark 上游已弃用：DSF 策略路由不再将 Ark 纳入候选；独立 Ark 模型入口暂保留。
     "dsv4f": {"model_name": "deepseek-v4.1-flash",
-              "candidates": ["ark-feishu/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
+              "candidates": ["or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "ark/dsv4f": {"model_name": "deepseek-v4-flash",
                   "candidates": ["ark-feishu/dsv4f"],
@@ -350,7 +349,7 @@ MODEL_CONFIGS = {
     "lite-preview:or": {"model_name": "google/gemini-3.5-flash-lite", "protocol": "openai-chat-completions", "reasoning": {"effort": "minimal"}, "tools_mode": "gemini", "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "auto": {"model_name": "openrouter/auto", "protocol": "openai-chat-completions", "reasoning": {"enabled": True}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
     "dsv4f:none": {"model_name": "deepseek-v4.1-flash",
-                   "candidates": ["ark-feishu/dsv4f", "or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
+                   "candidates": ["or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
                    "reasoning": {"enabled": False, "effort": "none"},
                    "max_tokens": 384000, "pricing": _pricing_dsv4f},
     "dsv4f:max": {"model_name": "deepseek/deepseek-v4.1-flash", "protocol": "openai-chat-completions", "reasoning": {"effort": "max"}, "max_tokens": 384000, "pricing": _pricing_dsv4f, "extra_body": {"provider": {"only": ["deepseek"]}}, "channel": "openrouter", "input_modalities": TEXT_IMAGE},
@@ -529,7 +528,7 @@ CODEX_MODEL_SLUGS = [
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high", "luna-fast:xhigh", "luna-fast:max",
     "or/luna", "codex-cpa/luna",
     "codex/luna", "codex/luna-fast",
-    "codex-current/luna", "codex-current/luna-fast",
+    "codex-current/luna", "codex-current/luna-fast", "codex-current/luna-fast:max",
     "codex-jyjcx/luna", "codex-jyjcx/luna-fast",
     "codex-zdevin/luna", "codex-zdevin/luna-fast",
 ]

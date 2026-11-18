@@ -123,8 +123,8 @@ _p2, cfg2, _pn2, _ps2, _r2 = ModelRouter(
     prompt="hi", params={}, web_search=False, attribution_headers=None,
     affinity_key=lambda: None, require_input=None,
 ).route()
-check("纯文本请求候选保持不变（仍含 ark 叶子）",
-      any(c.startswith("ark-") for c in (cfg2.get("candidates") or [])),
+check("纯文本请求候选也不含 ark 叶子",
+      not any(c.startswith("ark-") for c in (cfg2.get("candidates") or [])),
       f"-> {cfg2.get('candidates')}")
 
 print()
