@@ -18,6 +18,7 @@ from .http_client import close_all
 from .vector import embeddings, rerank
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
 from .adapters.responses import openai_responses
+from .adapters.images import images_generations, images_edits
 from .adapters.cpa_proxy import cpa_proxy, cpa_websocket
 
 # 原生异步架构：provider 层全部为 async 生成器（httpx.AsyncClient / genai aio），
@@ -53,6 +54,17 @@ routes = [
     Route("/rerank", rerank, methods=["POST"]),
     Route("/v1/responses", openai_responses, methods=["POST"]),
     Route("/responses", openai_responses, methods=["POST"]),
+    # Images API（openai-images 协议）：Codex 客户端把 image_gen.imagegen 落成
+    # POST {provider.base_url}/images/generations|edits；base_url 指向 /codex 时即 /codex/images/*。
+    # 同时保留 OpenAI 标准 /v1 面，供 codex-imagegen / 标准 SDK 直接用。
+    Route("/v1/images/generations", images_generations, methods=["POST"]),
+    Route("/images/generations", images_generations, methods=["POST"]),
+    Route("/v1/images/edits", images_edits, methods=["POST"]),
+    Route("/images/edits", images_edits, methods=["POST"]),
+    Route("/codex/images/generations", images_generations, methods=["POST"]),
+    Route("/codex/v1/images/generations", images_generations, methods=["POST"]),
+    Route("/codex/images/edits", images_edits, methods=["POST"]),
+    Route("/codex/v1/images/edits", images_edits, methods=["POST"]),
     # /codex：网关原生 Codex 面（PROP-085「双 Codex 面」）。
     # 模型列表由 CODEX_MODEL_SLUGS 白名单控制；模型走网关路由（含 codex-cpa 等）。
     # Codex 客户端 base_url 指向 http://<host>/codex 时，会请求 /codex/models 与 /codex/responses。

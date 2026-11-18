@@ -25,6 +25,7 @@ _PROTOCOL_FAMILY = {
     "openai-chat": "openai-chat",
     "openai-chat-completions": "openai-chat",
     "openai-responses": "openai-responses",
+    "openai-images": "openai-images",
     "gemini": "gemini",
 }
 

@@ -13,7 +13,7 @@ from .providers import GeminiProtocol
 from .events import Event, EventKind
 from .affinity import weak_affinity_key
 from .failover import notify_all_down
-from .secrets import USERNAME, JYJ_API_KEY
+from .secrets import validate_api_auth
 from .router import ModelRouter, resolve_and_merge as _resolve_merge
 from .providers.registry import create_provider
 from .request_executor import RequestExecutor
@@ -118,12 +118,8 @@ class ChatCompletions:
         sid = self.data.get("session_id"); self.jchat_session_id = (str(sid).strip() if sid else None) or None
 
     def _validate_auth(self):
-        mk = self._req_model.split("/", 1)[1] if "/" in self._req_model else self._req_model
-        if mk == "agent":
-            if self.auth_key != f"Bearer {JYJ_API_KEY}": raise ValueError("无效的授权密钥")
-        else:
-            if self.auth_key not in (f"Bearer sk-{USERNAME}", f"Bearer {JYJ_API_KEY}"):
-                raise ValueError("无效的授权密钥")
+        # 鉴权规则与 images 面共用（secrets.validate_api_auth），避免两处口径漂移。
+        validate_api_auth(self.auth_key, self._req_model)
 
     def _requires_web_search(self, prompt: str) -> bool:
         p = prompt.strip(); return p.endswith("??") or p.endswith("？？")

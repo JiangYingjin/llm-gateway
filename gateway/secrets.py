@@ -56,3 +56,18 @@ MONGO_USER = _mongo_url.username or DB_USER
 MONGO_PASSWD = _mongo_url.password or DB_PASSWD
 
 REDIS_PASSWORD = _pass("redis")
+
+
+def validate_api_auth(auth_header: str, model: str = "") -> None:
+    """网关对外鉴权（chat 与 images 面共用同一套约定）。
+
+    - `agent` 命名空间只接受主 API Key；
+    - 其余模型接受 `Bearer sk-<username>` 或主 API Key。
+    失败抛 ValueError（调用方转 401）。
+    """
+    model_key = model.split("/", 1)[1] if "/" in (model or "") else (model or "")
+    allowed = {f"Bearer {JYJ_API_KEY}"}
+    if model_key != "agent":
+        allowed.add(f"Bearer sk-{USERNAME}")
+    if auth_header not in allowed:
+        raise ValueError("无效的授权密钥")

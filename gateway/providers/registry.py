@@ -11,12 +11,15 @@ from typing import Any
 
 from . import GeminiProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
 from .context import ProtocolContext
+from .openai_images import OpenAIImagesProtocol
 
 PROTOCOL_CLASSES = {
     "openai-chat": OpenAIChatProtocol,              # PROP-070 协议名
     "openai-chat-completions": OpenAIChatProtocol,  # 旧 provider 名兼容
     "gemini": GeminiProtocol,
     "openai-responses": OpenAIResponsesProtocol,
+    # Images API（Codex 原生图像直连契约）：非流式单次调用，由 execute_call 驱动
+    "openai-images": OpenAIImagesProtocol,
 }
 
 # 兜底协议：模型配置既无 candidates 候选、又未显式写 provider 时使用。

@@ -40,6 +40,10 @@ class Channel:
     transport: str = "sse"             # sse / websocket / auto（WS 增量续聊时启用）
     ttft_timeout: Optional[float] = None  # 首个上游输出事件超时（秒）；None 使用协议默认值
     path: Optional[str] = None         # 覆盖上游路径（如 /codex/responses，默认协议端点）
+    # Images API 端点：images_path 是站点前缀（如 /codex/images），实际请求 `<前缀>/generations|edits`；
+    # 缺省走 /images（OpenAI 官方兼容）。images_timeout 覆盖单次图片调用的读超时。
+    images_path: Optional[str] = None
+    images_timeout: Optional[float] = None
     oauth_provider: Optional[str] = None  # 标记 Codex OAuth 通道，由凭证文件路径选择账号
     credential_path: Optional[str] = None # OAuth 凭证文件路径（默认官方 Codex 软件 ~/.codex/auth.json）
     use_zstd: bool = False             # 请求体 zstd 压缩（Codex 可选优化）
@@ -110,33 +114,39 @@ CHANNELS: dict[str, Channel] = {
         cost_level=1.0,  # Coding Plan 为订阅制，模型配置使用零 token 成本记账
     ),
     # Codex OAuth 凭证由 CXA 刷新；网关每次请求读取指定文件。
+    # protocols 同时声明 Images API（Codex 客户端图像工具直连 /codex/images/*）。
     "codex-current": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
-        provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
-        ttft_timeout=20.0,
+        provider="openai-responses", protocols=["openai-responses", "openai-images"],
+        proxy=CLASH_PROXY_URL, transport="auto",
+        ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
         credential_path="~/.codex/auth.json",
     ),
     "codex-jyjcx": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
-        provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
-        ttft_timeout=20.0,
+        provider="openai-responses", protocols=["openai-responses", "openai-images"],
+        proxy=CLASH_PROXY_URL, transport="auto",
+        ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
         credential_path="~/.codex/accounts/i.jyj.cx.json",
     ),
     "codex-zdevin": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
-        provider="openai-responses", proxy=CLASH_PROXY_URL, transport="auto",
-        ttft_timeout=20.0,
+        provider="openai-responses", protocols=["openai-responses", "openai-images"],
+        proxy=CLASH_PROXY_URL, transport="auto",
+        ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
         credential_path="~/.codex/accounts/i.zdev.in.json",
     ),
     # 本地 CLIProxyAPI（CPA）数据面：让 /v1 直接消费 CPA 提供的各类订阅模型，
     # 包括 Codex、Antigravity 等（与内建 codex channel 的官方 OAuth 直连并列）。
     # CPA 只认 /v1/ 前缀，且自身管理 OAuth 与配额；网关按普通上游对接，proxy 走直连。
+    # CPA 自身也提供 /v1/images/* 数据面（direct / responses hosted 两条路），预留 images 声明。
     "cpa": Channel(
         base_url="http://127.0.0.1:8034", api_key=CPA_API_KEY, proxy="",
-        provider="openai-responses", path="/v1/responses", transport="sse",
+        provider="openai-responses", protocols=["openai-responses", "openai-images"],
+        path="/v1/responses", images_path="/v1/images", transport="sse",
         cost_level=1.0,
     ),
 }
@@ -163,6 +173,10 @@ def _chan_to_cfg(ch: Channel) -> dict:
         out["ttft_timeout"] = ch.ttft_timeout
     if ch.path:
         out["path"] = ch.path
+    if ch.images_path:
+        out["images_path"] = ch.images_path
+    if ch.images_timeout is not None:
+        out["images_timeout"] = ch.images_timeout
     if ch.oauth_provider:
         out["oauth_provider"] = ch.oauth_provider
     if ch.credential_path:

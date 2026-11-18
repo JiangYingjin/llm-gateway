@@ -288,6 +288,8 @@ def resolve_leaf_model(initial_model: str, leaf_model: str = "") -> str:
 TEXT_ONLY = ("text",)
 TEXT_IMAGE = ("text", "image")
 IMAGE_OUTPUT = ("text", "image")
+# Images API 原生图片模型：只产出图片（与 chat 侧 flux/seedream 等 text+image 不同）。
+IMAGE_ONLY = ("image",)
 
 MODEL_CONFIGS = {
     "flash": {"model_name": "gemini-3-flash-preview", "reasoning": {"enabled": False}, "protocol": "gemini", "pricing": _pricing_flash, "channel": "gemini", "input_modalities": TEXT_IMAGE},
@@ -510,6 +512,31 @@ MODEL_CONFIGS["aicm/sol"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_sol,
 }
+
+# Images API 模型（openai-images 协议，Codex 原生图像直连契约）。
+# Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits，
+# 模型名写死 gpt-image-2；这里按「一切皆模型」注册叶子 + 路由，账号间沿用 failover。
+# 上游 Images API 不返回计价金额，只返回 usage（含 output_tokens_details.image_tokens），
+# 订阅制通道的边际成本按 0 记账（与 luna 的 token 记账口径不同，勿套 pricing）。
+for _account in ("codex-current", "codex-jyjcx", "codex-zdevin"):
+    MODEL_CONFIGS[f"{_account}/gpt-image-2"] = {
+        "model_name": "gpt-image-2",
+        "protocol": "openai-images",
+        "channel": _account,
+        "input_modalities": TEXT_IMAGE,
+        "output_modalities": IMAGE_ONLY,
+    }
+MODEL_CONFIGS["gpt-image-2"] = {
+    "model_name": "gpt-image-2",
+    "candidates": [
+        "codex-current/gpt-image-2",
+        "codex-jyjcx/gpt-image-2",
+        "codex-zdevin/gpt-image-2",
+    ],
+    "input_modalities": TEXT_IMAGE,
+    "output_modalities": IMAGE_ONLY,
+}
+MODEL_ALIASES["codex/gpt-image-2"] = "gpt-image-2"
 
 # 「双 Codex 面」：/codex 为网关原生 Codex 面，其模型集合由此白名单决定。
 # Codex 客户端从 ``{base_url}/models`` 拉可切换模型，故 base_url 指向 /codex 时，

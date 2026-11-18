@@ -20,12 +20,14 @@ _KNOWN_PROTOCOLS = {
     "openai-chat-completions",
     "gemini",
     "openai-responses",
+    "openai-images",
 }
 _PROTOCOL_FAMILY = {
     "openai-chat": "openai-chat",
     "openai-chat-completions": "openai-chat",
     "gemini": "gemini",
     "openai-responses": "openai-responses",
+    "openai-images": "openai-images",
 }
 _KNOWN_TRANSPORTS = {"sse", "websocket", "auto"}
 _DEFAULT_PROTOCOL = "openai-chat-completions"
@@ -67,6 +69,19 @@ def _validate_transport_fields(owner: str, cfg: Any) -> list[str]:
     path = _value(cfg, "path")
     if path is not None and (not isinstance(path, str) or not path.startswith("/")):
         errors.append(f"{owner}: path 应为以 / 开头的字符串，实际为 {path!r}")
+
+    images_path = _value(cfg, "images_path")
+    if images_path is not None and (
+        not isinstance(images_path, str) or not images_path.startswith("/")
+    ):
+        errors.append(f"{owner}: images_path 应为以 / 开头的字符串，实际为 {images_path!r}")
+    images_timeout = _value(cfg, "images_timeout")
+    if images_timeout is not None and (
+        isinstance(images_timeout, bool)
+        or not isinstance(images_timeout, Real)
+        or images_timeout <= 0
+    ):
+        errors.append(f"{owner}: images_timeout 应为正数，实际为 {images_timeout!r}")
 
     oauth = _value(cfg, "oauth_provider")
     if oauth is not None and not isinstance(oauth, str):
