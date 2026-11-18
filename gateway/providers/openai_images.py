@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Optional
 
 import httpx
@@ -62,8 +63,13 @@ class OpenAIImagesProtocol:
         payload: dict,
         *,
         extra_headers: Optional[dict] = None,
-    ) -> tuple[int, dict, bytes, dict, str]:
-        """执行一次 images 调用，返回 (status, headers, body, payload, upstream_url)。"""
+    ) -> tuple[int, dict, bytes, dict, str, float]:
+        """执行一次 images 调用。
+
+        返回 ``(status, headers, body, payload, upstream_url, ttft)``；``ttft`` 是
+        发出请求到收到上游响应头的秒数（Images 是非流式，通常≈总耗时，与既有
+        chat 图像模型「首块即整图」的 TTFT 语义一致）。
+        """
         config = resolve_channel(dict(config))
         base_url = (config.get("base_url") or "").rstrip("/")
         prefix = config.get("images_path") or DEFAULT_IMAGES_PATH
@@ -91,12 +97,21 @@ class OpenAIImagesProtocol:
             pool=10.0,
         )
         client = get_client(config.get("proxy"))
-        resp = await client.post(upstream_url, content=body, headers=headers, timeout=timeout)
+        started = time.time()
+        # 用 stream() 而非 post()：拿到响应头即记录 TTFT，再读完 body；
+        # 否则只能得到总耗时，Django 日志页的 TTFT 列会一直是空。
+        async with client.stream(
+            "POST", upstream_url, content=body, headers=headers, timeout=timeout,
+        ) as resp:
+            ttft = round(max(0.0, time.time() - started), 3)
+            content = await resp.aread()
+            status = resp.status_code
+            resp_headers = dict(resp.headers)
         logger.info(
-            "images upstream: %s status=%s bytes=%s", upstream_url, resp.status_code,
-            len(resp.content),
+            "images upstream: %s status=%s bytes=%s ttft=%ss",
+            upstream_url, status, len(content), ttft,
         )
-        return resp.status_code, dict(resp.headers), resp.content, payload, upstream_url
+        return status, resp_headers, content, payload, upstream_url, ttft
 
 
 def as_images_provider(provider: Any) -> OpenAIImagesProtocol:

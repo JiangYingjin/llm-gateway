@@ -14,6 +14,7 @@ from starlette.requests import Request
 
 from gateway.adapters import images as images_adapter
 from gateway.adapters.images import (
+    _chat_style_images,
     _images_error,
     _parse_size,
     _sanitize_payload,
@@ -26,7 +27,13 @@ from gateway.providers.openai_images import (
     as_images_provider,
 )
 from gateway.router import resolve_and_merge
-from gateway.settings import MODEL_ALIASES, MODEL_CONFIGS, output_modalities_of, resolve_alias
+from gateway.settings import (
+    MODEL_ALIASES,
+    MODEL_CONFIGS,
+    output_modalities_of,
+    price_image_usage,
+    resolve_alias,
+)
 
 
 def _run(coro):
@@ -54,15 +61,29 @@ class _FakeResponse:
     content = b'{"created": 1, "data": []}'
     headers = {"content-type": "application/json"}
 
+    async def aread(self):
+        return self.content
+
+
+class _FakeStream:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, *exc):
+        return False
+
 
 class _FakeClient:
     def __init__(self):
         self.calls = []
 
-    async def post(self, url, content=None, headers=None, timeout=None):
-        self.calls.append({"url": url, "body": json.loads(content), "headers": headers,
-                           "timeout": timeout})
-        return _FakeResponse()
+    def stream(self, method, url, content=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "method": method, "body": json.loads(content),
+                           "headers": headers, "timeout": timeout})
+        return _FakeStream(_FakeResponse())
 
 
 def test_codex_image_call_uses_channel_images_path_and_oauth_headers(monkeypatch, tmp_path):
@@ -77,7 +98,7 @@ def test_codex_image_call_uses_channel_images_path_and_oauth_headers(monkeypatch
         "oauth_provider": "openai-codex",
         "credential_path": str(cred),
     }
-    status, headers, body, payload, url = _run(
+    status, headers, body, payload, url, ttft = _run(
         as_images_provider(OpenAIImagesProtocol()).image_call(
             cfg, "edits",
             {"model": "gpt-image-2", "prompt": "blue",
@@ -89,18 +110,20 @@ def test_codex_image_call_uses_channel_images_path_and_oauth_headers(monkeypatch
     assert status == 200
     assert url == "https://chatgpt.com/backend-api/codex/images/edits"
     assert call["url"] == url
+    assert call["method"] == "POST"
     assert call["headers"]["Authorization"] == "Bearer tok"
     assert call["headers"]["chatgpt-account-id"] == "acc"
     assert call["headers"]["x-codex-image-turn-id"] == "turn-1"
     assert call["body"]["model"] == "gpt-image-2"
     assert call["timeout"].read == 120
+    assert ttft >= 0
 
 
 def test_image_call_defaults_to_official_images_path_for_api_key_channel(monkeypatch):
     fake = _FakeClient()
     monkeypatch.setattr("gateway.providers.openai_images.get_client", lambda proxy=None: fake)
     cfg = {"base_url": "https://api.openai.com/v1", "api_key": "sk-test", "channel": "openai"}
-    _status, _headers, _body, _payload, url = _run(
+    _status, _headers, _body, _payload, url, _ttft = _run(
         OpenAIImagesProtocol().image_call(cfg, "generations", {"model": "gpt-image-2", "prompt": "x"})
     )
     assert url == "https://api.openai.com/v1/images/generations"
@@ -166,8 +189,46 @@ def test_usage_from_images_keeps_image_token_details():
     })
     assert usage["prompt_tokens"] == 13
     assert usage["completion_tokens"] == 515
+    assert usage["prompt_tokens_details"] == {"text_tokens": 13}
     assert usage["completion_tokens_details"] == {"image_tokens": 515}
     assert _parse_size("1254x1254") == (1254, 1254)
+
+
+def test_price_image_usage_uses_openai_gpt_image_2_rates():
+    # 生成：13 文本输入 token + 343 图片输出 token
+    cost = price_image_usage({
+        "input_tokens": 13,
+        "input_tokens_details": {"text_tokens": 13},
+        "output_tokens": 343,
+        "output_tokens_details": {"image_tokens": 343},
+    }, "gpt-image-2")
+    assert cost["input_usd"] == pytest.approx(13 * 5e-6)
+    assert cost["completion_usd"] == pytest.approx(343 * 30e-6)
+    assert cost["total_usd"] == pytest.approx(13 * 5e-6 + 343 * 30e-6)
+
+    # 编辑：1048 图片输入 token + 515 图片输出 token
+    cost = price_image_usage({
+        "input_tokens": 1048,
+        "input_tokens_details": {"image_tokens": 1048},
+        "output_tokens": 515,
+        "output_tokens_details": {"image_tokens": 515},
+    }, "gpt-image-2")
+    assert cost["input_usd"] == pytest.approx(1048 * 8e-6)
+    assert cost["completion_usd"] == pytest.approx(515 * 30e-6)
+
+
+def test_price_image_usage_falls_back_without_details():
+    cost = price_image_usage({"input_tokens": 1000, "output_tokens": 500}, "gpt-image-2")
+    assert cost["input_usd"] == pytest.approx(1000 * 5e-6)
+    assert cost["completion_usd"] == pytest.approx(500 * 30e-6)
+
+
+def test_chat_style_images_build_data_urls_for_preview():
+    images = _chat_style_images({
+        "output_format": "jpeg",
+        "data": [{"b64_json": "QUJD"}, {"b64_json": ""}, "bad"],
+    })
+    assert images == [{"image_url": {"url": "data:image/jpeg;base64,QUJD"}}]
 
 
 def test_multipart_edit_is_normalized_to_codex_json_contract():
@@ -208,6 +269,7 @@ def quiet_logs(monkeypatch):
     monkeypatch.setattr(images_adapter, "write_usage_log", lambda **kwargs: None)
     monkeypatch.setattr(images_adapter, "write_chat_log", lambda **kwargs: None)
     monkeypatch.setattr(images_adapter, "write_raw_stream_log", lambda **kwargs: None)
+    monkeypatch.setattr(images_adapter, "save_generated_images", lambda rid, images: None)
     monkeypatch.setattr(images_adapter, "record_metric", lambda ctx: None)
     monkeypatch.setattr("gateway.request_executor.up_mark_failure", lambda *a, **k: {})
     monkeypatch.setattr("gateway.request_executor.up_mark_success", lambda *a, **k: {})
@@ -225,11 +287,14 @@ def _canned_image_response(status=200, prompt="seen"):
                   "output_tokens": 100,
                   "output_tokens_details": {"image_tokens": 100}},
     }
-    return status, {"content-type": "application/json"}, json.dumps(body).encode(), prompt, "https://up/images"
+    return (status, {"content-type": "application/json"}, json.dumps(body).encode(),
+            prompt, "https://up/images", 1.234)
 
 
 def test_images_generations_end_to_end_passes_through_and_rewrites_model(monkeypatch, quiet_logs):
     seen = {}
+    usage_rows = []
+    saved = []
 
     async def fake_image_call(self, config, kind, payload, *, extra_headers=None):
         seen["kind"] = kind
@@ -238,6 +303,9 @@ def test_images_generations_end_to_end_passes_through_and_rewrites_model(monkeyp
         return _canned_image_response()
 
     monkeypatch.setattr(OpenAIImagesProtocol, "image_call", fake_image_call)
+    monkeypatch.setattr(images_adapter, "write_usage_log", lambda **kwargs: usage_rows.append(kwargs))
+    monkeypatch.setattr(images_adapter, "save_generated_images",
+                        lambda rid, images: saved.append((rid, images)))
     monkeypatch.setitem(MODEL_ALIASES, "imgtest", "imgtest")
     monkeypatch.setitem(MODEL_CONFIGS, "imgtest", {
         "model_name": "gpt-image-2", "candidates": ["imgtest-leaf"],
@@ -258,6 +326,13 @@ def test_images_generations_end_to_end_passes_through_and_rewrites_model(monkeyp
     assert seen == {"kind": "generations", "model": "upstream-image-x",
                     "leaf": "imgtest-leaf"}
     assert response.headers["x-request-id"]
+    # TTFT 来自 image_call 的 TTFB；cost 按上文 pricing 表计算；图片落 chat_images 供预览
+    row = usage_rows[0]
+    assert row["ttft"] == 1.234
+    assert row["cost_usd"] > 0
+    assert row["cost_completion_usd"] == pytest.approx(100 * 30e-6)
+    assert row["log_type"] == "image_generation"
+    assert saved and saved[0][1][0]["image_url"]["url"] == "data:image/png;base64,QUJD"
 
 
 def test_images_generations_failsover_on_429(monkeypatch, quiet_logs):
@@ -267,7 +342,8 @@ def test_images_generations_failsover_on_429(monkeypatch, quiet_logs):
         leaf = config.get("_leaf_model") or config.get("model_name")
         attempts.append(leaf)
         if len(attempts) == 1:
-            return 429, {"content-type": "application/json"}, b'{"error":"rate"}', payload, "https://up/images"
+            return (429, {"content-type": "application/json"}, b'{"error":"rate"}',
+                    payload, "https://up/images", 0.01)
         return _canned_image_response()
 
     monkeypatch.setattr(OpenAIImagesProtocol, "image_call", fake_image_call)

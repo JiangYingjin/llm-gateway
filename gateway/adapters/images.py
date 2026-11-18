@@ -36,10 +36,11 @@ from ..providers.registry import create_provider
 from ..request_executor import RequestExecutor
 from ..router import resolve_and_merge
 from ..secrets import validate_api_auth
-from ..settings import MODEL_CONFIGS, output_modalities_of, resolve_alias
+from ..settings import MODEL_CONFIGS, output_modalities_of, price_image_usage, resolve_alias
 from ..logging.completions import write_async as write_chat_log
 from ..logging.stream_log import write_async as write_raw_stream_log
 from ..logging.usage import gen_request_id, write_async as write_usage_log
+from ..storage.images import save_async as save_generated_images
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,11 @@ def _sanitize_payload(payload: dict) -> dict:
 
 
 def _usage_from_images(usage: Optional[dict]) -> dict:
-    """上游 Images usage → 网关统一 usage（保留 image_tokens，供图片记账）。"""
+    """上游 Images usage → 网关统一 usage。
+
+    保留 input/output 两侧的 text/image token 明细：cost 计算（price_image_usage）
+    要靠它们区分 $5/M 文本输入、$8/M 图片输入与 $30/M 图片输出。
+    """
     if not usage:
         return {}
     in_tok = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
@@ -98,13 +103,18 @@ def _usage_from_images(usage: Optional[dict]) -> dict:
         "cache_read_tokens": cached,
         "input_tokens": max(0, in_tok - cached),
     }
-    details = {}
-    if out_det.get("image_tokens"):
-        details["image_tokens"] = int(out_det["image_tokens"])
-    if out_det.get("text_tokens"):
-        details["text_tokens"] = int(out_det["text_tokens"])
-    if details:
-        result["completion_tokens_details"] = details
+    in_details = {}
+    for key in ("text_tokens", "image_tokens", "cached_tokens"):
+        if in_det.get(key):
+            in_details[key] = int(in_det[key])
+    if in_details:
+        result["prompt_tokens_details"] = in_details
+    out_details = {}
+    for key in ("text_tokens", "image_tokens"):
+        if out_det.get(key):
+            out_details[key] = int(out_det[key])
+    if out_details:
+        result["completion_tokens_details"] = out_details
     return result
 
 
@@ -151,6 +161,31 @@ def _response_summary(obj: dict) -> str:
         for meta in metas
     ]
     return f"[image x{len(metas)}] " + "; ".join(parts)
+
+
+_IMAGE_MIME_BY_FORMAT = {
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+}
+
+
+def _chat_style_images(obj: dict) -> list[dict]:
+    """把 Images 响应的 b64_json 转成 chat 侧图片结构，供 storage.images 落 Mongo。
+
+    Django 日志页的「生成图片预览」按 request_id 读 ``default.chat_images``
+    （字段 ``base64`` 是 data URL、另有 mime_type/format/宽高），与 chat 图像模型共用。
+    """
+    fmt = str(obj.get("output_format") or "png").lower()
+    mime = _IMAGE_MIME_BY_FORMAT.get(fmt, "image/png")
+    items = obj.get("data") if isinstance(obj.get("data"), list) else []
+    return [
+        {"image_url": {"url": f"data:{mime};base64,{item['b64_json']}"}}
+        for item in items
+        if isinstance(item, dict) and item.get("b64_json")
+    ]
 
 
 async def _read_payload(request, kind: str) -> tuple[Optional[dict], Optional[Response]]:
@@ -233,22 +268,24 @@ def _images_error(result) -> Optional[str]:
 
 def _log_outcome(*, rid: str, model: str, resolved: str, payload: dict, config: dict,
                  status: int, obj: dict, content: bytes, elapsed: float,
-                 upstream_url: str = "", error: str = "") -> None:
+                 ttft: Optional[float] = None, upstream_url: str = "", error: str = "") -> None:
     leaf = (config or {}).get("_leaf_model") or resolved
     usage = _usage_from_images((obj or {}).get("usage")) if status < 400 else {}
+    # 真实 API 价（GPT Image 2：文本输入 $5/M、图片输入 $8/M、图片输出 $30/M、文本输出 $8/M）。
+    # ChatGPT 订阅只是付费方式不同，按官方单价折算才能和 flux 等图像日志横向比较。
+    cost = price_image_usage((obj or {}).get("usage") or {}, config.get("model_name") or "")
     ok = status < 400 and not error
     try:
         write_usage_log(
             model_name=model or resolved,
             prompt_tokens=usage.get("prompt_tokens", 0),
             completion_tokens=usage.get("completion_tokens", 0),
-            ttft=None,
+            ttft=ttft,
             elapsed_time=elapsed,
             tps=None,
-            # ChatGPT 订阅制：Images 不返回计价金额，边际成本按 0 记；token 保留可回溯。
-            cost_usd=0,
-            cost_prompt_usd=0,
-            cost_completion_usd=0,
+            cost_usd=cost["total_usd"],
+            cost_prompt_usd=cost["input_usd"],
+            cost_completion_usd=cost["completion_usd"],
             request_id=rid,
             cache_read_tokens=usage.get("cache_read_tokens", 0),
             log_type="image_generation",
@@ -258,18 +295,22 @@ def _log_outcome(*, rid: str, model: str, resolved: str, payload: dict, config: 
     except Exception as exc:  # noqa: BLE001
         logger.warning("images usage_log 写入失败: %s", exc)
     try:
+        metas = _response_images(obj) if ok else []
         write_chat_log(
             request_id=rid,
             model=resolved,
             request_body=_sanitize_payload(payload),
             response_content=_response_summary(obj) if ok else "",
             response_usage=usage,
-            response_images=_response_images(obj) if ok else None,
+            response_images=metas or None,
             elapsed=elapsed,
-            ttft=None,
+            ttft=ttft,
             status="ok" if ok else "error",
             provider=config.get("protocol") or "openai-images",
             error_message=error or None,
+            generation_id=next(
+                (m.get("generation_id") for m in metas if m.get("generation_id")), None,
+            ),
             leaf_model=leaf,
             requested_protocol="openai-images",
             leaf_protocol="openai-images",
@@ -277,6 +318,12 @@ def _log_outcome(*, rid: str, model: str, resolved: str, payload: dict, config: 
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("images chat_log 写入失败: %s", exc)
+    # 生成图片落 default.chat_images（Django 日志页「生成图片预览」按 request_id 读取）。
+    if ok:
+        try:
+            save_generated_images(rid, _chat_style_images(obj))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("images chat_images 写入失败: %s", exc)
     try:
         write_raw_stream_log(
             provider="openai-images",
@@ -362,7 +409,7 @@ async def _handle(request, kind: str) -> Response:
         )
 
     try:
-        status, headers, content, _effective_payload, upstream_url = await executor.execute_call(
+        status, headers, content, _effective_payload, upstream_url, ttft = await executor.execute_call(
             call, model=resolved, error_from_result=_images_error,
         )
     except Exception as exc:  # noqa: BLE001
@@ -385,15 +432,17 @@ async def _handle(request, kind: str) -> Response:
     ok = status < 400
     error_message = "" if ok else f"Images 上游 HTTP {status}"
     if ok:
-        lifecycle.finish(status="ok", termination="completed", usage=_usage_from_images(
-            (obj or {}).get("usage")), elapsed=elapsed)
+        lifecycle.finish(status="ok", termination="completed", ttft=ttft,
+                         usage=_usage_from_images((obj or {}).get("usage")),
+                         elapsed=elapsed)
     else:
         lifecycle.finish(status="error", error=error_message, termination="error",
                          elapsed=elapsed)
     record_metric(lifecycle.ctx)
     _log_outcome(rid=rid, model=model, resolved=resolved, payload=payload,
                  config=active_cfg, status=status, obj=obj, content=content,
-                 elapsed=elapsed, upstream_url=upstream_url, error=error_message)
+                 elapsed=elapsed, ttft=ttft, upstream_url=upstream_url,
+                 error=error_message)
 
     response_headers = {"X-Request-Id": rid}
     for name in PASSTHROUGH_RESPONSE_HEADERS:

@@ -159,6 +159,62 @@ def _pricing_qwen38f(in_toks, out_toks, cr=0):
             "input_usd": 0.15e-6 * i, "completion_usd": 0.47e-6 * out_toks, "cache_read_usd": 0.016e-6 * cr}
 
 
+# GPT Image 2 / Images API 计价（USD / token）。
+# 官方按 token 计费，OpenRouter `openai/gpt-image-2` 公布的等价单价（2026-11-18 核实）：
+#   文本输入 $5/M、图片输入 $8/M、图片输出 $30/M、文本输出 $8/M、缓存读 $1.25（文本）/$2（图片）/M。
+# 与 chat 的 pricing(in,out,cr) 不同：Images 必须按 input/output details 里的 text/image 分量分开算，
+# 因此使用独立函数 price_image_usage()。
+IMAGE_PRICING_USD_PER_TOKEN = {
+    "text_input": 5.0e-6,
+    "image_input": 8.0e-6,
+    "text_output": 8.0e-6,
+    "image_output": 30.0e-6,
+    "text_cache_read": 1.25e-6,
+    "image_cache_read": 2.0e-6,
+}
+# 按上游 model_name 覆盖（新图片模型若价格不同，在此登记，勿改默认表）。
+IMAGE_PRICING_BY_MODEL = {
+    "gpt-image-2": IMAGE_PRICING_USD_PER_TOKEN,
+}
+
+
+def price_image_usage(usage: dict, model_name: str = "") -> dict:
+    """Images usage → USD 成本明细（input/completion/cache 三段）。
+
+    上游 usage 形如：
+        {"input_tokens": 13, "input_tokens_details": {"text_tokens": 13, "image_tokens": 0},
+         "output_tokens": 343, "output_tokens_details": {"text_tokens": 0, "image_tokens": 343}}
+    缺明细时退化：输入按文本、输出按图片计价（避免漏记最贵的图片输出）。
+    """
+    rates = IMAGE_PRICING_BY_MODEL.get(model_name or "") or IMAGE_PRICING_USD_PER_TOKEN
+    u = usage or {}
+    in_det = u.get("input_tokens_details") or u.get("prompt_tokens_details") or {}
+    out_det = u.get("output_tokens_details") or u.get("completion_tokens_details") or {}
+    text_in = int(in_det.get("text_tokens") or 0)
+    image_in = int(in_det.get("image_tokens") or 0)
+    cached = int(in_det.get("cached_tokens") or 0)
+    if not (text_in or image_in):
+        text_in = int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
+    text_out = int(out_det.get("text_tokens") or 0)
+    image_out = int(out_det.get("image_tokens") or 0)
+    if not (text_out or image_out):
+        image_out = int(u.get("output_tokens") or u.get("completion_tokens") or 0)
+    # cached_tokens 是输入的子集：先从文本输入里扣掉，再按缓存单价单列，避免重复计价
+    text_in = max(0, text_in - cached)
+    input_usd = (
+        text_in * rates["text_input"]
+        + image_in * rates["image_input"]
+        + cached * rates["text_cache_read"]
+    )
+    completion_usd = text_out * rates["text_output"] + image_out * rates["image_output"]
+    return {
+        "total_usd": input_usd + completion_usd,
+        "input_usd": input_usd,
+        "completion_usd": completion_usd,
+        "cache_read_usd": cached * rates["text_cache_read"],
+    }
+
+
 def _pricing_terra(in_toks, out_toks, cr=0):
     """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
     i = in_toks - cr
