@@ -138,11 +138,12 @@ def test_images_facade_rejects_non_images_leaf():
 
 # ---------------- 模型注册 / 路由 ----------------
 
-def test_image_models_registered_and_resolve_to_images_protocol():
-    assert resolve_alias("codex/gpt-image-2") == "gpt-image-2"
-    assert output_modalities_of("gpt-image-2") == ["image"]
+@pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"])
+def test_image_models_registered_and_resolve_to_images_protocol(model):
+    assert resolve_alias(f"codex/{model}") == model
+    assert output_modalities_of(model) == ["image"]
     cfg, protocol = resolve_and_merge(
-        dict(MODEL_CONFIGS["gpt-image-2"]), lambda: None, requested_protocol="openai-images",
+        dict(MODEL_CONFIGS[model]), lambda: None, requested_protocol="openai-images",
     )
     assert protocol == "openai-images"
     assert cfg["_leaf_model"].startswith("codex-")

@@ -377,7 +377,7 @@ async def _handle(request, kind: str) -> Response:
     if not cfg:
         return _error(f"模型 {model} 不存在", 404, "model_not_found")
     if "image" not in output_modalities_of(resolved):
-        return _error(f"模型 {resolved} 不是 Images 模型（请用 gpt-image-2）", 400,
+        return _error(f"模型 {resolved} 不是 Images 模型（output_modalities 需含 image）", 400,
                       "unsupported_model")
 
     leaf_cfg, protocol = resolve_and_merge(

@@ -173,8 +173,11 @@ IMAGE_PRICING_USD_PER_TOKEN = {
     "image_cache_read": 2.0e-6,
 }
 # 按上游 model_name 覆盖（新图片模型若价格不同，在此登记，勿改默认表）。
+# 2.6 Sunburst / Flare 官方单价与 2 相同（2026-11-18 核实），显式登记便于后续分叉。
 IMAGE_PRICING_BY_MODEL = {
     "gpt-image-2": IMAGE_PRICING_USD_PER_TOKEN,
+    "gpt-image-2.6-sunburst": IMAGE_PRICING_USD_PER_TOKEN,
+    "gpt-image-2.6-flare": IMAGE_PRICING_USD_PER_TOKEN,
 }
 
 
@@ -570,29 +573,33 @@ MODEL_CONFIGS["aicm/sol"] = {
 }
 
 # Images API 模型（openai-images 协议，Codex 原生图像直连契约）。
-# Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits，
-# 模型名写死 gpt-image-2；这里按「一切皆模型」注册叶子 + 路由，账号间沿用 failover。
-# 上游 Images API 不返回计价金额，只返回 usage（含 output_tokens_details.image_tokens），
-# 订阅制通道的边际成本按 0 记账（与 luna 的 token 记账口径不同，勿套 pricing）。
+# Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits；
+# 内置工具默认写死 gpt-image-2，2.6 的 Sunburst / Flare 由本网关显式注册后按「一切皆模型」路由。
+# 官方定价 2.6 与 2 完全一致（text $5/M、image in $8/M、image out $30/M，2026-11-18 核实），
+# 故共用默认价格表；上游 Images API 不返回计价金额，只返回 usage（含
+# output_tokens_details.image_tokens），订阅制通道的边际成本按 0 记账（勿套 chat pricing）。
+IMAGE_MODEL_NAMES = ("gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare")
 for _account in ("codex-current", "codex-jyjcx", "codex-zdevin"):
-    MODEL_CONFIGS[f"{_account}/gpt-image-2"] = {
-        "model_name": "gpt-image-2",
-        "protocol": "openai-images",
-        "channel": _account,
+    for _image_model in IMAGE_MODEL_NAMES:
+        MODEL_CONFIGS[f"{_account}/{_image_model}"] = {
+            "model_name": _image_model,
+            "protocol": "openai-images",
+            "channel": _account,
+            "input_modalities": TEXT_IMAGE,
+            "output_modalities": IMAGE_ONLY,
+        }
+for _image_model in IMAGE_MODEL_NAMES:
+    MODEL_CONFIGS[_image_model] = {
+        "model_name": _image_model,
+        "candidates": [
+            f"codex-current/{_image_model}",
+            f"codex-jyjcx/{_image_model}",
+            f"codex-zdevin/{_image_model}",
+        ],
         "input_modalities": TEXT_IMAGE,
         "output_modalities": IMAGE_ONLY,
     }
-MODEL_CONFIGS["gpt-image-2"] = {
-    "model_name": "gpt-image-2",
-    "candidates": [
-        "codex-current/gpt-image-2",
-        "codex-jyjcx/gpt-image-2",
-        "codex-zdevin/gpt-image-2",
-    ],
-    "input_modalities": TEXT_IMAGE,
-    "output_modalities": IMAGE_ONLY,
-}
-MODEL_ALIASES["codex/gpt-image-2"] = "gpt-image-2"
+    MODEL_ALIASES[f"codex/{_image_model}"] = _image_model
 
 # 「双 Codex 面」：/codex 为网关原生 Codex 面，其模型集合由此白名单决定。
 # Codex 客户端从 ``{base_url}/models`` 拉可切换模型，故 base_url 指向 /codex 时，
