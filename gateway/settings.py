@@ -172,12 +172,25 @@ IMAGE_PRICING_USD_PER_TOKEN = {
     "text_cache_read": 1.25e-6,
     "image_cache_read": 2.0e-6,
 }
+# GPT Image 1 mini：官方按 token 计价（2026-11-18 核实）：
+#   文本输入 $2/M、图片输入 $2.5/M、图片输出 $8/M、缓存文本 $0.2/M、缓存图片 $0.25/M。
+# 官方另给按张估价：low 1024² $0.005、medium $0.011、high $0.036。
+# 注意：官方模型页已标 Deprecated（OpenRouter 记录 deprecation_date=2026-12-01）。
+IMAGE_PRICING_GPT_IMAGE_1_MINI = {
+    "text_input": 2.0e-6,
+    "image_input": 2.5e-6,
+    "text_output": 8.0e-6,
+    "image_output": 8.0e-6,
+    "text_cache_read": 0.2e-6,
+    "image_cache_read": 0.25e-6,
+}
 # 按上游 model_name 覆盖（新图片模型若价格不同，在此登记，勿改默认表）。
 # 2.6 Sunburst / Flare 官方单价与 2 相同（2026-11-18 核实），显式登记便于后续分叉。
 IMAGE_PRICING_BY_MODEL = {
-    "gpt-image-2": IMAGE_PRICING_USD_PER_TOKEN,
+    "gpt-image-2": IMAGE_PRICING_USD_PER_TOKEN,  # 历史模型，仅保留回放计价
     "gpt-image-2.6-sunburst": IMAGE_PRICING_USD_PER_TOKEN,
     "gpt-image-2.6-flare": IMAGE_PRICING_USD_PER_TOKEN,
+    "gpt-image-1-mini": IMAGE_PRICING_GPT_IMAGE_1_MINI,
 }
 
 
@@ -573,12 +586,12 @@ MODEL_CONFIGS["aicm/sol"] = {
 }
 
 # Images API 模型（openai-images 协议，Codex 原生图像直连契约）。
-# Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits；
-# 内置工具默认写死 gpt-image-2，2.6 的 Sunburst / Flare 由本网关显式注册后按「一切皆模型」路由。
-# 官方定价 2.6 与 2 完全一致（text $5/M、image in $8/M、image out $30/M，2026-11-18 核实），
-# 故共用默认价格表；上游 Images API 不返回计价金额，只返回 usage（含
-# output_tokens_details.image_tokens），订阅制通道的边际成本按 0 记账（勿套 chat pricing）。
-IMAGE_MODEL_NAMES = ("gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare")
+# Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits。
+# 模型线：2.6 Sunburst（精细/编辑）、2.6 Flare（快速迭代）、1-mini（低价档）。
+# 按产品决策不再注册旧 gpt-image-2；注意 Codex 内置 image_gen 工具写死该名字，
+# 因此内置工具走本网关会 404，图像调用应由我们自己的 tool 显式指定模型。
+# 2.6 官方定价与 2 相同；1-mini 见 IMAGE_PRICING_GPT_IMAGE_1_MINI。
+IMAGE_MODEL_NAMES = ("gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-1-mini")
 for _account in ("codex-current", "codex-jyjcx", "codex-zdevin"):
     for _image_model in IMAGE_MODEL_NAMES:
         MODEL_CONFIGS[f"{_account}/{_image_model}"] = {
@@ -600,6 +613,7 @@ for _image_model in IMAGE_MODEL_NAMES:
         "output_modalities": IMAGE_ONLY,
     }
     MODEL_ALIASES[f"codex/{_image_model}"] = _image_model
+    MODEL_ALIASES[f"openai/{_image_model}"] = _image_model
 
 # 「双 Codex 面」：/codex 为网关原生 Codex 面，其模型集合由此白名单决定。
 # Codex 客户端从 ``{base_url}/models`` 拉可切换模型，故 base_url 指向 /codex 时，

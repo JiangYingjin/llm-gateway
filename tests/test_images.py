@@ -138,9 +138,12 @@ def test_images_facade_rejects_non_images_leaf():
 
 # ---------------- 模型注册 / 路由 ----------------
 
-@pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"])
+@pytest.mark.parametrize(
+    "model", ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-1-mini"]
+)
 def test_image_models_registered_and_resolve_to_images_protocol(model):
     assert resolve_alias(f"codex/{model}") == model
+    assert resolve_alias(f"openai/{model}") == model
     assert output_modalities_of(model) == ["image"]
     cfg, protocol = resolve_and_merge(
         dict(MODEL_CONFIGS[model]), lambda: None, requested_protocol="openai-images",
@@ -151,14 +154,34 @@ def test_image_models_registered_and_resolve_to_images_protocol(model):
     assert cfg["oauth_provider"] == "openai-codex"
 
 
+def test_legacy_gpt_image_2_is_retired():
+    assert "gpt-image-2" not in MODEL_CONFIGS
+    assert "codex/gpt-image-2" not in MODEL_ALIASES
+    assert "openai/gpt-image-2" not in MODEL_ALIASES
+    assert not any(name.endswith("/gpt-image-2") for name in MODEL_CONFIGS)
+
+
 def test_direct_image_leaf_keeps_images_protocol():
     cfg, protocol = resolve_and_merge(
-        dict(MODEL_CONFIGS["codex-zdevin/gpt-image-2"]), lambda: None,
+        dict(MODEL_CONFIGS["codex-zdevin/gpt-image-1-mini"]), lambda: None,
         requested_protocol="openai-images",
     )
     assert protocol == "openai-images"
-    assert cfg["model_name"] == "gpt-image-2"
+    assert cfg["model_name"] == "gpt-image-1-mini"
     assert cfg["credential_path"].endswith("i.zdev.in.json")
+
+
+def test_gpt_image_1_mini_uses_cheaper_rates():
+    cost = price_image_usage(
+        {
+            "input_tokens": 1_000_000,
+            "input_tokens_details": {"text_tokens": 1_000_000},
+            "output_tokens": 1_000_000,
+            "output_tokens_details": {"image_tokens": 1_000_000},
+        },
+        "gpt-image-1-mini",
+    )
+    assert cost["total_usd"] == pytest.approx(2.0 + 8.0)
 
 
 # ---------------- 适配器：JSON / multipart / 失败分类 / 脱敏 ----------------
