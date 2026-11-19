@@ -15,8 +15,8 @@ from .observability import RequestContext, RequestLifecycle, record_metric
 from .providers.base import stream_log
 from .providers.openai_responses import _attach_pricing, usage_from_responses
 from .settings import resolve_leaf_model
-from .upstream_health import mark_failure as up_mark_failure
-from .upstream_health import mark_success as up_mark_success
+from .upstream_health import mark_endpoint_failure as up_mark_failure
+from .upstream_health import mark_endpoint_success as up_mark_success
 
 
 logger = logging.getLogger(__name__)
@@ -98,13 +98,12 @@ def record_native_response(
     content, reasoning, calls = _response_summary(
         response, text_parts, reasoning_parts, tool_calls,
     )
-    channel = str(config.get("channel") or "")
     leaf = resolve_leaf_model(data.get("model", ""), config.get("_leaf_model", ""))
-    if channel and health_marked:
+    if leaf and health_marked:
         if status == "ok":
-            up_mark_success(channel)
+            up_mark_success(leaf)
         else:
-            up_mark_failure(channel, error or "")
+            up_mark_failure(leaf, error or "")
     transport = "sse" if raw_events and payload.get("stream") else "http"
     if lifecycle is None:
         lifecycle = RequestLifecycle(RequestContext(

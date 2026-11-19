@@ -295,7 +295,7 @@ def test_native_log_status_error_marks_failure(monkeypatch):
     )
     assert success_calls == []
     assert len(failure_calls) == 1
-    assert failure_calls[0][0] == "test-ch"
+    assert failure_calls[0][0] == "test-model"
     assert "timeout" in failure_calls[0][1]
 
 
