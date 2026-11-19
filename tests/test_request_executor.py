@@ -1,6 +1,7 @@
 import asyncio
 from unittest import mock
 
+from gateway import request_executor as re
 from gateway.events import Event, EventKind
 from gateway.observability import RequestContext, RequestLifecycle
 from gateway.request_executor import RequestExecutor, classify_upstream_error
@@ -8,6 +9,24 @@ from gateway.request_executor import RequestExecutor, classify_upstream_error
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_auth_error_fans_out_to_all_channel_endpoints(monkeypatch):
+    calls = []
+    monkeypatch.setattr(re, "endpoints_of_channel", lambda ch: ["or-pi/dsf", "or-ali/dsf"])
+    monkeypatch.setattr(re, "up_mark_failure", lambda ep, msg: calls.append(ep))
+
+    re._mark_failure({"_leaf_model": "or-pi/dsf", "channel": "openrouter"}, "HTTP 401 unauthorized")
+    assert calls == ["or-pi/dsf", "or-ali/dsf"]
+
+
+def test_endpoint_error_only_cools_that_endpoint(monkeypatch):
+    calls = []
+    monkeypatch.setattr(re, "endpoints_of_channel", lambda ch: ["or-pi/dsf", "or-ali/dsf"])
+    monkeypatch.setattr(re, "up_mark_failure", lambda ep, msg: calls.append(ep))
+
+    re._mark_failure({"_leaf_model": "or-pi/dsf", "channel": "openrouter"}, "HTTP 429 too many requests")
+    assert calls == ["or-pi/dsf"]
 
 
 def test_error_status_parser_accepts_provider_parenthesized_status():
