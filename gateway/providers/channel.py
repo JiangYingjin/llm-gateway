@@ -47,32 +47,27 @@ class Channel:
     oauth_provider: Optional[str] = None  # 标记 Codex OAuth 通道，由凭证文件路径选择账号
     credential_path: Optional[str] = None # OAuth 凭证文件路径（默认官方 Codex 软件 ~/.codex/auth.json）
     use_zstd: bool = False             # 请求体 zstd 压缩（Codex 可选优化）
-    # 路由决策元数据（PROP-060 策略路由，原 Upstream 承载）
-    cost_level: float = 0.5             # 成本优先级（0~1，越高越优先）
-    time_windows: dict = field(default_factory=dict)   # 时段偏好 {"HH:MM-HH:MM": factor, "_default": f}
-    quota_threshold: float = 0.0        # 配额余量阈值：低于该比例降权（0=不启用）
+    # 通道只描述物理属性；路由顺序由 modelcfg.ROUTES 的有序时段表决定（PROP-090）。
     reasoning: Optional[dict] = None    # 通道默认思考行为（模型未显式配置时继承）
     max_tokens: Optional[int] = None
 
 
 # 命名通道注册表（PROP-070）：多叶子共享同通道状态/配置时引用。
-# 同时承载路由决策元数据（PROP-060，原 UPSTREAMS 职责）——通道是物理属性，成本/时段/配额属通道。
+# 状态（健康/冷却）挂在端点（PROP-090），通道只负责凭据/网络/传输。
 CHANNELS: dict[str, Channel] = {
     "openrouter": Channel(
         base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
         headers={"HTTP-Referer": OPENROUTER_REFERER, "X-OpenRouter-Title": OPENROUTER_TITLE},
         protocols=["openai-chat-completions", "openai-responses"],
         max_tokens=384000,
-        cost_level=0.42,  # ¥14.45，学校储值已付（边际低）但额度有限，仅略优于官方
     ),
     "deepseek": Channel(
         base_url="https://api.deepseek.com", api_key=DEEPSEEK_API_KEY,
         provider="openai-responses", proxy="", max_tokens=384000,
         # 冷启动 200k+ 上下文的 prefill 可超过 20s（默认首事件超时）；实测一次
-        # 150k 冷请求触发 20s 超时重连，TTFT 被放大到 30s 并给通道写冷却。
+        # 150k 冷请求触发 20s 超时重连，TTFT 被放大到 30s 并给端点写冷却。
         # 45s 覆盖历史最大 14.5s 与冷启动长尾，避免同一大请求被重复提交。
         ttft_timeout=45.0,
-        cost_level=0.25,  # ¥14.45 原价实时扣费；最终兜底，排在订阅/中转之后
     ),
     # 2026-11-19 全量停用 rawchat / aicodemirror：两个通道一并注释。
     # 恢复时需同时恢复 secrets.py 的 RAWCHAT_* / AICODEMIRROR_* 凭据、terra/sol 叶子、前缀规则与别名。
@@ -151,7 +146,6 @@ CHANNELS: dict[str, Channel] = {
         base_url="http://127.0.0.1:8034", api_key=CPA_API_KEY, proxy="",
         provider="openai-responses", protocols=["openai-responses", "openai-images"],
         path="/v1/responses", images_path="/v1/images", transport="sse",
-        cost_level=1.0,
     ),
 }
 

@@ -50,10 +50,8 @@ OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
 
-# 模型图：策略模型通过 candidates 直接引用叶子模型名，由路由按优先级/健康选择。
-# cost_level/time_windows 基于真实每亿成本（PROP-060，见 docs/llm/volcengine-agent-plan-afp.md、opencode-go.md）：
-#   公司 ark ¥0（免费）> oc 闲时 ¥2.90 > 方舟 Medium 折扣 ¥4.60 > oc 高峰 ¥5.80 > openrouter ¥14.45（储值已付）> 官方 ¥14.45
-#   原则：便宜的永远优先；openrouter 虽学校储值已付（边际低），但额度有限要省着用，只略优于同价的官方。
+# 模型图的事实源在 modelcfg.py（ENDPOINTS / ROUTES / VARIANTS / ALIASES）；
+# 本文件只保留定价、通道/URL 常量，以及供元信息/测试使用的 MODEL_CONFIGS 兼容视图。
 
 # 「一切皆模型」：日志直接记录请求入口或最终叶子模型名，不再通过通道反推叶子。
 
