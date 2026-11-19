@@ -29,6 +29,7 @@ from .settings import (
 logger = logging.getLogger(__name__)
 
 _PREFIX = "channel:"  # PROP-070：健康状态 key 从 up:<uid> 迁移到 channel:<name>
+_EP_PREFIX = "ep:"    # PROP-090：端点级健康（最小失败单元）
 _LEGACY_PREFIX = UP_HEALTH_CACHE_PREFIX + ":"  # 旧 up:<uid> 前缀，迁移期回退读
 
 
@@ -36,7 +37,11 @@ def _key(uid: str) -> str:
     return f"{_PREFIX}{uid}:health"
 
 
-def _legacy_key(uid: str) -> str:
+def _ep_key(uid: str) -> str:
+    return f"{_EP_PREFIX}{uid}:health"
+
+
+def _ep_legacy_key(uid: str) -> str:
     return f"{_LEGACY_PREFIX}{uid}:health"
 
 
@@ -44,12 +49,16 @@ def _now() -> float:
     return time.time()
 
 
-def _read_hash(uid: str) -> dict:
-    """读健康哈希：优先新 key，回退旧 key（迁移兼容）。"""
-    h = rd.hgetall(_key(uid))
+def _read_hash_key(key: str, legacy_key: str | None = None) -> dict:
+    h = rd.hgetall(key)
     if h:
         return h
-    return rd.hgetall(_legacy_key(uid)) or {}
+    return rd.hgetall(legacy_key) if legacy_key else {}
+
+
+def _read_hash(uid: str) -> dict:
+    """读健康哈希：优先新 key，回退旧 key（迁移兼容）。"""
+    return _read_hash_key(_key(uid), _legacy_key(uid))
 
 
 def is_healthy(uid: str, now: float | None = None) -> bool:
@@ -63,6 +72,20 @@ def is_healthy(uid: str, now: float | None = None) -> bool:
             return True
         cu = float(h.get("cooldown_until") or 0)
         return t >= cu
+    except Exception:
+        return True
+
+
+def is_endpoint_healthy(ep: str, now: float | None = None) -> bool:
+    """端点当前是否健康（无冷却 / 冷却已到期）。"""
+    if not UP_HEALTH_ENABLED:
+        return True
+    try:
+        t = now if now is not None else _now()
+        h = _read_hash_key(_ep_key(ep))
+        if not h:
+            return True
+        return t >= float(h.get("cooldown_until") or 0)
     except Exception:
         return True
 
@@ -108,12 +131,24 @@ def _parse_reset_at(reason: str) -> float | None:
 
 def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
                  now: float | None = None) -> dict:
-    """记录一次通道失败：进入冷却。retry_after 优先；否则若错误含配额重置时刻则精确等待到重置点。"""
+    """记录一次通道失败：进入冷却。"""
+    return _mark_failure_key(_key(uid), uid, reason, retry_after, now)
+
+
+def mark_endpoint_failure(ep: str, reason: str = "", retry_after: float | None = None,
+                          now: float | None = None) -> dict:
+    """记录一次端点失败：只冷却该端点，不污染整条通道。"""
+    return _mark_failure_key(_ep_key(ep), ep, reason, retry_after, now)
+
+
+def _mark_failure_key(key: str, uid: str, reason: str = "",
+                      retry_after: float | None = None,
+                      now: float | None = None) -> dict:
     if not UP_HEALTH_ENABLED:
         return {}
     try:
         t = now if now is not None else _now()
-        h = _read_hash(uid)
+        h = _read_hash_key(key)
         fail_count = int(h.get("fail_count") or 0) + 1
         window = _next_window(h, t)
         reset_at = _parse_reset_at(reason) if retry_after is None else None
@@ -135,10 +170,11 @@ def mark_failure(uid: str, reason: str = "", retry_after: float | None = None,
             "window": str(int(window)),
             "last_seen": str(int(t)),
         }
-        rd.hset(_key(uid), mapping=data)
-        rd.expire(_key(uid), max(UP_HEALTH_TTL, int(window) + 60))
-        _clean_legacy(uid)
-        logger.warning("通道 %s 进入冷却 %.0fs（第 %s 次失败）: %s", uid, window, fail_count, reason[:200])
+        rd.hset(key, mapping=data)
+        rd.expire(key, max(UP_HEALTH_TTL, int(window) + 60))
+        if key.startswith("channel:"):
+            _clean_legacy(uid)
+        logger.warning("上游 %s 进入冷却 %.0fs（第 %s 次失败）: %s", uid, window, fail_count, reason[:200])
         return data
     except Exception as e:
         logger.warning("upstream_health.mark_failure 失败: %s", e)
@@ -154,14 +190,22 @@ def _clean_legacy(uid: str) -> None:
 
 
 def mark_success(uid: str) -> None:
-    """记录一次成功：重置冷却状态（fail_count/window/cooldown_until 归零）。"""
+    """记录一次成功：重置通道冷却状态。"""
+    _mark_success_key(_key(uid))
+
+
+def mark_endpoint_success(ep: str) -> None:
+    """记录一次成功：重置端点冷却状态。"""
+    _mark_success_key(_ep_key(ep))
+
+
+def _mark_success_key(key: str) -> None:
     if not UP_HEALTH_ENABLED:
         return
     try:
-        _key_ = _key(uid)
-        if not rd.exists(_key_):
+        if not rd.exists(key):
             return
-        rd.hset(_key_, mapping={
+        rd.hset(key, mapping={
             "status": "healthy",
             "fail_count": "0",
             "cooldown_until": "0",
@@ -169,7 +213,7 @@ def mark_success(uid: str) -> None:
             "window": "0",
             "last_seen": str(int(_now())),
         })
-        rd.expire(_key_, UP_HEALTH_TTL)
+        rd.expire(key, UP_HEALTH_TTL)
     except Exception as e:
         logger.warning("upstream_health.mark_success 失败: %s", e)
 

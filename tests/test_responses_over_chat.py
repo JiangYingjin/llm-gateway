@@ -260,14 +260,14 @@ def test_native_stream_failover_to_chat_leaf_recovers():
                 assert any("response.completed" in c for c in chunks)
                 # 首候选被记为真实上游失败
                 mark_fail.assert_called_once()
-                assert mark_fail.call_args[0][0] == "doubao-sub"
+                assert mark_fail.call_args[0][0] == "ark-doubao/dsv4f"
                 # 切换通知发生且原因反映真实业务故障
                 notify_fo.assert_called_once()
                 reason = notify_fo.call_args[0][3]
                 assert "InvalidSubscription" in reason
                 assert "has no attribute" not in reason
                 # 成功在第二候选恢复
-                mark_success.assert_called_once_with("feishu-sub")
+                mark_success.assert_called_once_with("ark-feishu/dsv4f")
         finally:
             adapter._native_log = original_log
 
@@ -321,7 +321,7 @@ def test_internal_capability_error_does_not_mark_channel_failure_or_notify():
                 # 关键断言（方案 D）：能力缺失不记上游失败、不发「叶子故障」通知
                 mark_fail.assert_not_called()
                 notify_fo.assert_not_called()
-                mark_success.assert_called_once_with("ok-chan")
+                mark_success.assert_called_once_with("ok-leaf")
         finally:
             adapter._native_log = original_log
 

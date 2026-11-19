@@ -1,0 +1,354 @@
+"""模型配置的唯一真值：端点、路由、变体、别名。
+
+- 端点（Endpoint）：一次真实的 HTTP 请求。
+- 路由（Route）：只做选择，`schedule`（有序时段表）或 `view`（从父路由投影）。
+- 变体（Variant）：请求期修饰（reasoning effort）。
+- 别名（Alias）：兼容名，不新增实体。
+
+`settings.py` 仍然保留定价函数与常量；本模块在导入时把旧 `MODEL_CONFIGS`
+物化成兼容视图，供日志元信息、测试和过渡期代码使用。新解析路径只读本模块。
+"""
+from __future__ import annotations
+
+from .settings import (
+    TEXT_IMAGE, TEXT_ONLY, IMAGE_ONLY, IMAGE_OUTPUT, model_proxy,
+    _pricing_dsv4f, _pricing_flash, _pricing_lite, _pricing_lite_preview,
+    _pricing_glm53f, _pricing_qwen38f, _pricing_spark, _pricing_haiku,
+    _pricing_gemini_flash, _pricing_luna, _pricing_luna_fast,
+)
+
+# ── 端点 ──────────────────────────────────────────────────────────────
+ENDPOINTS: dict[str, dict] = {}
+
+# luna 家族：一个账号一个端点，effort 由变体覆盖，不再为每档复制条目。
+_LUNA = dict(
+    model_name="gpt-6-luna", protocol="openai-responses",
+    reasoning={"effort": "medium"}, input_modalities=TEXT_IMAGE,
+    pricing=_pricing_luna, family="luna", variants=True,
+)
+_LUNA_FAST = dict(
+    _LUNA, service_tier="priority", pricing=_pricing_luna_fast,
+    family="luna-fast",
+)
+for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
+    ENDPOINTS[f"{_acct}/luna"] = dict(_LUNA, channel=_acct)
+    ENDPOINTS[f"{_acct}/luna-fast"] = dict(_LUNA_FAST, channel=_acct)
+ENDPOINTS["codex-cpa/luna"] = dict(_LUNA, channel="cpa")
+ENDPOINTS["or/luna"] = dict(
+    _LUNA, channel="openrouter", model_name="openai/gpt-6-luna", max_tokens=128000,
+)
+
+# DeepSeek V4.1 Flash：dsf 主路由的三个叶子。OpenRouter 的两家 provider 是内部端点。
+_DSF = dict(
+    model_name="deepseek/deepseek-v4.1-flash-1017",
+    protocol="openai-chat-completions", _responses_protocol="openai-chat-completions",
+    channel="openrouter", reasoning={"enabled": True},
+    input_modalities=TEXT_IMAGE, pricing=_pricing_dsv4f,
+    family="dsf", variants=True, internal=True,
+)
+ENDPOINTS["or-pi/dsf"] = dict(_DSF, provider="primeintellect", max_tokens=131072)
+ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
+ENDPOINTS["ds/flash"] = dict(
+    model_name="deepseek-flash", protocol="openai-responses", channel="deepseek",
+    reasoning={"effort": "high"}, requires_reasoning_echo=True,
+    max_tokens=384000, pricing=_pricing_dsv4f, input_modalities=TEXT_IMAGE,
+    family="dsf", variants=True,
+)
+
+# Gemini 家族：官方通道与 OpenRouter 通道各一个端点。
+_GEMINI_FLASH = dict(model_name="gemini-3-flash-preview", protocol="gemini",
+                     input_modalities=TEXT_IMAGE, family="flash")
+ENDPOINTS["flash"] = dict(_GEMINI_FLASH, channel="gemini", reasoning={"enabled": False},
+                          pricing=_pricing_flash)
+ENDPOINTS["think"] = dict(_GEMINI_FLASH, channel="gemini", reasoning={"enabled": True},
+                          pricing=_pricing_flash, family="think")
+ENDPOINTS["lite"] = dict(model_name="gemini-flash-lite-latest", protocol="gemini",
+                         channel="gemini", reasoning={"enabled": False},
+                         pricing=_pricing_lite, input_modalities=TEXT_IMAGE, family="lite")
+ENDPOINTS["lite-preview"] = dict(model_name="gemini-3.5-flash-lite", protocol="gemini",
+                                 channel="gemini", reasoning={"enabled": False},
+                                 pricing=_pricing_lite_preview, input_modalities=TEXT_IMAGE,
+                                 family="lite-preview")
+_OR_GEMINI = dict(protocol="openai-chat-completions", channel="openrouter",
+                  tools_mode="gemini", input_modalities=TEXT_IMAGE)
+ENDPOINTS["or/flash"] = dict(_OR_GEMINI, model_name="google/gemini-3-flash-preview",
+                             reasoning={"enabled": False}, family="flash")
+ENDPOINTS["or/think"] = dict(_OR_GEMINI, model_name="google/gemini-3-flash-preview",
+                             reasoning={"enabled": True}, family="think")
+ENDPOINTS["or/lite"] = dict(_OR_GEMINI, model_name="google/gemini-2.5-flash-lite",
+                            reasoning={"enabled": False}, family="lite")
+ENDPOINTS["or/lite-preview"] = dict(_OR_GEMINI, model_name="google/gemini-3.5-flash-lite",
+                                    reasoning={"effort": "minimal"}, family="lite-preview")
+ENDPOINTS["or/gemini-flash-latest"] = dict(_OR_GEMINI, model_name="~google/gemini-flash-latest",
+                                           reasoning={"enabled": False}, family="gemini-flash-latest")
+ENDPOINTS["google-csjiangyj/gemini-3.8-flash:high"] = dict(
+    model_name="gemini-3.8-flash-high", protocol="openai-responses", channel="cpa",
+    max_tokens=65536, pricing=_pricing_gemini_flash, input_modalities=TEXT_IMAGE,
+    family="gemini-3.8-flash",
+)
+
+# OpenRouter 通用模型
+ENDPOINTS["auto"] = dict(model_name="openrouter/auto", protocol="openai-chat-completions",
+                         channel="openrouter", reasoning={"enabled": True},
+                         input_modalities=TEXT_IMAGE, family="auto")
+ENDPOINTS["haiku"] = dict(model_name="anthropic/claude-haiku-5.5",
+                          protocol="openai-chat-completions", channel="openrouter",
+                          reasoning={"effort": "none"}, max_tokens=128000,
+                          pricing=_pricing_haiku, pricing_cache_write_tokens=True,
+                          input_modalities=TEXT_IMAGE, family="haiku")
+ENDPOINTS["ling"] = dict(model_name="inclusionai/ling-3.0-flash",
+                         protocol="openai-chat-completions", channel="openrouter",
+                         reasoning={"enabled": False}, input_modalities=TEXT_ONLY, family="ling")
+ENDPOINTS["glm53f"] = dict(model_name="z-ai/glm-5.3-flash", protocol="openai-chat-completions",
+                           channel="openrouter", reasoning={"enabled": True}, max_tokens=131072,
+                           pricing=_pricing_glm53f, input_modalities=TEXT_IMAGE, family="glm53f")
+ENDPOINTS["qwen38f"] = dict(model_name="qwen/qwen3.8-flash", protocol="openai-chat-completions",
+                            channel="openrouter", reasoning={"enabled": True}, max_tokens=131072,
+                            pricing=_pricing_qwen38f, input_modalities=TEXT_IMAGE, family="qwen38f")
+ENDPOINTS["spark"] = dict(model_name="meta/muse-spark-1.2-contributor",
+                          protocol="openai-chat-completions", channel="openrouter",
+                          reasoning={"enabled": True}, max_tokens=384000,
+                          pricing=_pricing_spark, input_modalities=TEXT_IMAGE, family="spark")
+
+# OpenRouter 图像生成模型
+for _nick, _upstream in (
+    ("flux-klein", "black-forest-labs/flux.2-klein-4b"),
+    ("flux-pro", "black-forest-labs/flux.2-pro"),
+    ("seedream", "bytedance-seed/seedream-4.5"),
+    ("gemini-flash-image", "google/gemini-2.5-flash-image"),
+    ("gemini-flash-image-2", "google/gemini-3.1-flash-image-preview"),
+):
+    ENDPOINTS[_nick] = dict(openrouter_model_name=_upstream,
+                            protocol="openai-chat-completions", channel="openrouter",
+                            reasoning={"enabled": False}, input_modalities=TEXT_IMAGE,
+                            output_modalities=IMAGE_OUTPUT, family=_nick)
+
+# Codex Images API 端点
+for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
+    for _model in ("gpt-image-2.6-sunburst", "gpt-image-2.6-flare"):
+        ENDPOINTS[f"{_acct}/{_model}"] = dict(
+            model_name=_model, protocol="openai-images", channel=_acct,
+            input_modalities=TEXT_IMAGE, output_modalities=IMAGE_ONLY, family=_model,
+        )
+
+# ── 路由 ──────────────────────────────────────────────────────────────
+ROUTES: dict[str, dict] = {
+    # dsf 是唯一真值：完整顺序、时段、手动覆盖都只改这里。
+    "dsf": {
+        "schedule": {
+            "_default":    ["or-pi/dsf", "or-ali/dsf", "ds/flash"],
+            "22:00-08:00": ["or-ali/dsf", "or-pi/dsf", "ds/flash"],
+        },
+        "variants": True,
+    },
+    # or/dsf 是投影：取 dsf 当前槽位的 OpenRouter 端点，保持原顺序。
+    "or/dsf": {"derived_from": "dsf", "where": {"channel": "openrouter"}},
+    "luna": {"schedule": {"_default": ["codex-jyjcx/luna", "or/luna"]}, "variants": True},
+    "codex/luna": {"schedule": {"_default": ["codex-current/luna"]}, "variants": True},
+    "codex/luna-fast": {"schedule": {"_default": ["codex-current/luna-fast"]}, "variants": True},
+    "gpt-image-2.6-flare": {"schedule": {"_default": [
+        "codex-current/gpt-image-2.6-flare", "codex-jyjcx/gpt-image-2.6-flare",
+        "codex-zdevin/gpt-image-2.6-flare"]}},
+    "gpt-image-2.6-sunburst": {"schedule": {"_default": [
+        "codex-current/gpt-image-2.6-sunburst", "codex-jyjcx/gpt-image-2.6-sunburst",
+        "codex-zdevin/gpt-image-2.6-sunburst"]}},
+}
+
+# ── 变体 ──────────────────────────────────────────────────────────────
+# 只有 reasoning effort；`:or` 之类的历史后缀不是变体，走别名。
+VARIANTS: dict[str, dict] = {
+    "none":    {"reasoning": {"effort": "none"}},
+    "minimal": {"reasoning": {"effort": "low"}},
+    "low":     {"reasoning": {"effort": "low"}},
+    "medium":  {"reasoning": {"effort": "medium"}},
+    "high":    {"reasoning": {"effort": "high"}},
+    "xhigh":   {"reasoning": {"effort": "xhigh"}},
+    "max":     {"reasoning": {"effort": "max"}},
+}
+
+# ── 别名 ──────────────────────────────────────────────────────────────
+ALIASES: dict[str, str] = {
+    "ds/f": "ds/flash",
+    "dsv4f": "dsf",
+    "kilo": "dsf",
+    "or/dsv4f": "or/dsf",
+    "luna-fast": "codex/luna-fast",
+    # `:or` 历史命名 → `or/` 规范名
+    "flash:or": "or/flash",
+    "think:or": "or/think",
+    "lite:or": "or/lite",
+    "lite-preview:or": "or/lite-preview",
+    # Antigravity Gemini 3.8 Flash 链路
+    "gemini-flash": "gemini-3.8-flash",
+    "gemini-3.8-flash": "google/gemini-3.8-flash",
+    "google/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash",
+    "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
+    # 短名
+    "glmf": "glm53f",
+    "qwenf": "qwen38f",
+    # 图像兼容名
+    "nano-banano": "gemini-flash-image",
+    "nano-banano-2": "gemini-flash-image-2",
+    "nano-banana": "gemini-flash-image",
+    "nano-banana-2": "gemini-flash-image-2",
+    "gpt-image-2": "gpt-image-2.6-flare",
+    "gpt-image-2-codex": "gpt-image-2.6-flare",
+    "codex/gpt-image-2": "gpt-image-2.6-flare",
+    "openai/gpt-image-2": "gpt-image-2.6-flare",
+    "codex/gpt-image-2.6-flare": "gpt-image-2.6-flare",
+    "codex/gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+    "openai/gpt-image-2.6-flare": "gpt-image-2.6-flare",
+    "openai/gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+}
+
+
+# ── 基础工具 ──────────────────────────────────────────────────────────
+def resolve_alias(name: str, max_depth: int = 10) -> str:
+    seen = set()
+    while name in ALIASES and name not in seen and max_depth > 0:
+        seen.add(name)
+        name = ALIASES[name]
+        max_depth -= 1
+    return name
+
+
+def matches(endpoint: dict, where: dict) -> bool:
+    for key, expected in where.items():
+        if endpoint.get(key) != expected:
+            return False
+    return True
+
+
+def schedule_of(route_name: str, route: dict) -> dict:
+    """路由的时段表；运行时覆盖优先（由 dynamic_config 在调用前处理）。"""
+    return route.get("schedule") or {}
+
+
+def view_names(route: dict, now: str | None = None) -> list[str]:
+    parent = ROUTES[route["derived_from"]]
+    names = schedule_of(route["derived_from"], parent).get("_default", [])
+    return [n for n in names if matches(ENDPOINTS[n], route["where"])]
+
+
+def endpoints_of_channel(channel: str) -> list[str]:
+    return [name for name, ep in ENDPOINTS.items() if ep.get("channel") == channel]
+
+
+def public_model_names() -> list[str]:
+    names = [n for n, ep in ENDPOINTS.items() if not ep.get("internal")]
+    names += list(ROUTES)
+    names += list(ALIASES)
+    seen, out = set(), []
+    for name in names:
+        if name not in seen:
+            out.append(name)
+            seen.add(name)
+    return out
+
+
+def _legacy_cfg(ep: dict) -> dict:
+    out = {k: v for k, v in ep.items() if k not in ("provider", "family", "variants")}
+    if out.get("channel") == "openrouter" and "proxy" not in out:
+        out["proxy"] = model_proxy(out.get("model_name") or out.get("openrouter_model_name") or "")
+    return out
+
+
+def _overlay(cfg: dict, overlay: dict) -> dict:
+    out = dict(cfg)
+    if "reasoning" in overlay:
+        out["reasoning"] = dict(overlay["reasoning"])
+    return out
+
+
+def _union_modalities(names: list[str], field: str, default: tuple) -> list:
+    out: list = []
+    for n in names:
+        for m in ENDPOINTS[n].get(field) or default:
+            if m not in out:
+                out.append(m)
+    return out or list(default)
+
+
+def legacy_model_configs() -> dict[str, dict]:
+    """物化旧 `MODEL_CONFIGS` 视图，兼容元信息/测试/过渡期代码。"""
+    out: dict[str, dict] = {}
+    for name, ep in ENDPOINTS.items():
+        cfg = _legacy_cfg(ep)
+        out[name] = cfg
+        if ep.get("variants"):
+            for variant, overlay in VARIANTS.items():
+                out[f"{name}:{variant}"] = _overlay(cfg, overlay)
+    for name, route in ROUTES.items():
+        if "schedule" in route:
+            cands = list(route["schedule"].get("_default") or [])
+            base = {
+                "candidates": cands,
+                "input_modalities": _union_modalities(cands, "input_modalities", TEXT_ONLY),
+                "output_modalities": _union_modalities(cands, "output_modalities", ("text",)),
+            }
+            out[name] = base
+            if route.get("variants"):
+                for variant, overlay in VARIANTS.items():
+                    out[f"{name}:{variant}"] = {**base, **overlay}
+        else:
+            cands = view_names(route)
+            out[name] = {
+                "candidates": cands,
+                "input_modalities": _union_modalities(cands, "input_modalities", TEXT_ONLY),
+                "output_modalities": _union_modalities(cands, "output_modalities", ("text",)),
+            }
+    # 别名兼容：让旧名字在 MODEL_CONFIGS 里仍可查到目标配置（含变体条目）。
+    for alias in ALIASES:
+        target = resolve_alias(alias)
+        if target in out:
+            out[alias] = dict(out[target])
+            for variant in VARIANTS:
+                key = f"{target}:{variant}"
+                if key in out:
+                    out[f"{alias}:{variant}"] = dict(out[key])
+    return out
+
+
+def validate() -> None:
+    """启动校验：名字唯一、引用存在、路由只含同族端点、投影只指向普通路由。"""
+    for name, ep in ENDPOINTS.items():
+        if "channel" not in ep and not ("base_url" in ep and "api_key" in ep):
+            raise ValueError(f"端点 {name} 未声明 channel 或内联 base_url/api_key")
+    for name, route in ROUTES.items():
+        if name in ENDPOINTS:
+            raise ValueError(f"{name} 同时是端点与路由")
+        if "derived_from" in route:
+            parent_name = route["derived_from"]
+            parent = ROUTES.get(parent_name)
+            if not parent or "schedule" not in parent:
+                raise ValueError(f"投影 {name} 的父路由无效: {parent_name}")
+            if "schedule" in route or "reasoning" in route or "max_tokens" in route:
+                raise ValueError(f"投影 {name} 不能声明 schedule/reasoning/max_tokens")
+            if not view_names(route):
+                raise ValueError(f"投影 {name} 在 _default 槽位结果为空")
+            continue
+        families = {ENDPOINTS[n].get("family") for n in route.get("schedule", {}).get("_default", [])}
+        if None in families or len(families) != 1:
+            raise ValueError(f"路由 {name} 的端点缺失或跨族: {sorted(map(str, families))}")
+        for slot, names in route["schedule"].items():
+            for n in names:
+                if n not in ENDPOINTS:
+                    raise ValueError(f"路由 {name} 引用了未知端点: {n}")
+                if ENDPOINTS[n].get("family") not in families:
+                    raise ValueError(f"路由 {name} 槽位 {slot} 混入其它模型族: {n}")
+    for alias, target in ALIASES.items():
+        if alias in ENDPOINTS or alias in ROUTES:
+            raise ValueError(f"别名 {alias} 与实体重名")
+        if resolve_alias(alias) == alias and target not in ENDPOINTS and target not in ROUTES:
+            raise ValueError(f"别名 {alias} 指向未知目标: {target}")
+    # 循环别名
+    for alias in ALIASES:
+        seen, cur = set(), alias
+        while cur in ALIASES:
+            if cur in seen:
+                raise ValueError(f"别名循环: {alias}")
+            seen.add(cur)
+            cur = ALIASES[cur]
+
+
+validate()

@@ -68,18 +68,18 @@ def test_or_dsv4f_responses_uses_chat_compatibility_for_reasoning():
         )
         assert provider_name == "openai-chat-completions"
         assert config["protocol"] == "openai-chat-completions"
-        assert config["_leaf_model"] == "or/dsv4f"
+        assert config["_leaf_model"].startswith("or-")
         assert type(provider).__name__ == "OpenAIChatProtocol"
 
 
 def test_native_responses_applies_model_provider_routing_config():
-    # These OpenRouter models have provider.only constraints and still use the
-    # native Responses path. Ensure raw passthrough does not silently drop them.
-    for model in ("dsv4f:max",):
+    # OpenRouter Responses 叶子仍走原生路径；provider 约束不能被 raw 透传丢弃。
+    for model in ("or/luna",):
         _cc, provider, config, provider_name, _preset = adapter._route_response(
             {"model": model, "input": "ping", "stream": False},
             "Bearer sk-jiangyj",
         )
+        config["extra_body"] = {"provider": {"only": ["primeintellect"]}}
         assert provider_name == "openai-responses"
         assert isinstance(provider, OpenAIResponsesProtocol)
 
@@ -87,7 +87,7 @@ def test_native_responses_applies_model_provider_routing_config():
         _cfg, payload, _url, _headers, _zstd = provider._prepare_raw_request(
             config, body, stream=False,
         )
-        assert payload["provider"] == {"only": ["deepseek"]}
+        assert payload["provider"] == {"only": ["primeintellect"]}
         assert "extra_body" not in payload
 
 

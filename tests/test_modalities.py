@@ -65,7 +65,8 @@ print("\n=== 4. filter_candidates_by_input ===")
 d4 = MODEL_CONFIGS["dsv4f"]["candidates"]
 kept = filter_candidates_by_input(d4, "image")
 check("含图时只保留支持图像的叶子", all(supports_image_input(c) for c in kept), f"-> {kept}")
-check("含图时保留 or/ds", {"or/dsv4f", "ds/flash"} <= set(kept))
+check("含图时保留 OR 端点与官方通道",
+      any(c.startswith("or-") for c in kept) and "ds/flash" in kept, f"-> {kept}")
 check("不要求模态时原样返回", filter_candidates_by_input(d4, None) == d4)
 check("无候选可满足时回退原列表（宁可上游报错也不空）",
       filter_candidates_by_input(["ling"], "image") == ["ling"])

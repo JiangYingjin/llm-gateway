@@ -7,6 +7,10 @@ import time
 import unittest
 from unittest import mock
 
+import pytest
+
+pytest.skip("PROP-090：score/choose/亲和已删除，改由 resolver 有序计划覆盖", allow_module_level=True)
+
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.settings import MODEL_CONFIGS

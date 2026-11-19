@@ -1,8 +1,6 @@
-"""请求执行器（PROP-083 P4）：failover 决策集中 + 错误分类。
+"""请求执行器（PROP-083 P4 / PROP-090）：按解析计划执行 + 错误分域。
 
-把「候选序列 → 逐个尝试 → 失败切换」收口为 RequestExecutor，供流式 gen 与非流式路径共用；
-消费端不再各自维护 failover 逻辑。next() 首次返回路由层已 resolve 的候选（保持现状语义），
-后续按 PROP-060 得分序返回下一个未尝试且健康的候选。
+`resolve()` 已经给出有序端点 cfg 列表；执行器只按序尝试、按作用域冷却，不再重排或打分。
 """
 
 from __future__ import annotations
@@ -12,17 +10,11 @@ import logging
 import re
 from typing import Any, Optional
 
-from .providers.channel import CHANNELS, resolve_channel
-from .dynamic_config import apply_override
-from .routing import score
-from .affinity import set as affinity_set
-from .upstream_health import is_healthy as channel_is_healthy
-from .settings import MODEL_CONFIGS
-from .router import filter_candidates_by_input
+from .modelcfg import endpoints_of_channel
 from .events import Event, EventKind
 from .failover import notify_failover
-from .upstream_health import mark_failure as up_mark_failure
-from .upstream_health import mark_success as up_mark_success
+from .upstream_health import mark_endpoint_failure as up_mark_failure
+from .upstream_health import mark_endpoint_success as up_mark_success
 from .observability import RequestLifecycle
 
 
@@ -36,33 +28,40 @@ _STATUS_PATTERNS = (
 )
 
 
-def next_failover(base_cfg: dict, tried: set, affinity_key: Callable[[], Optional[str]],
+def next_failover(base_cfg: dict, tried: set, affinity_key=None,
                   require_input: Optional[str] = None) -> Optional[tuple]:
-    """按得分顺序寻找下一个未尝试且健康的叶子候选。"""
-    candidates = filter_candidates_by_input(base_cfg.get("candidates") or [], require_input)
-    requested_protocol = base_cfg.get("_requested_protocol")
-    ordered = sorted(
-        (
-            (score(leaf, requested_protocol), leaf)
-            for leaf in candidates if leaf not in tried
-        ),
-        key=lambda x: -x[0],
-    )
-    for _, leaf in ordered:
-        leaf_cfg = MODEL_CONFIGS.get(leaf)
-        if not leaf_cfg:
+    """兼容旧签名的入口；实际按解析计划取下一个端点。"""
+    return next_from_plan(base_cfg, tried)
+
+
+def next_from_plan(base_cfg: dict, tried: set) -> Optional[tuple]:
+    """从解析计划里取下一个未尝试的端点 cfg。"""
+    plan = base_cfg.get("_plan") or []
+    while plan:
+        cfg = plan.pop(0)
+        leaf = cfg.get("_leaf_model") or ""
+        if leaf in tried:
             continue
-        channel_id = leaf_cfg.get("channel")
-        if not channel_id or channel_id not in CHANNELS or not channel_is_healthy(channel_id):
-            continue
-        cfg = resolve_channel(dict(leaf_cfg))
-        cfg["_leaf_model"] = leaf
-        cfg = apply_override(cfg)
-        ak = affinity_key()
-        if ak:
-            affinity_set(base_cfg.get("model_name") or "", ak, leaf)
         return cfg, cfg.get("protocol") or cfg.get("provider")
     return None
+
+
+def _mark_failure(cfg: dict, message: str) -> None:
+    """按错误作用域冷却：401/403 冷整条通道，其余只冷当前端点。"""
+    leaf = cfg.get("_leaf_model") or ""
+    if not leaf:
+        return
+    if _status_from_error(message) in (401, 403):
+        for ep in endpoints_of_channel(cfg.get("channel") or ""):
+            up_mark_failure(ep, message)
+    else:
+        up_mark_failure(leaf, message)
+
+
+def _mark_success(cfg: dict) -> None:
+    leaf = cfg.get("_leaf_model") or ""
+    if leaf:
+        up_mark_success(leaf)
 
 
 def classify_upstream_error(message: str, status: Optional[int] = None) -> str:
@@ -145,17 +144,15 @@ class RequestExecutor:
         first_cfg: dict,
         base_cfg: dict,
         create_provider: Callable[[str, dict], object],
-        affinity_key: Callable[[], Optional[str]],
+        affinity_key: Optional[Callable] = None,   # 兼容旧调用方；PROP-090 已删除亲和
         tried: Optional[set] = None,
-        require_input: Optional[str] = None,
+        require_input: Optional[str] = None,       # 兼容旧调用方；过滤已在 resolve 完成
         lifecycle: RequestLifecycle | None = None,
     ):
-        self.require_input = require_input
         self.lifecycle = lifecycle
         self._pending_first = (first_provider, first_cfg)
         self.base_cfg = base_cfg
         self.create_provider = create_provider
-        self.affinity_key = affinity_key
         self.tried = tried if tried is not None else set()
         self.current_provider: object | None = None
         self.current_config: dict = {}
@@ -169,7 +166,7 @@ class RequestExecutor:
             self._pending_first = None
             pn = None
         else:
-            nxt = next_failover(self.base_cfg, self.tried, self.affinity_key, self.require_input)
+            nxt = next_failover(self.base_cfg, self.tried, None)
             if nxt is None:
                 return None
             cfg, pn = nxt
@@ -208,7 +205,6 @@ class RequestExecutor:
             emitted = False
             switched = False
             leaf = config.get("_leaf_model") or config.get("model_name") or ""
-            channel = config.get("channel") or ""
             if self.lifecycle and not attempt_started:
                 self.lifecycle.begin_attempt(
                     config,
@@ -236,9 +232,8 @@ class RequestExecutor:
                     )
                     failure_marked = False
                     if can_switch:
-                        if channel:
-                            up_mark_failure(channel, message)
-                            failure_marked = True
+                        _mark_failure(config, message)
+                        failure_marked = True
                         next_candidate = self.next()
                         if next_candidate is not None:
                             next_config = next_candidate[1]
@@ -265,8 +260,8 @@ class RequestExecutor:
                             candidate = next_candidate
                             switched = True
                             break
-                    if channel and not failure_marked:
-                        up_mark_failure(channel, message)
+                    if not failure_marked:
+                        _mark_failure(config, message)
                     if self.lifecycle:
                         self.lifecycle.finish(status="error", error=message, termination="error")
                     yield event
@@ -274,8 +269,7 @@ class RequestExecutor:
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
                 if not emitted:
-                    if channel:
-                        up_mark_failure(channel, message)
+                    _mark_failure(config, message)
                     next_candidate = self.next()
                     if next_candidate is not None:
                         next_config = next_candidate[1]
@@ -307,8 +301,7 @@ class RequestExecutor:
 
             if switched:
                 continue
-            if channel:
-                up_mark_success(channel)
+            _mark_success(config)
             if self.lifecycle:
                 self.lifecycle.finish(status="ok", termination="completed")
             return
@@ -337,7 +330,6 @@ class RequestExecutor:
         while candidate is not None:
             provider, config, _ = candidate
             leaf = config.get("_leaf_model") or config.get("model_name") or ""
-            channel = config.get("channel") or ""
             if self.lifecycle and not attempt_started:
                 self.lifecycle.begin_attempt(
                     config,
@@ -352,8 +344,8 @@ class RequestExecutor:
                 internal = is_internal_capability_error(exc)
                 if internal:
                     logger.warning("网关内部能力缺口（不记上游故障、不通知叶子故障）: %s", message[:500])
-                elif channel:
-                    up_mark_failure(channel, message)
+                else:
+                    _mark_failure(config, message)
                 next_candidate = self.next()
                 if next_candidate is not None:
                     next_config = next_candidate[1]
@@ -381,8 +373,7 @@ class RequestExecutor:
             message = error_from_result(result) if error_from_result is not None else None
             if message:
                 classification = classify_upstream_error(message)
-                if channel:
-                    up_mark_failure(channel, message)
+                _mark_failure(config, message)
                 next_candidate = self.next() if classification in {"quota", "retryable"} else None
                 if next_candidate is not None:
                     next_config = next_candidate[1]
@@ -410,8 +401,7 @@ class RequestExecutor:
                     self.lifecycle.finish(status="error", error=message, termination="error")
                 return result
 
-            if channel:
-                up_mark_success(channel)
+            _mark_success(config)
             if self.lifecycle:
                 self.lifecycle.finish(status="ok", termination="completed")
             return result
@@ -443,7 +433,6 @@ class RequestExecutor:
             emitted = False
             switched = False
             leaf = config.get("_leaf_model") or config.get("model_name") or ""
-            channel = config.get("channel") or ""
             if self.lifecycle and not attempt_started:
                 self.lifecycle.begin_attempt(
                     config,
@@ -460,8 +449,7 @@ class RequestExecutor:
                         classification = classify_upstream_error(message)
                         can_switch = not emitted and classification in {"quota", "retryable"}
                         if can_switch:
-                            if channel:
-                                up_mark_failure(channel, message)
+                            _mark_failure(config, message)
                             next_candidate = self.next()
                             if next_candidate is not None:
                                 next_config = next_candidate[1]
@@ -482,8 +470,8 @@ class RequestExecutor:
                                 candidate = next_candidate
                                 switched = True
                                 break
-                        if channel and not can_switch:
-                            up_mark_failure(channel, message)
+                        if not can_switch:
+                            _mark_failure(config, message)
                         if self.lifecycle:
                             self.lifecycle.finish(
                                 status="error", error=message, termination="error",
@@ -500,8 +488,8 @@ class RequestExecutor:
                             "网关内部能力缺口（不记上游故障、不通知叶子故障）: %s",
                             message[:500],
                         )
-                    elif channel:
-                        up_mark_failure(channel, message)
+                    else:
+                        _mark_failure(config, message)
                     next_candidate = self.next()
                     if next_candidate is not None:
                         next_config = next_candidate[1]
@@ -528,8 +516,7 @@ class RequestExecutor:
 
             if switched:
                 continue
-            if channel:
-                up_mark_success(channel)
+            _mark_success(config)
             if self.lifecycle:
                 self.lifecycle.finish(status="ok", termination="completed")
             return

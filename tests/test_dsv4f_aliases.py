@@ -25,7 +25,7 @@ def route(model: str):
 @pytest.mark.parametrize(
     ("alias", "target"),
     [
-        ("or/dsf", "or/dsv4f"),
+        ("or/dsv4f", "or/dsf"),
         # 2026-11-19 全量停用 ark / oc：ark-*/dsf 与 oc/dsf 别名一并移除。
     ],
 )
@@ -34,25 +34,25 @@ def test_namespaced_dsf_aliases_resolve_to_expected_targets(alias, target):
     assert resolve_alias(alias) == target
 
 
-def test_kilo_alias_chains_through_dsf_to_dsv4f():
+def test_kilo_alias_chains_through_dsf():
     assert MODEL_ALIASES["kilo"] == "dsf"
-    assert MODEL_ALIASES["dsf"] == "dsv4f"
-    assert resolve_alias("kilo") == "dsv4f"
+    assert MODEL_ALIASES["dsv4f"] == "dsf"
+    assert resolve_alias("kilo") == "dsf"
 
 
 @pytest.mark.parametrize(
-    ("alias", "target", "channel"),
+    ("alias", "channel"),
     [
-        ("or/dsf", "or/dsv4f", "openrouter"),
+        ("or/dsv4f", "openrouter"),
         # 2026-11-19 全量停用 ark / oc：对应别名不再注册。
     ],
 )
-def test_namespaced_alias_routes_to_the_same_leaf(alias, target, channel):
+def test_namespaced_alias_routes_to_the_same_leaf(alias, channel):
     _, config, _, _, _ = route(alias)
 
-    assert config["_leaf_model"] == target
+    assert config["_leaf_model"] in ("or-pi/dsf", "or-ali/dsf")
     assert config["channel"] == channel
-    assert config["pricing"] is MODEL_CONFIGS[target]["pricing"]
+    assert config["pricing"] is MODEL_CONFIGS[config["_leaf_model"]]["pricing"]
 
 
 def test_v1_models_lists_short_aliases_with_target_metadata():
@@ -76,39 +76,19 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         assert alias_entry == entries[target]
 
 
-def test_alias_max_tokens_only_tightens_leaf_limit(monkeypatch):
-    """别名 384000 不能放宽叶子 130000，否则 OpenRouter 过滤掉固定的供应商。
-
-    provider.order 可能被 Redis 运行时覆盖（provider-order set），本测试只验证
-    settings.py 的静态默认，故先屏蔽动态覆盖，避免线上覆盖导致单测失败。
-    """
-    monkeypatch.setattr("gateway.dynamic_config.get_override", lambda *a, **k: None)
-    alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["or/dsv4f"]}
+def test_provider_endpoint_pins_only_and_uses_endpoint_cap():
+    """provider 端点硬钉 only；max_tokens 由端点能力决定，不再有路由级 min 合并。"""
+    alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["or-pi/dsf"]}
 
     merged, _ = resolve_and_merge(alias_cfg, lambda: None)
 
-    assert merged["_leaf_model"] == "or/dsv4f"
-    assert merged["max_tokens"] == MODEL_CONFIGS["or/dsv4f"]["max_tokens"] == 130000
+    assert merged["_leaf_model"] == "or-pi/dsf"
+    assert merged["max_tokens"] == MODEL_CONFIGS["or-pi/dsf"]["max_tokens"] == 131072
     assert merged["extra_body"]["provider"] == {
-        "order": ["deepseek", "alibaba", "together", "primeintellect"],
-        "allow_fallbacks": False,
+        "only": ["primeintellect"], "allow_fallbacks": False,
     }
 
 
-def test_alias_max_tokens_still_applies_without_leaf_limit():
-    """叶子未声明上限时，别名上限仍然生效（不让 min 把旧行为一并砍掉）。"""
-    leaf = {**MODEL_CONFIGS["or/dsv4f"]}
-    leaf.pop("max_tokens")
-    configs = dict(MODEL_CONFIGS)
-    configs["test/no-limit"] = leaf
-    import gateway.router as router_module
-
-    original = router_module.MODEL_CONFIGS
-    router_module.MODEL_CONFIGS = configs
-    try:
-        alias_cfg = {**MODEL_CONFIGS["dsv4f"], "candidates": ["test/no-limit"]}
-        merged, _ = resolve_and_merge(alias_cfg, lambda: None)
-    finally:
-        router_module.MODEL_CONFIGS = original
-
-    assert merged["max_tokens"] == MODEL_CONFIGS["dsv4f"]["max_tokens"]
+def test_or_view_projects_dsf_openrouter_endpoints():
+    """or/dsf 是 dsf 的投影：只保留 OpenRouter 端点，顺序不变。"""
+    assert MODEL_CONFIGS["or/dsf"]["candidates"] == ["or-pi/dsf", "or-ali/dsf"]

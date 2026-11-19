@@ -139,25 +139,19 @@ def test_audit_records_changes(monkeypatch):
     assert actions[:2] == ["reset", "set"]
 
 
-def test_resolve_and_merge_applies_override(monkeypatch):
-    """集成契约：路由层合并完通道后，覆盖必须已经生效。"""
-    from gateway.settings import MODEL_CONFIGS
-    import gateway.router as router_mod
+def test_resolve_uses_route_override(monkeypatch):
+    """集成契约：resolver 读取 cfg:route 覆盖，视图随之投影。"""
+    import gateway.resolver as resolver_mod
 
-    rd = FakeRedis()
-    monkeypatch.setattr(dc, "rd", rd)
-    leaf = "test/override-leaf"
-    monkeypatch.setitem(MODEL_CONFIGS, leaf, {
-        "model_name": "deepseek/deepseek-v4.1-flash-1017",
-        "protocol": "openai-chat-completions",
-        "channel": "openrouter",
-        "extra_body": {"provider": {"order": ["primeintellect"], "allow_fallbacks": False}},
-    })
-    dc.set_override(leaf, ["deepseek", "together"], by="tester")
+    monkeypatch.setattr(
+        resolver_mod.dyn, "get_route_schedule",
+        lambda route, now=None: (
+            {"_default": ["ds/flash", "or-pi/dsf"]} if route == "dsf" else None
+        ),
+    )
 
-    cfg = dict(MODEL_CONFIGS[leaf])
-    cfg["_leaf_model"] = leaf
-    merged, _pn = router_mod.resolve_and_merge(cfg, lambda: None)
+    plan = resolver_mod.resolve("dsf", now=0)
+    assert [c["_leaf_model"] for c in plan][:2] == ["ds/flash", "or-pi/dsf"]
 
-    assert merged["extra_body"]["provider"]["order"] == ["deepseek", "together"]
-    assert merged["_config_override"]["leaf"] == leaf
+    projected = resolver_mod.resolve("or/dsf", now=0)
+    assert [c["_leaf_model"] for c in projected] == ["or-pi/dsf"]

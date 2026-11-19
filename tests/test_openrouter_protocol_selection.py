@@ -54,15 +54,13 @@ def test_or_dsv4f_leaf_responses_preference_wins_over_dual_protocol():
 
 def test_strategy_alias_keeps_leaf_responses_preference():
     """策略别名（kilo→dsv4f）先选叶子再选协议，不得丢失叶子声明。"""
-    cfg = dict(MODEL_CONFIGS["dsv4f"])
-    cfg["_leaf_model"] = "dsv4f"
-    cfg["candidates"] = ["or/dsv4f"]
+    cfg = {"candidates": ["or-pi/dsf"]}
 
     resolved, protocol = resolve_and_merge(
         cfg, affinity_key=lambda: None, requested_protocol="openai-responses",
     )
 
-    assert resolved["_leaf_model"] == "or/dsv4f"
+    assert resolved["_leaf_model"] == "or-pi/dsf"
     assert protocol == "openai-chat-completions"
     assert resolved["protocol"] == "openai-chat-completions"
 
@@ -77,10 +75,9 @@ def test_chat_max_completion_tokens_is_forwarded_and_capped_by_leaf():
         "Bearer sk-jiangyj",
     )
 
-    with mock.patch("gateway.router.choose", return_value=("or/dsv4f", "test")):
-        _provider, config, _provider_name, _preset = request._route_request(
-            request.messages, False, request._extract_request_params(),
-        )
+    _provider, config, _provider_name, _preset = request._route_request(
+        request.messages, False, request._extract_request_params(),
+    )
 
-    assert config["_leaf_model"] == "or/dsv4f"
+    assert config["_leaf_model"].startswith("or-")
     assert config["max_tokens"] == 16384

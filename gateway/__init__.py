@@ -40,8 +40,12 @@ async def list_models(request):
     seen = set()
     models = []
     for mid in [*JCHAT_CATALOG["models"], *MODEL_ALIASES, *MODEL_CONFIGS]:
-        if mid not in seen:
-            models.append(_model_entry(mid)); seen.add(mid)
+        if mid in seen:
+            continue
+        # PROP-090：内部端点（如 or-pi/dsf）可按名调用，但不对外列出。
+        if (MODEL_CONFIGS.get(mid) or {}).get("internal"):
+            continue
+        models.append(_model_entry(mid)); seen.add(mid)
     return JSONResponse({"object": "list", "data": models})
 
 

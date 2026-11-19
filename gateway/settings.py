@@ -765,6 +765,15 @@ def reasoning_of(model_key: str) -> dict:
     return out
 
 
+# ── PROP-090：modelcfg 成为唯一真值 ─────────────────────────────────
+# 旧 MODEL_CONFIGS/MODEL_ALIASES 仅作为物化兼容视图（元信息/测试/过渡期代码）；
+# 新解析路径（resolver.py）只读 modelcfg.ENDPOINTS / ROUTES / VARIANTS / ALIASES。
+from . import modelcfg as _modelcfg  # noqa: E402
+
+MODEL_CONFIGS = _modelcfg.legacy_model_configs()
+MODEL_ALIASES = _modelcfg.ALIASES
+
+
 # 启动校验：模型路由候选必须是已注册叶子模型；叶子必须显式声明通道。
 
 # 启动校验（PROP-070）：叶子（无 candidates）必须显式通道——channel 引用、内联 base_url/api_key，二选一，

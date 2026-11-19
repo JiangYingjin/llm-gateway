@@ -20,9 +20,7 @@ from .settings import (
     resolve_alias,
 )
 from .providers.channel import resolve_channel
-from .dynamic_config import apply_override, get_schedule_weights
-from .routing import choose
-from .affinity import set as affinity_set
+from .resolver import is_registered, resolve
 
 
 @dataclass(frozen=True)
@@ -95,48 +93,59 @@ def _leaf_responses_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) 
     return pref
 
 
-def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
+def resolve_and_merge(cfg: dict, affinity_key: Optional[Callable] = None,
                       require_input: Optional[str] = None,
                       requested_protocol: Optional[str] = None) -> tuple:
-    """从叶子候选选择一个叶子并返回其可执行配置。"""
-    candidates = cfg.get("candidates")
-    if not candidates:
-        # 直接使用的叶子也必须展开命名通道；否则通道声明的双协议不会参与选择，
-        # 如 OpenRouter 的 Responses 请求会错误地沿用模型配置中的 Chat 默认协议。
-        cfg = resolve_channel(cfg)
-        pn = _select_protocol(cfg, _leaf_responses_protocol(cfg, requested_protocol))
-        cfg["protocol"] = pn
-        return apply_override(cfg), pn
-    candidates = filter_candidates_by_input(candidates, require_input)
-    model = cfg.get("model_name") or ""
-    ak = affinity_key()
-    # 别名级权重：静态配置（cfg["weights"]）+ 当前时段的 schedule 覆盖。
-    weights = dict(cfg.get("weights") or {})
-    alias = cfg.get("_leaf_model") or ""
-    if alias:
-        weights.update(get_schedule_weights(alias))
-    chosen, reason = choose(candidates, model, ak, requested_protocol, weights)
-    leaf_cfg = dict(MODEL_CONFIGS[chosen])
-    for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
-        if key not in cfg:
-            continue
-        if key == "max_tokens":
-            # 策略别名的 max_tokens 是策略级上限；叶子上限是具体上游能力上限。
-            # 同时存在时取较小值，避免策略层放宽叶子上限，使上游端点不再兼容请求。
-            leaf_cfg[key] = min(cfg[key], leaf_cfg.get(key, cfg[key]))
-        else:
-            leaf_cfg[key] = cfg[key]
-    leaf_cfg["_leaf_model"] = chosen
-    leaf_cfg["candidates"] = list(candidates)
-    leaf_cfg["routing_reason"] = reason
-    if requested_protocol:
-        leaf_cfg["_requested_protocol"] = requested_protocol
-    if ak:
-        affinity_set(model, ak, chosen)
-    leaf_cfg = resolve_channel(leaf_cfg)
-    pn = _select_protocol(leaf_cfg, _leaf_responses_protocol(leaf_cfg, requested_protocol))
-    leaf_cfg["protocol"] = pn
-    return apply_override(leaf_cfg), pn
+    """兼容入口：名字 → resolver 计划首项。
+
+    `affinity_key` 仅为旧调用方保留，已不参与选择（PROP-090 删除会话亲和）。
+    名字取 `_route_model` / `_leaf_model`；无法解析时退回旧式直接叶子展开。
+    """
+    name = cfg.get("_route_model") or cfg.get("_leaf_model") or ""
+    if not name and cfg.get("candidates"):
+        name = cfg["candidates"][0]
+    if name:
+        try:
+            plan = resolve(
+                name, require_input=require_input, requested_protocol=requested_protocol,
+                max_tokens=cfg.get("max_tokens"),
+            )
+            if plan:
+                leaf = plan[0]
+                leaf["candidates"] = [c.get("_leaf_model") for c in plan]
+                leaf["_plan"] = plan[1:]
+                return leaf, leaf["protocol"]
+        except Exception:
+            pass
+    # 过渡期：动态注册/合成 cfg（测试、旧扩展）不在 modelcfg 里，按候选顺序直接物化。
+    if cfg.get("candidates"):
+        plan = []
+        for candidate in cfg["candidates"]:
+            leaf_cfg = MODEL_CONFIGS.get(candidate)
+            if not leaf_cfg:
+                continue
+            item = resolve_channel(dict(leaf_cfg))
+            item["_leaf_model"] = candidate
+            for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
+                if key not in cfg:
+                    continue
+                if key == "max_tokens":
+                    item[key] = min(cfg[key], item.get(key, cfg[key]))
+                else:
+                    item[key] = cfg[key]
+            pn = _select_protocol(item, _leaf_responses_protocol(item, requested_protocol))
+            item["protocol"] = pn
+            plan.append(item)
+        if plan:
+            leaf = plan[0]
+            leaf["candidates"] = [c.get("_leaf_model") for c in plan]
+            leaf["_plan"] = plan[1:]
+            return leaf, leaf["protocol"]
+    # 过渡期兜底：未注册的直接叶子（合成配置、测试 fixture）仍按通道展开。
+    cfg = resolve_channel(dict(cfg))
+    pn = _select_protocol(cfg, _leaf_responses_protocol(cfg, requested_protocol))
+    cfg["protocol"] = pn
+    return cfg, pn
 
 
 class ModelRouter:
@@ -232,19 +241,23 @@ class ModelRouter:
         return create_provider(protocol, self._ctx)
 
     def _route_config(self, ck: str, key_prefix: str, rule: RouteRule):
-        """命中 MODEL_CONFIGS：合入 params → resolve_and_merge → 构造 provider。"""
-        cfg = dict(MODEL_CONFIGS[ck])
-        cfg["_leaf_model"] = ck
-        cfg.update(self.params)
-        if rule.force_channel and isinstance(cfg.get("channel"), str) and cfg.get("channel") != rule.force_channel:
-            cfg["channel"] = rule.force_channel
-        cfg, pn = resolve_and_merge(
-            cfg, self._affinity_key, self.require_input, self.requested_protocol,
+        """命中已注册名字：resolver 生成有序计划，取首项构造 provider。"""
+        plan = resolve(
+            ck, require_input=self.require_input,
+            requested_protocol=self.requested_protocol,
+            max_tokens=self.params.get("max_tokens"),
+            params=self.params,
         )
+        if not plan:
+            raise ValueError(f"模型 {ck} 当前无可用端点（全部冷却或能力不匹配）")
+        cfg = plan[0]
+        cfg["candidates"] = [c.get("_leaf_model") for c in plan]
+        cfg["_plan"] = plan[1:]
+        cfg["_route_model"] = ck
+        pn = cfg["protocol"]
         provider = self._make_provider(pn, cfg)
-        if rule.web_search and self.web_search:
-            if pn != "gemini":
-                provider = create_provider("gemini", self._ctx)
+        if rule.web_search and self.web_search and pn != "gemini":
+            provider = create_provider("gemini", self._ctx)
         return provider, cfg, pn, ck, rule
 
     def _route_fallback(self, mk: str, rule: RouteRule):
@@ -295,4 +308,7 @@ class ModelRouter:
         ck = self._lookup(key_prefix, mk, rule)
         if ck is not None:
             return self._route_config(ck, key_prefix, rule)
+        # 变体名（如 luna-fast:high）不一定在兼容视图里；只要 resolver 认识就走计划。
+        if is_registered(self.req):
+            return self._route_config(self.req, key_prefix, rule)
         return self._route_fallback(mk, rule)

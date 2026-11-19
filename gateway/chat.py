@@ -11,7 +11,6 @@ from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
 from .providers import GeminiProtocol
 from .events import Event, EventKind
-from .affinity import weak_affinity_key
 from .failover import notify_all_down
 from .secrets import validate_api_auth
 from .router import ModelRouter, resolve_and_merge as _resolve_merge
@@ -236,7 +235,7 @@ class ChatCompletions:
             prov_cur = prov or provider
             if executor is None:
                 executor = RequestExecutor(
-                    prov_cur, cfg_cur, config, self._create_provider, self._affinity_key,
+                    prov_cur, cfg_cur, config, self._create_provider, None,
                     require_input=self.require_input,
                     lifecycle=lifecycle,
                 )
@@ -425,7 +424,7 @@ class ChatCompletions:
             r.headers["X-Request-Id"] = rid
             return r
         # 非流式：failover 由 RequestExecutor 统一管理（P4），gen 内试全部候选
-        executor = RequestExecutor(provider, config, config, self._create_provider, self._affinity_key,
+        executor = RequestExecutor(provider, config, config, self._create_provider, None,
                                    require_input=self.require_input, lifecycle=lifecycle)
         result = None
         last_err = ""
@@ -467,19 +466,9 @@ class ChatCompletions:
             session=self.jchat_session_id,
         ))
 
-    def _affinity_key(self) -> str | None:
-        """会话亲和键（PROP-020）：session_id > user_id > mem0_user_id > 弱哈希。"""
-        if self.jchat_session_id:
-            return f"session:{self.jchat_session_id}"
-        if self.log_user_id:
-            return f"user:{self.log_user_id}"
-        if self.mem0_user_id:
-            return f"user:{self.mem0_user_id}"
-        return weak_affinity_key(self.messages)
-
     def _resolve_and_merge(self, cfg: dict) -> tuple:
-        """按 PROP-010/020/030/060 选活跃上游并合入 config（委托 ModelRouter 共用实现）。"""
-        return _resolve_merge(cfg, self._affinity_key)
+        """兼容入口：交给 resolver（PROP-090；不再使用会话亲和）。"""
+        return _resolve_merge(cfg)
 
     def _route_request(self, msgs, web_search, params) -> tuple:
         """声明式路由（PROP-083 P1）：模型名 → (provider, cfg, provider_name, preset)。
@@ -491,7 +480,6 @@ class ChatCompletions:
             self._req_model, msgs, self.tools, self.tool_choice,
             prompt=self.prompt, params=params, web_search=web_search,
             attribution_headers=self._openrouter_attribution_headers,
-            affinity_key=self._affinity_key,
             session=self.jchat_session_id,
             require_input=self.require_input,
             requested_protocol=getattr(self, "_routing_protocol", "openai-chat-completions"),

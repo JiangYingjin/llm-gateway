@@ -40,7 +40,7 @@ def test_executor_failsover_only_before_emission_for_retryable_error():
         assert [event.payload for event in events] == ["ok"]
         assert seen == ["first", "second"]
         assert executor.failover_count == 1
-        success.assert_called_once_with("b")
+        success.assert_called_once_with("second")
 
     _run(scenario())
 
@@ -89,7 +89,7 @@ def test_executor_does_not_failover_parameter_error():
         assert len(events) == 1
         assert events[0].kind is EventKind.UPSTREAM_ERROR
         assert executor.failover_count == 0
-        failure.assert_called_once_with("a", "upstream HTTP 400")
+        failure.assert_called_once_with("first", "upstream HTTP 400")
 
     _run(scenario())
 
@@ -157,7 +157,7 @@ def test_executor_retries_buffered_call_before_client_output():
         assert seen == ["first", "second"]
         assert executor.failover_count == 1
         assert lifecycle.ctx.status == "ok"
-        success.assert_called_once_with("b")
+        success.assert_called_once_with("second")
 
     _run(scenario())
 

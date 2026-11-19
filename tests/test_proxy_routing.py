@@ -49,7 +49,7 @@ def test_names_without_org_prefix_use_default():
 
 
 def test_openrouter_leaf_configs_wired_to_proxy():
-    for key in ("or/dsv4f", "dsv4f:max", "glm53f", "qwen38f", "ling",
+    for key in ("or-pi/dsf", "or-ali/dsf", "glm53f", "qwen38f", "ling",
                 "or/luna", "or/gemini-flash-latest", "haiku"):
         assert MODEL_CONFIGS[key]["proxy"] == CLASH_PROXY_URL, key
 
