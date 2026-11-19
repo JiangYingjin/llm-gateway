@@ -33,11 +33,10 @@ def check(name, cond, detail=""):
 
 
 TEXT_ONLY_MODELS = [
-    "ark-feishu/dsv4f",  # 0731 血统，纯文本；ark-jiangyj/ark-doubao 叶子已于 2026-11-16 弃用
     "ling",
 ]
 IMAGE_MODELS = [
-    "oc/spark", "or/dsv4f", "ds/flash",          # DeepSeek V4.1 Flash / Muse Spark 多模态
+    "or/dsv4f", "ds/flash",                      # DeepSeek V4.1 Flash 多模态
     "flash", "think", "lite", "lite-preview", "flash:or", "lite:or", "lite-preview:or",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "spark", "auto",
@@ -55,8 +54,6 @@ print("\n=== 2. 路由模型并集语义 ===")
 check("dsv4f 取候选并集 → 含 image", input_modalities_of("dsv4f") == ["text", "image"],
       f"-> {input_modalities_of('dsv4f')}")
 check("dsv4f:none 同样含 image", supports_image_input("dsv4f:none"))
-check("ark/dsv4f 候选全为纯文本 → 仅 text", input_modalities_of("ark/dsv4f") == ["text"],
-      f"-> {input_modalities_of('ark/dsv4f')}")
 check("luna 含 image", supports_image_input("luna"))
 
 print("\n=== 3. 别名解析后的模态 ===")
@@ -65,12 +62,11 @@ check("kilo(=dsv4f) 支持图像", supports_image_input("kilo"))
 print("\n=== 4. filter_candidates_by_input ===")
 d4 = MODEL_CONFIGS["dsv4f"]["candidates"]
 kept = filter_candidates_by_input(d4, "image")
-check("含图时排除全部 ark 叶子", not any(c.startswith("ark-") for c in kept), f"-> {kept}")
+check("含图时只保留支持图像的叶子", all(supports_image_input(c) for c in kept), f"-> {kept}")
 check("含图时保留 or/ds", {"or/dsv4f", "ds/flash"} <= set(kept))
 check("不要求模态时原样返回", filter_candidates_by_input(d4, None) == d4)
-ark_only = MODEL_CONFIGS["ark/dsv4f"]["candidates"]
 check("无候选可满足时回退原列表（宁可上游报错也不空）",
-      filter_candidates_by_input(ark_only, "image") == list(ark_only))
+      filter_candidates_by_input(["ling"], "image") == ["ling"])
 
 print("\n=== 5. messages_include_image ===")
 check("纯文本消息 → False",
@@ -114,7 +110,7 @@ def route_with_image(model, extra_msgs=None):
 print("\n=== 7. 端到端：含图请求的候选集合 ===")
 _p, cfg, _pn, _preset, _rule = route_with_image("dsv4f")
 cands = cfg.get("candidates") or []
-check("dsv4f 含图时候选已剔除 ark 叶子", not any(c.startswith("ark-") for c in cands), f"-> {cands}")
+check("dsv4f 含图时候选全部支持图像", all(supports_image_input(c) for c in cands), f"-> {cands}")
 check("dsv4f 含图时命中叶子支持图像",
       "image" in input_modalities_of(cfg.get("_leaf_model") or ""), f"leaf={cfg.get('_leaf_model')}")
 
@@ -123,8 +119,8 @@ _p2, cfg2, _pn2, _ps2, _r2 = ModelRouter(
     prompt="hi", params={}, web_search=False, attribution_headers=None,
     affinity_key=lambda: None, require_input=None,
 ).route()
-check("纯文本请求候选也不含 ark 叶子",
-      not any(c.startswith("ark-") for c in (cfg2.get("candidates") or [])),
+check("纯文本请求候选与配置一致",
+      (cfg2.get("candidates") or []) == MODEL_CONFIGS["dsv4f"]["candidates"],
       f"-> {cfg2.get('candidates')}")
 
 print()

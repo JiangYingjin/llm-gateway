@@ -1,7 +1,7 @@
 import os
 import time
 import urllib3
-from .secrets import ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENCODE_API_KEY  # noqa: E501
+from .secrets import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY  # noqa: E501
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
@@ -39,10 +39,11 @@ def model_proxy(model_name: str, default=CLASH_PROXY_URL):
     org = name.split("/", 1)[0].lower() if "/" in name else ""
     return "" if org in DIRECT_MODEL_ORGS else default
 
-ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
-ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
-OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"  # 2026-09-20 恢复（oc/spark 接入）
+# 2026-11-19：ark / oc 通道全量停用，URL 常量一并注释；恢复时同步恢复 channel/路由/别名。
+# ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+# ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
+# ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
+# OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
 KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
@@ -295,14 +296,12 @@ MODEL_ALIASES = {
     "dsf": "dsv4f",  # dsf 短名，与 kilo 同为 dsv4f 的别名（元信息/定价/候选完全同源）
     # dsv4f 命名空间短名：显式映射到已注册目标，避免前缀路由退回全局别名。
     "or/dsf": "or/dsv4f",
-    "ark/dsf": "ark/dsv4f",
-    # 2026-11-16 弃用：ark-jiangyj / ark-doubao 账号过期且短期不再使用；恢复时取消注释，
-    # 并同步恢复 MODEL_CONFIGS 对应叶子与客户端模型列表。
+    # 2026-11-19 全量停用 ark / oc：别名一并注释；恢复时同步恢复叶子、通道与路由规则。
+    # "ark/dsf": "ark/dsv4f",
     # "ark-jiangyj/dsf": "ark-jiangyj/dsv4f",
-    "ark-feishu/dsf": "ark-feishu/dsv4f",
+    # "ark-feishu/dsf": "ark-feishu/dsv4f",
     # "ark-doubao/dsf": "ark-doubao/dsv4f",
-    # 预留短名：oc/dsv4f 叶子当前未注册，不要调用；恢复叶子后短名会自动生效。
-    "oc/dsf": "oc/dsv4f",
+    # "oc/dsf": "oc/dsv4f",
     # Antigravity Gemini 3.8 Flash：对外保留逐级模型名，最终落到 CPA Responses 叶子。
     "gemini-flash": "gemini-3.8-flash",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
@@ -318,9 +317,9 @@ MODEL_ALIASES = {
     "codex/gpt-image-2": "gpt-image-2.6-flare",
     "openai/gpt-image-2": "gpt-image-2.6-flare",
     # "oc/flash": "oc/dsv4f",  # oc 通道停用（2026-09-19，OC Go 订阅取消），恢复见候选处注释
-    # 2026-11-16 弃用（账号过期，短期不再使用）；ark/feishu 暂保留，后续按计划退场。
+    # 2026-11-19 全量停用 ark / oc：以下别名一并注释。
     # "ark/jiangyj": "ark-jiangyj/dsv4f",
-    "ark/feishu": "ark-feishu/dsv4f",
+    # "ark/feishu": "ark-feishu/dsv4f",
     # "ark/doubao": "ark-doubao/dsv4f",
     "kimi": "kimi/k2.8",
     "kimi/k2.8-fast": "kimi/k2.8-highspeed",
@@ -373,16 +372,18 @@ MODEL_CONFIGS = {
     "dsv4f": {"model_name": "deepseek-v4.1-flash",
               "candidates": ["or/dsv4f", "ds/flash"],  # oc/dsv4f 已停用（2026-09-19）
               "max_tokens": 384000, "pricing": _pricing_dsv4f},
-    "ark/dsv4f": {"model_name": "deepseek-v4-flash",
-                  "candidates": ["ark-feishu/dsv4f"],
-                  "max_tokens": 384000, "pricing": _pricing_dsv4f},
+    # 2026-11-19 全量停用 ark：独立入口一并注释。
+    # "ark/dsv4f": {"model_name": "deepseek-v4-flash",
+    #               "candidates": ["ark-feishu/dsv4f"],
+    #               "max_tokens": 384000, "pricing": _pricing_dsv4f},
     # 2026-11-16 弃用 ark-jiangyj 叶子（账号过期未续费）；恢复时取消注释并加回所需候选。
     # "ark-jiangyj/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
     #                        "channel": "ark-jiangyj",
     #                        "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
-    "ark-feishu/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
-                          "channel": "ark-feishu",
-                          "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
+    # 2026-11-19 全量停用 ark-feishu 叶子。
+    # "ark-feishu/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-chat-completions",
+    #                       "channel": "ark-feishu",
+    #                       "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
     # 2026-11-16 弃用 ark-doubao 叶子（账号过期未续费）；恢复时取消注释并加回所需候选。
     # "ark-doubao/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-responses",
     #                       "channel": "ark-doubao",
@@ -430,9 +431,10 @@ MODEL_CONFIGS = {
     "spark": {"model_name": "meta/muse-spark-1.2-contributor", "protocol": "openai-chat-completions",
                "channel": "openrouter", "reasoning": {"enabled": True},
                "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
-    "oc/spark": {"model_name": "muse-spark-1.3-contributor", "protocol": "openai-responses",
-                  "channel": "opencode", "reasoning": {"enabled": True},
-                  "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
+    # 2026-11-19 全量停用 oc。
+    # "oc/spark": {"model_name": "muse-spark-1.3-contributor", "protocol": "openai-responses",
+    #               "channel": "opencode", "reasoning": {"enabled": True},
+    #               "max_tokens": 384000, "pricing": _pricing_spark, "input_modalities": TEXT_IMAGE},
     # requires_reasoning_echo：DeepSeek 原生 Responses 在 thinking 下要求每个工具轮次回传
     # reasoning，缺失即 400。原生透传路径不经过 build_responses_input，由
     # ResponsesRawRunner.prepare 依此声明补占位。见 docs/deepseek-reasoning-text-400-troubleshooting.md。
@@ -618,11 +620,8 @@ for _image_model in IMAGE_MODEL_NAMES:
 # 的模型；上游故障（terra/sol/aicm → 401）与非工具型（lite/think → 500）不收录。
 CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "kilo",
-    # ark/dsv4f：方舟账号内候选路由（仅 ark-* 三上游，无 OpenRouter/DeepSeek 兜底）。
-    # 与 dsv4f 的区别：dsv4f 是「方舟优先 + 兜底」，ark/dsv4f 是「强制只用方舟」。
-    # 灰区：ark-doubao 订阅已失效（2026-09-20 实测 InvalidSubscription），
-    # 请求若被亲和/得分选中 doubao 会先失败一次再切换。
-    "ark/dsv4f",
+    # 2026-11-19 全量停用 ark：ark/dsv4f 从 Codex 白名单移除。
+    # "ark/dsv4f",
     "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",

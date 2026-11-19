@@ -25,10 +25,10 @@ AUTH = os.environ.get("GATEWAY_AUTH", "Bearer sk-jiangyj")
 MODEL_URL = "http://localhost/v1/chat/completions"
 
 DEFAULT_TARGETS = [
-    "dsv4f", "oc/dsv4f", "or/dsv4f", "ds/flash", "ark-jiangyj/dsv4f",
+    "dsv4f", "or/dsv4f", "ds/flash",
     "flash", "flash:or", "kimi/k3", "kimi/k2.8", "glm53f", "qwen38f",
     "spark", "auto", "luna", "or/luna", "codex-jyjcx/luna",
-    "ling", "ark/dsv4f",
+    "ling",
 ]
 
 

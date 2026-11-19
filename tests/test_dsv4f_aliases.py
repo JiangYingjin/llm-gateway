@@ -26,10 +26,7 @@ def route(model: str):
     ("alias", "target"),
     [
         ("or/dsf", "or/dsv4f"),
-        ("ark/dsf", "ark/dsv4f"),
-        # ark-jiangyj/dsf、ark-doubao/dsf 已于 2026-11-16 弃用（账号过期）
-        ("ark-feishu/dsf", "ark-feishu/dsv4f"),
-        ("oc/dsf", "oc/dsv4f"),
+        # 2026-11-19 全量停用 ark / oc：ark-*/dsf 与 oc/dsf 别名一并移除。
     ],
 )
 def test_namespaced_dsf_aliases_resolve_to_expected_targets(alias, target):
@@ -47,7 +44,7 @@ def test_kilo_alias_chains_through_dsf_to_dsv4f():
     ("alias", "target", "channel"),
     [
         ("or/dsf", "or/dsv4f", "openrouter"),
-        ("ark-feishu/dsf", "ark-feishu/dsv4f", "ark-feishu"),
+        # 2026-11-19 全量停用 ark / oc：对应别名不再注册。
     ],
 )
 def test_namespaced_alias_routes_to_the_same_leaf(alias, target, channel):
@@ -56,13 +53,6 @@ def test_namespaced_alias_routes_to_the_same_leaf(alias, target, channel):
     assert config["_leaf_model"] == target
     assert config["channel"] == channel
     assert config["pricing"] is MODEL_CONFIGS[target]["pricing"]
-
-
-def test_ark_route_alias_keeps_the_ark_only_candidate_set():
-    _, config, _, _, _ = route("ark/dsf")
-
-    assert config["candidates"] == MODEL_CONFIGS["ark/dsv4f"]["candidates"]
-    assert config["_leaf_model"] in config["candidates"]
 
 
 def test_v1_models_lists_short_aliases_with_target_metadata():
@@ -74,9 +64,6 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         "dsf",
         "kilo",
         "or/dsf",
-        "ark/dsf",
-        "ark-feishu/dsf",
-        "oc/dsf",
     )
     assert set(aliases) <= entries.keys()
 
@@ -84,8 +71,6 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
         ("dsf", "dsv4f"),
         ("kilo", "dsv4f"),
         ("or/dsf", "or/dsv4f"),
-        ("ark/dsf", "ark/dsv4f"),
-        ("ark-feishu/dsf", "ark-feishu/dsv4f"),
     ):
         alias_entry = {**entries[alias], "id": entries[target]["id"]}
         assert alias_entry == entries[target]

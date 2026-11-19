@@ -5,8 +5,7 @@ from typing import Any, AsyncIterator, Dict, Tuple
 import httpx
 
 from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-                        CLASH_PROXY_URL, OPENCODE_BASE_URL)
-from ..affinity import weak_affinity_key
+                        CLASH_PROXY_URL)
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat, filter_openai_compatible_tools
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from ..events import Event, EventKind, chunk_to_event
@@ -52,9 +51,6 @@ class OpenAIChatProtocol:
         if base_url == OPENROUTER_BASE_URL:
             headers["HTTP-Referer"] = OPENROUTER_REFERER
             headers["X-OpenRouter-Title"] = OPENROUTER_TITLE
-        if base_url == OPENCODE_BASE_URL:
-            # OpenCode Go 要求 x-opencode-session（每对话一个稳定 ID，缺失可能报错/无法优化服务）
-            headers["x-opencode-session"] = (self.session or weak_affinity_key(self.messages) or "unknown")
         headers.update(self._attribution_headers)
         model_name = config.get("openrouter_model_name") or config.get("model_name")
         if not model_name:

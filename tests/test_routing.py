@@ -61,11 +61,11 @@ class TestRouting(unittest.TestCase):
     def test_requested_protocol_prefers_matching_leaf(self):
         """同协议加分：Chat 请求下 Chat 叶子分更高，Responses 请求下 Responses 叶子分更高。"""
         with mock.patch("gateway.routing.time.strftime", return_value="20:00"):
-            feishu_chat = self.routing.score("ark-feishu/dsv4f", "openai-chat-completions")
-            feishu_resp = self.routing.score("ark-feishu/dsv4f", "openai-responses")
+            or_chat = self.routing.score("or/dsv4f", "openai-chat-completions")
+            or_resp = self.routing.score("or/dsv4f", "openai-responses")
             deepseek_chat = self.routing.score("ds/flash", "openai-chat-completions")
             deepseek_resp = self.routing.score("ds/flash", "openai-responses")
-        self.assertGreater(feishu_chat, feishu_resp)
+        self.assertGreater(or_chat, or_resp)
         self.assertGreater(deepseek_resp, deepseek_chat)
 
     def test_openrouter_preferred_worktime_choose(self):

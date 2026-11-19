@@ -92,14 +92,9 @@ check("aicm/terra 命中 → openai-responses + aicodemirror", type(provider).__
 provider, cfg, pn, preset, _ = route("or/dsv4f")
 check("or/dsv4f 命中 → openai-chat + openrouter", type(provider).__name__ == "OpenAIChatProtocol" and cfg.get("channel") == "openrouter", f"channel={cfg.get('channel')}")
 
-provider, cfg, pn, preset, _ = route("oc/spark")
-check("oc/spark 命中 → openai-responses + opencode", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "opencode", f"channel={cfg.get('channel')}")
-
-# 2026-11-16 弃用 ark-jiangyj 叶子（账号过期），不再断言该路由。
+# 2026-11-19 全量停用 ark / oc：不再断言这两个前缀的路由。
 
 # ---- 策略路由（candidates）----
-provider, cfg, pn, preset, _ = route("ark/dsv4f")
-check("ark/dsv4f 策略路由选中叶子", cfg.get("_leaf_model") in MODEL_CONFIGS["ark/dsv4f"]["candidates"] and bool(cfg.get("base_url")), f"leaf={cfg.get('_leaf_model')}")
 
 provider, cfg, pn, preset, _ = route("codex-jyjcx/luna")
 check("codex-jyjcx/luna 直连账号叶子",

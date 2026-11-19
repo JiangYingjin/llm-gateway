@@ -17,12 +17,11 @@ from typing import Optional
 
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-    ARK_CODING_BASE_URL, ARK_AGENT_BASE_URL, KIMI_CODING_BASE_URL, OPENCODE_BASE_URL,
-    CLASH_PROXY_URL, GEMINI_API_KEY,
+    KIMI_CODING_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY,
 )
 from ..secrets import (
-    ARK_JIANGYJ_API_KEY, ARK_FEISHU_API_KEY, ARK_DOUBAO_API_KEY, KIMI_CODING_PLAN_API_KEY,
-    DEEPSEEK_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY, OPENCODE_API_KEY,
+    KIMI_CODING_PLAN_API_KEY,
+    DEEPSEEK_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY, CPA_API_KEY,
 )
 
@@ -85,29 +84,29 @@ CHANNELS: dict[str, Channel] = {
     "gemini": Channel(
         base_url="", api_key=GEMINI_API_KEY, provider="gemini",
     ),
-    # opencode 通道 2026-09-20 恢复：仅用于 oc/spark（muse-spark-1.3-contributor）
-    # OpenCode 的 /chat/completions 对该模型返回 503 Endpoint unavailable，
-    # /responses 正常，故通道 provider 设为 openai-responses。
-    "opencode": Channel(
-        base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
-        provider="openai-responses", cost_level=0.85,
-    ),
-    "ark-jiangyj": Channel(
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy="", max_tokens=384000,
-        cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档），工作时段划算
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
-    "ark-feishu": Channel(
-        base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY, proxy="", max_tokens=384000,
-        cost_level=0.75,  # Coding Plan Pro（feishu，200元档→50元优惠），与 doubao AgentPlan 同档、配额更大
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
-    "ark-doubao": Channel(
-        base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY, provider="openai-responses",
-        proxy="", max_tokens=384000,
-        cost_level=0.75,  # AgentPlan Medium（doubao，200元档→50元优惠），走 plan/v3
-        time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
-    ),
+    # 2026-11-19 全量停用 oc / ark：通道、叶子、别名、路由规则一并注释。
+    # 恢复时需同时恢复 settings.py 的 OPENCODE_*/ARK_* URL 常量与 secrets 凭据。
+    # "opencode": Channel(
+    #     base_url=OPENCODE_BASE_URL, api_key=OPENCODE_API_KEY, proxy="", max_tokens=384000,
+    #     provider="openai-responses", cost_level=0.85,
+    # ),
+    # 2026-11-19 全量停用 ark：三个账号通道一并注释。
+    # "ark-jiangyj": Channel(
+    #     base_url=ARK_CODING_BASE_URL, api_key=ARK_JIANGYJ_API_KEY, proxy="", max_tokens=384000,
+    #     cost_level=0.75,  # CodingPlan Lite（jiangyj，40元档）
+    #     time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    # ),
+    # "ark-feishu": Channel(
+    #     base_url=ARK_CODING_BASE_URL, api_key=ARK_FEISHU_API_KEY, proxy="", max_tokens=384000,
+    #     cost_level=0.75,  # Coding Plan Pro（feishu）
+    #     time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    # ),
+    # "ark-doubao": Channel(
+    #     base_url=ARK_AGENT_BASE_URL, api_key=ARK_DOUBAO_API_KEY, provider="openai-responses",
+    #     proxy="", max_tokens=384000,
+    #     cost_level=0.75,  # AgentPlan Medium（doubao）
+    #     time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
+    # ),
     "kimi": Channel(
         base_url=KIMI_CODING_BASE_URL, api_key=KIMI_CODING_PLAN_API_KEY,
         provider="openai-responses", proxy="", max_tokens=8192,

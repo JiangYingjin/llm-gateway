@@ -61,23 +61,7 @@ def test_empty_model_passes_guard():
     assert _codex_whitelist_error("") is None
 
 
-def test_ark_dsv4f_is_now_whitelisted():
-    """ark/dsv4f 本轮新增进白名单。"""
-    assert "ark/dsv4f" in CODEX_MODEL_SLUGS
-    assert "ark/dsv4f" in MODEL_CONFIGS
-
-
 def test_whitelist_entries_all_registered():
     """白名单每条都必须已注册（与 settings.py 启动校验同源）。"""
     for slug in CODEX_MODEL_SLUGS:
         assert slug in MODEL_CONFIGS or slug in MODEL_ALIASES, slug
-
-
-def test_ark_dsv4f_candidates_are_ark_only():
-    """ark/dsv4f 语义 = 仅方舟；不得混入 OpenRouter/DeepSeek 兜底候选。"""
-    cands = MODEL_CONFIGS["ark/dsv4f"]["candidates"]
-    assert cands, "应为候选路由形态"
-    assert all(c.startswith("ark-") for c in cands), cands
-    # 对照：dsv4f 才带非方舟兜底
-    dsv4f_cands = MODEL_CONFIGS["dsv4f"]["candidates"]
-    assert any(not c.startswith("ark-") for c in dsv4f_cands)

@@ -18,15 +18,11 @@ from .settings import (
     MODEL_CONFIGS,
     input_modalities_of,
     resolve_alias,
-    ARK_CODING_BASE_URL,
-    ARK_JIANGYJ_API_KEY,
-    OPENCODE_BASE_URL,
 )
 from .providers.channel import resolve_channel
 from .dynamic_config import apply_override, get_schedule_weights
 from .routing import choose
 from .affinity import set as affinity_set
-from .secrets import OPENCODE_API_KEY  # 2026-09-20 恢复（oc/spark 接入）
 
 
 @dataclass(frozen=True)
@@ -38,7 +34,7 @@ class RouteRule:
     - force_channel：命中配置时强制通道（rawchat 前缀 → rawchat）
     - preset_model：未命中配置时强制模型 key（jyjcx → flash）
     - gemini_fallback：未命中且模型名含 gemini → GeminiProtocol（simple）
-    - web_search：jyjcx 的 web_search 处理（按命中后协议决定：gemini 走 GeminiProtocol / ark 设 use_web_search）
+    - web_search：jyjcx 的 web_search 处理（按命中后协议决定：gemini 走 GeminiProtocol，其余走兼容层）
     """
 
     default_protocol: str = DEFAULT_PROTOCOL
@@ -154,15 +150,9 @@ class ModelRouter:
         "aicm": RouteRule(default_protocol="openai-responses"),
         "codex": RouteRule(default_protocol="openai-responses", join_key=True),  # PROP-081/084：ChatGPT 订阅（codex/luna 等独立配置）
         "ds": RouteRule(default_protocol="openai-responses"),
-        "ark": RouteRule(
-            default_protocol="openai-chat-completions",
-            default_cfg={"base_url": ARK_CODING_BASE_URL, "api_key": ARK_JIANGYJ_API_KEY, "proxy": ""},
-        ),
-        # 2026-09-20 恢复 oc 通道（仅 oc/spark）
-        "oc": RouteRule(
-            default_protocol="openai-chat-completions",
-            default_cfg={"base_url": OPENCODE_BASE_URL, "api_key": OPENCODE_API_KEY, "proxy": ""},
-        ),
+        # 2026-11-19 全量停用 ark / oc：前缀规则一并注释。
+        # "ark": RouteRule(...),
+        # "oc": RouteRule(...),
         "kimi": RouteRule(default_protocol="openai-responses"),
         "or": RouteRule(),
     }
@@ -210,10 +200,11 @@ class ModelRouter:
             return self.RULES["codex"]
         if low == "ds":
             return self.RULES["ds"]
-        if low == "ark" or low.startswith("ark-"):
-            return self.RULES["ark"]
-        if low == "oc":
-            return self.RULES["oc"]
+        # 2026-11-19 全量停用 ark / oc：前缀匹配一并注释。
+        # if low == "ark" or low.startswith("ark-"):
+        #     return self.RULES["ark"]
+        # if low == "oc":
+        #     return self.RULES["oc"]
         if low == "kimi":
             return self.RULES["kimi"]
         if low == "or":
@@ -248,9 +239,7 @@ class ModelRouter:
         )
         provider = self._make_provider(pn, cfg)
         if rule.web_search and self.web_search:
-            if pn == "ark":
-                cfg["use_web_search"] = True
-            elif pn != "gemini":
+            if pn != "gemini":
                 provider = create_provider("gemini", self._ctx)
         return provider, cfg, pn, ck, rule
 

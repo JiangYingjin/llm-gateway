@@ -17,7 +17,6 @@ import httpx
 from ..events import Event, EventKind
 from ..messages import reasoning_echo_gaps, responses_reasoning_echo
 from ..secrets import RAWCHAT_API_KEY
-from ..settings import OPENCODE_BASE_URL
 from .transport import (
     FirstEventTimeoutError,
     HTTPTransport,
@@ -161,9 +160,6 @@ class ResponsesRequestBuilder:
                     headers["Content-Encoding"] = "zstd"
         else:
             headers["Authorization"] = f"Bearer {config.get('api_key') or self._api_key}"
-            # OpenCode Go 要求 x-opencode-session（与 chat completions 通道一致）
-            if upstream_base == OPENCODE_BASE_URL:
-                headers["x-opencode-session"] = self.session or "unknown"
 
         return TransportRequest(upstream_url, headers, request_payload, zstd_body)
 

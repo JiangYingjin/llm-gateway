@@ -7,12 +7,15 @@
 import asyncio
 import sys
 
+import pytest
+
+pytest.skip("2026-11-19 oc 通道全量停用，x-opencode-session 逻辑已移除", allow_module_level=True)
+
 sys.path.insert(0, "/opt/llm-gateway")
 
 import gateway.providers.openai_chat as oc_mod
 from gateway.providers.openai_chat import OpenAIChatProtocol
 from gateway.providers.context import ProtocolContext
-from gateway.settings import OPENCODE_BASE_URL
 
 
 def _capture_transport(seen):
