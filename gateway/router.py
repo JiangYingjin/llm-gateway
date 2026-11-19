@@ -67,7 +67,7 @@ def _select_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) -> str:
     channel_protocols = leaf_cfg.get("_channel_protocols")
     if not channel_protocols or not requested_protocol:
         return default
-    from .routing import _PROTOCOL_FAMILY
+    from .resolver import _PROTOCOL_FAMILY
     req_family = _PROTOCOL_FAMILY.get(requested_protocol, requested_protocol)
     for proto in channel_protocols:
         if _PROTOCOL_FAMILY.get(proto, proto) == req_family:
@@ -87,7 +87,7 @@ def _leaf_responses_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) 
     pref = leaf_cfg.get("_responses_protocol")
     if not pref or not requested_protocol:
         return requested_protocol
-    from .routing import _PROTOCOL_FAMILY
+    from .resolver import _PROTOCOL_FAMILY
     if _PROTOCOL_FAMILY.get(requested_protocol, requested_protocol) != "openai-responses":
         return requested_protocol
     return pref

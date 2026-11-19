@@ -202,6 +202,21 @@ ALIASES: dict[str, str] = {
 }
 
 
+# Codex 面可切换模型白名单（`/codex/models`）。变体名由 resolver 解析，不需要单独建节点。
+CODEX_MODEL_SLUGS = [
+    "dsv4f", "dsv4f:none", "dsv4f:max", "kilo",
+    "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
+    "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
+    "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
+    "luna-fast:xhigh", "luna-fast:max",
+    "or/luna", "codex-cpa/luna",
+    "codex/luna", "codex/luna-fast",
+    "codex-current/luna", "codex-current/luna-fast", "codex-current/luna-fast:max",
+    "codex-jyjcx/luna", "codex-jyjcx/luna-fast",
+    "codex-zdevin/luna", "codex-zdevin/luna-fast",
+]
+
+
 # ── 基础工具 ──────────────────────────────────────────────────────────
 def resolve_alias(name: str, max_depth: int = 10) -> str:
     seen = set()
