@@ -3,6 +3,10 @@
 
 import sys
 
+import pytest
+
+pytest.skip("2026-11-19 kimi 通道全量停用，模型/别名/通道/定价函数已注释", allow_module_level=True)
+
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.providers.openai_responses import _build_payload

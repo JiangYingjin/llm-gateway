@@ -17,10 +17,10 @@ from typing import Optional
 
 from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
-    KIMI_CODING_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY,
+    CLASH_PROXY_URL, GEMINI_API_KEY,  # KIMI_CODING_BASE_URL 随 kimi 通道停用（2026-11-19）
 )
 from ..secrets import (
-    KIMI_CODING_PLAN_API_KEY,
+    # KIMI_CODING_PLAN_API_KEY,  # 随 kimi 通道停用（2026-11-19）
     DEEPSEEK_API_KEY, RAWCHAT_BASE_URL, RAWCHAT_API_KEY,
     AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY, CPA_API_KEY,
 )
@@ -107,11 +107,13 @@ CHANNELS: dict[str, Channel] = {
     #     cost_level=0.75,  # AgentPlan Medium（doubao）
     #     time_windows={"09:00-12:00": 1.0, "14:00-18:00": 1.0, "_default": 0.6},
     # ),
-    "kimi": Channel(
-        base_url=KIMI_CODING_BASE_URL, api_key=KIMI_CODING_PLAN_API_KEY,
-        provider="openai-responses", proxy="", max_tokens=8192,
-        cost_level=1.0,  # Coding Plan 为订阅制，模型配置使用零 token 成本记账
-    ),
+    # 2026-11-19 全量停用 kimi：通道一并注释。
+    # 恢复时需同时恢复 settings.py 的 KIMI_CODING_BASE_URL 与 secrets 凭据，以及叶子/别名/路由规则。
+    # "kimi": Channel(
+    #     base_url=KIMI_CODING_BASE_URL, api_key=KIMI_CODING_PLAN_API_KEY,
+    #     provider="openai-responses", proxy="", max_tokens=8192,
+    #     cost_level=1.0,  # Coding Plan 为订阅制，模型配置使用零 token 成本记账
+    # ),
     # Codex OAuth 凭证由 CXA 刷新；网关每次请求读取指定文件。
     # protocols 同时声明 Images API（Codex 客户端图像工具直连 /codex/images/*）。
     "codex-current": Channel(

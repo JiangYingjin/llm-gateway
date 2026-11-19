@@ -44,7 +44,8 @@ def model_proxy(model_name: str, default=CLASH_PROXY_URL):
 # ARK_CODING_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 # ARK_AGENT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan/v3"
 # OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
-KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
+# 2026-11-19：kimi 通道全量停用，URL 常量一并注释；恢复时同步恢复 channel/路由/别名/叶子。
+# KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
 OPENROUTER_REFERER = "https://jyj.cx"
 OPENROUTER_TITLE = "JYJ.cx"
 VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
@@ -243,30 +244,31 @@ def _pricing_spark(in_toks, out_toks, cr=0):
             "input_usd": 0.1e-6 * i, "completion_usd": 0.2e-6 * out_toks, "cache_read_usd": 0.01e-6 * cr}
 
 
-def _pricing_kimi_k3_api(in_toks, out_toks, cr=0):
-    """Kimi K3 API 参考价（USD/M tokens，官方当前价）。"""
-    i = in_toks - cr
-    return {"total_usd": 3.0e-6 * i + 15.0e-6 * out_toks + 0.30e-6 * cr,
-            "input_usd": 3.0e-6 * i, "completion_usd": 15.0e-6 * out_toks,
-            "cache_read_usd": 0.30e-6 * cr}
-
-
-def _pricing_kimi_k28_api(in_toks, out_toks, cr=0):
-    """Kimi K2.8 API 参考价（USD/M tokens）。
-
-    Moonshot 未公布 K2.8 单独 API 价，按 K2.7 Code 原档沿用；
-    官方确认 K2.8 继续复用上游模型 ID kimi-for-coding，订阅额度扣减口径不变。
-    """
-    i = in_toks - cr
-    return {"total_usd": 0.95e-6 * i + 4.0e-6 * out_toks + 0.19e-6 * cr,
-            "input_usd": 0.95e-6 * i, "completion_usd": 4.0e-6 * out_toks,
-            "cache_read_usd": 0.19e-6 * cr}
-
-
-def _pricing_kimi_k28_highspeed(in_toks, out_toks, cr=0):
-    """Kimi K2.8 HighSpeed：按 Coding Plan 3 倍额度折算 API 参考价。"""
-    cost = _pricing_kimi_k28_api(in_toks, out_toks, cr)
-    return {key: value * 3 for key, value in cost.items()}
+# 2026-11-19：kimi 通道全量停用，定价函数一并注释；恢复时取消注释并加回叶子。
+# def _pricing_kimi_k3_api(in_toks, out_toks, cr=0):
+#     """Kimi K3 API 参考价（USD/M tokens，官方当前价）。"""
+#     i = in_toks - cr
+#     return {"total_usd": 3.0e-6 * i + 15.0e-6 * out_toks + 0.30e-6 * cr,
+#             "input_usd": 3.0e-6 * i, "completion_usd": 15.0e-6 * out_toks,
+#             "cache_read_usd": 0.30e-6 * cr}
+#
+#
+# def _pricing_kimi_k28_api(in_toks, out_toks, cr=0):
+#     """Kimi K2.8 API 参考价（USD/M tokens）。
+#
+#     Moonshot 未公布 K2.8 单独 API 价，按 K2.7 Code 原档沿用；
+#     官方确认 K2.8 继续复用上游模型 ID kimi-for-coding，订阅额度扣减口径不变。
+#     """
+#     i = in_toks - cr
+#     return {"total_usd": 0.95e-6 * i + 4.0e-6 * out_toks + 0.19e-6 * cr,
+#             "input_usd": 0.95e-6 * i, "completion_usd": 4.0e-6 * out_toks,
+#             "cache_read_usd": 0.19e-6 * cr}
+#
+#
+# def _pricing_kimi_k28_highspeed(in_toks, out_toks, cr=0):
+#     """Kimi K2.8 HighSpeed：按 Coding Plan 3 倍额度折算 API 参考价。"""
+#     cost = _pricing_kimi_k28_api(in_toks, out_toks, cr)
+#     return {key: value * 3 for key, value in cost.items()}
 
 
 LUNA_MODEL_NAME = "gpt-6-luna"
@@ -321,8 +323,9 @@ MODEL_ALIASES = {
     # "ark/jiangyj": "ark-jiangyj/dsv4f",
     # "ark/feishu": "ark-feishu/dsv4f",
     # "ark/doubao": "ark-doubao/dsv4f",
-    "kimi": "kimi/k2.8",
-    "kimi/k2.8-fast": "kimi/k2.8-highspeed",
+    # 2026-11-19 全量停用 kimi：别名一并注释；恢复时同步恢复叶子、通道与路由规则。
+    # "kimi": "kimi/k2.8",
+    # "kimi/k2.8-fast": "kimi/k2.8-highspeed",
     "or/lite": "lite:or",
     "glmf": "glm53f",
     "qwenf": "qwen38f",
@@ -388,21 +391,25 @@ MODEL_CONFIGS = {
     # "ark-doubao/dsv4f": {"model_name": "deepseek-v4-1-flash-261017", "protocol": "openai-responses",
     #                       "channel": "ark-doubao",
     #                       "max_tokens": 384000, "pricing": _pricing_dsv4f, "input_modalities": TEXT_ONLY},
+    # 2026-11-19 全量停用 kimi（Coding Plan 停用）：五个叶子一并注释。
+    # 恢复时需：取消注释下述叶子与定价函数、MODEL_ALIASES 的 kimi 别名、
+    # router.py RULES["kimi"]/_match 分支、channel.py CHANNELS["kimi"]、
+    # settings.py KIMI_CODING_BASE_URL、CODEX_MODEL_SLUGS 与客户端模型列表。
     # Kimi Coding Plan：官方 OpenAI 兼容端点同时支持 Chat Completions/Responses；
     # 网关统一走 Responses，保留 reasoning 与工具调用的标准事件链路。
     # pricing 使用 Kimi Open Platform API 参考价；Coding Plan 本身按订阅额度扣减，
     # 不等同于这里记录的逐 token API 成本。HighSpeed 没有单独 API SKU，按 Coding Plan 3 倍额度折算。
-    "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
-                "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
-    "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
-                     "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
+    # "kimi/k3": {"model_name": "k3", "protocol": "openai-responses", "channel": "kimi",
+    #             "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
+    # "kimi/k3-256k": {"model_name": "k3-256k", "protocol": "openai-responses", "channel": "kimi",
+    #                  "reasoning": {"effort": "high"}, "pricing": _pricing_kimi_k3_api, "input_modalities": TEXT_IMAGE},
     # Kimi K2.8 Preview（2026-09-11）：Moonshot 将既有上游 ID kimi-for-coding 原位升级为
     # K2.8 Preview（上下文 256K→1M，新增 low/high/max 可调 thinking 档位，默认 max）。
     # 上游 ID 不变，网关只更新逻辑模型名；旧名 kimi/k2.7* 自本提交起不再暴露。
-    "kimi/k2.8": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
-                  "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_api, "input_modalities": TEXT_IMAGE},
-    "kimi/k2.8-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
-                             "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_highspeed, "input_modalities": TEXT_IMAGE},
+    # "kimi/k2.8": {"model_name": "kimi-for-coding", "protocol": "openai-responses", "channel": "kimi",
+    #               "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_api, "input_modalities": TEXT_IMAGE},
+    # "kimi/k2.8-highspeed": {"model_name": "kimi-for-coding-highspeed", "protocol": "openai-responses", "channel": "kimi",
+    #                          "reasoning": {"effort": "max"}, "pricing": _pricing_kimi_k28_highspeed, "input_modalities": TEXT_IMAGE},
     # oc/dsv4f（opencode 通道，OpenCode Go 订阅）2026-09-19 取消订阅并申请退款，整体停用。
     #     oc/dsv4f 曾是 dsv4f 首选候选之一（闲时 ¥2.90/亿最便宜），订阅取消后请求会 401/InvalidSubscription。
     #     恢复订阅后需：候选列表加回 oc/dsv4f（dsv4f、dsv4f:none 两处）+ 恢复下述叶子定义、
@@ -622,7 +629,8 @@ CODEX_MODEL_SLUGS = [
     "dsv4f", "dsv4f:none", "dsv4f:max", "kilo",
     # 2026-11-19 全量停用 ark：ark/dsv4f 从 Codex 白名单移除。
     # "ark/dsv4f",
-    "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
+    # 2026-11-19 全量停用 kimi：kimi/* 从 Codex 白名单移除。
+    # "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-fast", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high", "luna-fast:xhigh", "luna-fast:max",

@@ -26,7 +26,7 @@ MODEL_URL = "http://localhost/v1/chat/completions"
 
 DEFAULT_TARGETS = [
     "dsv4f", "or/dsv4f", "ds/flash",
-    "flash", "flash:or", "kimi/k3", "kimi/k2.8", "glm53f", "qwen38f",
+    "flash", "flash:or", "glm53f", "qwen38f",  # kimi/* 于 2026-11-19 全量停用
     "spark", "auto", "luna", "or/luna", "codex-jyjcx/luna",
     "ling",
 ]

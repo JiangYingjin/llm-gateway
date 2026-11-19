@@ -153,7 +153,8 @@ class ModelRouter:
         # 2026-11-19 全量停用 ark / oc：前缀规则一并注释。
         # "ark": RouteRule(...),
         # "oc": RouteRule(...),
-        "kimi": RouteRule(default_protocol="openai-responses"),
+        # 2026-11-19 全量停用 kimi：前缀规则一并注释。
+        # "kimi": RouteRule(default_protocol="openai-responses"),
         "or": RouteRule(),
     }
 
@@ -205,8 +206,9 @@ class ModelRouter:
         #     return self.RULES["ark"]
         # if low == "oc":
         #     return self.RULES["oc"]
-        if low == "kimi":
-            return self.RULES["kimi"]
+        # 2026-11-19 全量停用 kimi：前缀匹配一并注释。
+        # if low == "kimi":
+        #     return self.RULES["kimi"]
         if low == "or":
             return self.RULES["or"]
         return None
