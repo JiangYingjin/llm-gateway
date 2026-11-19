@@ -222,19 +222,20 @@ def price_image_usage(usage: dict, model_name: str = "") -> dict:
     }
 
 
-def _pricing_terra(in_toks, out_toks, cr=0):
-    """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
-    i = in_toks - cr
-    return {"total_usd": 2.0e-6 * i + 12.0e-6 * out_toks + 0.2e-6 * cr,
-            "input_usd": 2.0e-6 * i, "completion_usd": 12.0e-6 * out_toks, "cache_read_usd": 0.2e-6 * cr}
-
-
-def _pricing_sol(in_toks, out_toks, cr=0):
-    """GPT-5.6 Sol 官方促销价（2026-09 官方 API 文档）：$4.00 输入 / $20.00 输出 / $0.40 缓存读
-    （原 $5/$30，2026 秋季促销输入降 20%、输出降 33%，至少至 2026-11-21）。"""
-    i = in_toks - cr
-    return {"total_usd": 4.0e-6 * i + 20.0e-6 * out_toks + 0.4e-6 * cr,
-            "input_usd": 4.0e-6 * i, "completion_usd": 20.0e-6 * out_toks, "cache_read_usd": 0.4e-6 * cr}
+# 2026-11-19：rawchat / aicodemirror 通道全量停用，terra/sol 定价函数一并注释。
+# def _pricing_terra(in_toks, out_toks, cr=0):
+#     """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
+#     i = in_toks - cr
+#     return {"total_usd": 2.0e-6 * i + 12.0e-6 * out_toks + 0.2e-6 * cr,
+#             "input_usd": 2.0e-6 * i, "completion_usd": 12.0e-6 * out_toks, "cache_read_usd": 0.2e-6 * cr}
+#
+#
+# def _pricing_sol(in_toks, out_toks, cr=0):
+#     """GPT-5.6 Sol 官方促销价（2026-09 官方 API 文档）：$4.00 输入 / $20.00 输出 / $0.40 缓存读
+#     （原 $5/$30，2026 秋季促销输入降 20%、输出降 33%，至少至 2026-11-21）。"""
+#     i = in_toks - cr
+#     return {"total_usd": 4.0e-6 * i + 20.0e-6 * out_toks + 0.4e-6 * cr,
+#             "input_usd": 4.0e-6 * i, "completion_usd": 20.0e-6 * out_toks, "cache_read_usd": 0.4e-6 * cr}
 
 
 def _pricing_spark(in_toks, out_toks, cr=0):
@@ -330,9 +331,10 @@ MODEL_ALIASES = {
     "glmf": "glm53f",
     "qwenf": "qwen38f",
 }
-for _effort in LUNA_EFFORTS:
-    MODEL_ALIASES[f"rawchat/luna:{_effort}"] = f"or/luna:{_effort}"
-MODEL_ALIASES["rawchat/luna"] = "or/luna"
+# 2026-11-19 全量停用 rawchat / aicm：rawchat/* 别名一并注释。
+# for _effort in LUNA_EFFORTS:
+#     MODEL_ALIASES[f"rawchat/luna:{_effort}"] = f"or/luna:{_effort}"
+# MODEL_ALIASES["rawchat/luna"] = "or/luna"
 MODEL_ALIASES["luna-fast"] = "codex/luna-fast"  # 普通模型名下的 Codex Fast 路由别名
 for _effort in LUNA_EFFORTS:
     MODEL_ALIASES[f"luna-fast:{_effort}"] = f"codex/luna-fast:{_effort}"
@@ -472,62 +474,65 @@ MODEL_CONFIGS["luna"] = {
 for _effort in LUNA_EFFORTS:
     MODEL_CONFIGS[f"or/luna:{_effort}"] = _luna_config("openrouter", _effort, "openai-responses")
 MODEL_CONFIGS["or/luna"] = _luna_config("openrouter", "medium", "openai-responses")
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"terra:{_effort}"] = {
-        "model_name": "gpt-5.6-terra",
-        "protocol": "openai-responses",
-        "channel": "rawchat",
-        "reasoning": {"effort": _effort},
-        "pricing": _pricing_terra,
-    }
-MODEL_CONFIGS["terra"] = {
-    "model_name": "gpt-5.6-terra",
-    "protocol": "openai-responses",
-    "channel": "aicodemirror",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_terra,
-}
+# 2026-11-19 全量停用 rawchat / aicodemirror：terra / sol / aicm 系列叶子一并注释。
+# 恢复时需：取消注释定价函数、下述叶子、CHANNELS 的 rawchat/aicodemirror、
+# router.RULES 的 rawchat/aicm 前缀、rawchat/* 别名与 secrets 凭据。
+# for _effort in ("none", "minimal", "low", "medium", "high"):
+#     MODEL_CONFIGS[f"terra:{_effort}"] = {
+#         "model_name": "gpt-5.6-terra",
+#         "protocol": "openai-responses",
+#         "channel": "rawchat",
+#         "reasoning": {"effort": _effort},
+#         "pricing": _pricing_terra,
+#     }
+# MODEL_CONFIGS["terra"] = {
+#     "model_name": "gpt-5.6-terra",
+#     "protocol": "openai-responses",
+#     "channel": "aicodemirror",
+#     "reasoning": {"effort": "medium"},
+#     "pricing": _pricing_terra,
+# }
 # aicodemirror 上游（OpenAI Responses 协议），与 rawchat 同族，按 effort 分档。
 # 通过 jyj.cx/aicm/terra 或 aicm/terra 使用（见 chat.py _route_request）。
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"aicm/terra:{_effort}"] = {
-        "model_name": "gpt-5.6-terra",
-        "protocol": "openai-responses",
-        "channel": "aicodemirror",
-        "reasoning": {"effort": _effort},
-        "pricing": _pricing_terra,
-    }
-MODEL_CONFIGS["aicm/terra"] = {
-    "model_name": "gpt-5.6-terra",
-    "protocol": "openai-responses",
-    "channel": "aicodemirror",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_terra,
-}
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"sol:{_effort}"] = {
-        "model_name": "gpt-5.6-sol",
-        "protocol": "openai-responses",
-        "channel": "rawchat",
-        "reasoning": {"effort": _effort},
-        "pricing": _pricing_sol,
-    }
-MODEL_CONFIGS["sol"] = {
-    "model_name": "gpt-5.6-sol",
-    "protocol": "openai-responses",
-    "channel": "aicodemirror",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_sol,
-}
+# for _effort in ("none", "minimal", "low", "medium", "high"):
+#     MODEL_CONFIGS[f"aicm/terra:{_effort}"] = {
+#         "model_name": "gpt-5.6-terra",
+#         "protocol": "openai-responses",
+#         "channel": "aicodemirror",
+#         "reasoning": {"effort": _effort},
+#         "pricing": _pricing_terra,
+#     }
+# MODEL_CONFIGS["aicm/terra"] = {
+#     "model_name": "gpt-5.6-terra",
+#     "protocol": "openai-responses",
+#     "channel": "aicodemirror",
+#     "reasoning": {"effort": "medium"},
+#     "pricing": _pricing_terra,
+# }
+# for _effort in ("none", "minimal", "low", "medium", "high"):
+#     MODEL_CONFIGS[f"sol:{_effort}"] = {
+#         "model_name": "gpt-5.6-sol",
+#         "protocol": "openai-responses",
+#         "channel": "rawchat",
+#         "reasoning": {"effort": _effort},
+#         "pricing": _pricing_sol,
+#     }
+# MODEL_CONFIGS["sol"] = {
+#     "model_name": "gpt-5.6-sol",
+#     "protocol": "openai-responses",
+#     "channel": "aicodemirror",
+#     "reasoning": {"effort": "medium"},
+#     "pricing": _pricing_sol,
+# }
 # aicodemirror 上游的 Sol（默认档），与 aicm/terra 同族。
-for _effort in ("none", "minimal", "low", "medium", "high"):
-    MODEL_CONFIGS[f"aicm/sol:{_effort}"] = {
-        "model_name": "gpt-5.6-sol",
-    "protocol": "openai-responses",
-    "channel": "aicodemirror",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_sol,
-}
+# for _effort in ("none", "minimal", "low", "medium", "high"):
+#     MODEL_CONFIGS[f"aicm/sol:{_effort}"] = {
+#         "model_name": "gpt-5.6-sol",
+#     "protocol": "openai-responses",
+#     "channel": "aicodemirror",
+#     "reasoning": {"effort": "medium"},
+#     "pricing": _pricing_sol,
+# }
 
 # Codex 账户模型：每个账号直接绑定凭证文件；凭证刷新由 CXA 负责。
 def _add_codex_luna_account(account: str) -> None:
@@ -583,13 +588,14 @@ MODEL_CONFIGS["codex-cpa/luna"] = {
     "reasoning": {"effort": "medium"},
     "pricing": _pricing_luna,
 }
-MODEL_CONFIGS["aicm/sol"] = {
-    "model_name": "gpt-5.6-sol",
-    "protocol": "openai-responses",
-    "channel": "aicodemirror",
-    "reasoning": {"effort": "medium"},
-    "pricing": _pricing_sol,
-}
+# 2026-11-19 全量停用 aicm：aicm/sol 默认档叶子一并注释。
+# MODEL_CONFIGS["aicm/sol"] = {
+#     "model_name": "gpt-5.6-sol",
+#     "protocol": "openai-responses",
+#     "channel": "aicodemirror",
+#     "reasoning": {"effort": "medium"},
+#     "pricing": _pricing_sol,
+# }
 
 # Images API 模型（openai-images 协议，Codex 原生图像直连契约）。
 # Codex 客户端把 image_gen.imagegen 落成客户端侧 POST {base_url}/images/generations|edits。

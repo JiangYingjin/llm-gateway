@@ -146,8 +146,9 @@ class ModelRouter:
     RULES: dict[str, RouteRule] = {
         "": RouteRule(join_key=False, gemini_fallback=True),  # 无前缀（simple）：直接用 mk 查配置 + gemini 探测
         "jyj.cx": RouteRule(join_key=False, preset_model="flash", web_search=True),
-        "rawchat": RouteRule(default_protocol="openai-responses", join_key=False, force_channel="rawchat"),
-        "aicm": RouteRule(default_protocol="openai-responses"),
+        # 2026-11-19 全量停用 rawchat / aicm：前缀规则一并注释。
+        # "rawchat": RouteRule(default_protocol="openai-responses", join_key=False, force_channel="rawchat"),
+        # "aicm": RouteRule(default_protocol="openai-responses"),
         "codex": RouteRule(default_protocol="openai-responses", join_key=True),  # PROP-081/084：ChatGPT 订阅（codex/luna 等独立配置）
         "ds": RouteRule(default_protocol="openai-responses"),
         # 2026-11-19 全量停用 ark / oc：前缀规则一并注释。
@@ -193,10 +194,11 @@ class ModelRouter:
     def _match(self, low: str) -> RouteRule | None:
         if "jyj.cx" in low:
             return self.RULES["jyj.cx"]
-        if low in ("rawchat", "openai-responses"):
-            return self.RULES["rawchat"]
-        if low == "aicm":
-            return self.RULES["aicm"]
+        # 2026-11-19 全量停用 rawchat / aicm：前缀匹配一并注释。
+        # if low in ("rawchat", "openai-responses"):
+        #     return self.RULES["rawchat"]
+        # if low == "aicm":
+        #     return self.RULES["aicm"]
         if low == "codex" or low.startswith("codex-"):
             return self.RULES["codex"]
         if low == "ds":

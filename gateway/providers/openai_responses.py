@@ -25,7 +25,8 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 
 from ..messages import build_responses_input
-from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
+# 2026-11-19 rawchat 通道停用，不再内置 RAWCHAT 默认上游；缺 base_url/api_key 时显式失败。
+# from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from ..http_client import get_client
@@ -517,7 +518,7 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
 
 class OpenAIResponsesProtocol:
     """OpenAI Responses 协议（PROP-070）：构造 responses payload + 事件流 + CHUNK。
-    通道由 channel 层解析并入 config；协议不内置默认通道（保留 RAWCHAT 默认作安全网）。
+    通道由 channel 层解析并入 config；协议不内置默认通道（2026-11-19 起 RAWCHAT 安全网已移除）。
     transport：sse（默认）/ websocket / auto（PROP-082，Codex 增量续聊）。
     """
 
@@ -557,8 +558,8 @@ class OpenAIResponsesProtocol:
             session=self.session,
             credential_factory=build_credential_provider,
             user_agent_factory=_pi_user_agent,
-            default_base_url=RAWCHAT_BASE_URL,
-            api_key=RAWCHAT_API_KEY,
+            default_base_url="",  # rawchat 默认上游已停用（2026-11-19），必须由通道提供 base_url
+            api_key="",           # 同上：必须由通道提供 api_key（Codex 走 OAuth 分支）
         )
 
     def _build_sse_runner(self) -> ResponsesSSERunner:
@@ -599,7 +600,9 @@ class OpenAIResponsesProtocol:
 
     async def generate(self, config: dict) -> AsyncIterator[Event]:
         config = resolve_channel(config)
-        base_url = (config.get("base_url") or RAWCHAT_BASE_URL).rstrip("/")
+        base_url = (config.get("base_url") or "").rstrip("/")
+        if not base_url:
+            raise ValueError("base_url is required in config（rawchat 默认上游已于 2026-11-19 停用）")
         model_name = config.get("model_name")
         if not model_name:
             raise ValueError("model_name is required in config")
