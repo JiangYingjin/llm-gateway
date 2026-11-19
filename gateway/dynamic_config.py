@@ -62,10 +62,60 @@ def get_override(leaf: str, now: Optional[float] = None) -> Optional[dict]:
     t = now if now is not None else time.time()
     cached = _cache.get(leaf)
     if cached and t - cached[0] < OVERRIDE_TTL:
-        return cached[1]
+        return _resolve_schedule(cached[1], t)
     payload = _read_redis(leaf)
     _cache[leaf] = (t, payload)
-    return payload
+    return _resolve_schedule(payload, t)
+
+
+def _pick_slot(schedule: dict, hm: str) -> tuple[Optional[dict], str]:
+    """按 HH:MM 选时段槽位；支持跨零点窗口（start > end）。"""
+    for window, slot in schedule.items():
+        if window == "_default":
+            continue
+        try:
+            start, end = window.split("-")
+        except (AttributeError, ValueError):
+            continue
+        inside = (start <= hm <= end) if start <= end else (hm >= start or hm <= end)
+        if inside:
+            return (slot if isinstance(slot, dict) else None), str(window)
+    default = schedule.get("_default")
+    return (default if isinstance(default, dict) else None), "_default"
+
+
+def _resolve_schedule(payload: Optional[dict], now: Optional[float] = None) -> Optional[dict]:
+    """把带 schedule 的覆盖解析成当前时段的实际覆盖（无 schedule 原样返回）。"""
+    if not isinstance(payload, dict):
+        return None
+    schedule = payload.get("schedule")
+    if not isinstance(schedule, dict):
+        return payload
+    t = now if now is not None else time.time()
+    hm = time.strftime("%H:%M", time.localtime(t))
+    slot, window = _pick_slot(schedule, hm)
+    if slot is None:
+        return None
+    merged = dict(slot)
+    for key in ("by", "at", "reason"):
+        if key in payload and key not in merged:
+            merged[key] = payload[key]
+    merged["slot"] = window
+    return merged
+
+
+def get_schedule_weights(alias: str, now: Optional[float] = None) -> dict:
+    """读某别名在「当前时段」的叶子权重（用于 choose 的候选打分）。
+
+    schedule 形状：
+      {"22:00-08:00": {"weights": {"or/dsv4f": 1.0, "ds/flash": 0.4}},
+       "08:00-09:00": {"weights": {...}},
+       "_default":    {"weights": {...}}}
+    非 schedule 覆盖（仅 order）时返回空 dict，不影响候选打分。
+    """
+    override = get_override(alias, now)
+    weights = (override or {}).get("weights")
+    return dict(weights) if isinstance(weights, dict) else {}
 
 
 def cache_clear() -> None:
@@ -111,23 +161,45 @@ def apply_override(cfg: dict) -> dict:
     return out
 
 
-def set_override(leaf: str, order: Optional[list[str]], allow_fallbacks: Optional[bool] = None,
-                 by: str = "", reason: str = "") -> dict:
-    """写入覆盖并记审计。order 为空且 allow_fallbacks 为 None 时拒绝。"""
-    if not order and allow_fallbacks is None:
-        raise ValueError("order 与 allow_fallbacks 至少提供一个")
+def set_override(leaf: str, order: Optional[list[str]] = None, allow_fallbacks: Optional[bool] = None,
+                 by: str = "", reason: str = "", schedule: Optional[dict] = None) -> dict:
+    """写入覆盖并记审计。
+
+    - 普通覆盖：order / allow_fallbacks 至少提供一个；
+    - 时段覆盖：提供 schedule（必须含 `_default` 槽位），每个槽位可带 order / weights。
+    """
+    if schedule is None and not order and allow_fallbacks is None:
+        raise ValueError("order / allow_fallbacks / schedule 至少提供一个")
+    if schedule is not None:
+        if not isinstance(schedule, dict) or not schedule:
+            raise ValueError("schedule 必须是非空 dict")
+        if "_default" not in schedule:
+            raise ValueError("schedule 必须包含 _default 槽位（无匹配时段时兜底）")
+        for window, slot in schedule.items():
+            if not isinstance(slot, dict):
+                raise ValueError(f"schedule[{window}] 必须是 dict")
+        order = None
+        allow_fallbacks = None
     payload: dict = {
-        "order": list(order) if order else None,
         "by": by,
         "at": _now_iso(),
         "reason": reason,
     }
+    if schedule is not None:
+        payload["schedule"] = schedule
+    else:
+        payload["order"] = list(order) if order else None
     if allow_fallbacks is not None:
         payload["allow_fallbacks"] = bool(allow_fallbacks)
     rd.hset(OVERRIDE_KEY, leaf, json.dumps(payload, ensure_ascii=False))
     _audit({"action": "set", "leaf": leaf, **payload})
     cache_clear()
     return payload
+
+
+def get_raw_override(leaf: str) -> Optional[dict]:
+    """读原始覆盖（不按时段解析），供 CLI 展示 schedule 全貌。"""
+    return _read_redis(leaf)
 
 
 def reset_override(leaf: str, by: str = "", reason: str = "") -> bool:

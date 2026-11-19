@@ -23,7 +23,7 @@ from .settings import (
     OPENCODE_BASE_URL,
 )
 from .providers.channel import resolve_channel
-from .dynamic_config import apply_override
+from .dynamic_config import apply_override, get_schedule_weights
 from .routing import choose
 from .affinity import set as affinity_set
 from .secrets import OPENCODE_API_KEY  # 2026-09-20 恢复（oc/spark 接入）
@@ -114,7 +114,12 @@ def resolve_and_merge(cfg: dict, affinity_key: Callable[[], Optional[str]],
     candidates = filter_candidates_by_input(candidates, require_input)
     model = cfg.get("model_name") or ""
     ak = affinity_key()
-    chosen, reason = choose(candidates, model, ak, requested_protocol)
+    # 别名级权重：静态配置（cfg["weights"]）+ 当前时段的 schedule 覆盖。
+    weights = dict(cfg.get("weights") or {})
+    alias = cfg.get("_leaf_model") or ""
+    if alias:
+        weights.update(get_schedule_weights(alias))
+    chosen, reason = choose(candidates, model, ak, requested_protocol, weights)
     leaf_cfg = dict(MODEL_CONFIGS[chosen])
     for key in ("reasoning", "max_tokens", "pricing", "modalities", "tools_mode"):
         if key not in cfg:

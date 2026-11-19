@@ -84,7 +84,9 @@ def cmd_list(args) -> None:
     overrides = dc.list_overrides()
     rows = []
     for leaf, cfg in sorted(MODEL_CONFIGS.items()):
-        if cfg.get("channel") != "openrouter" or "/" not in leaf:
+        is_alias = bool(cfg.get("candidates"))
+        is_or_leaf = cfg.get("channel") == "openrouter" and "/" in leaf
+        if not (is_alias or is_or_leaf):
             continue
         static = ((cfg.get("extra_body") or {}).get("provider") or {}).get("order")
         ov = overrides.get(leaf)
@@ -98,8 +100,14 @@ def cmd_list(args) -> None:
         print(f"\n{leaf}")
         print(f"  代码默认: {static}")
         if ov:
-            extra = "" if "allow_fallbacks" not in ov else f"  allow_fallbacks={ov['allow_fallbacks']}"
-            print(f"  生效覆盖: {ov.get('order')}{extra}")
+            if ov.get("schedule"):
+                cur = dc.get_override(leaf) or {}
+                print(f"  生效覆盖: 时段表（当前槽位 {cur.get('slot')}）")
+                for win, slot in ov["schedule"].items():
+                    print(f"    {win}: order={slot.get('order')} weights={slot.get('weights')}")
+            else:
+                extra = "" if "allow_fallbacks" not in ov else f"  allow_fallbacks={ov['allow_fallbacks']}"
+                print(f"  生效覆盖: {ov.get('order')}{extra}")
             print(f"             by={ov.get('by')} at={ov.get('at')} reason={ov.get('reason') or '-'}")
         else:
             print("  生效覆盖: （无，使用默认）")
@@ -118,6 +126,20 @@ def cmd_set(args) -> None:
     print("网关将在 1s 内生效（跨蓝绿共享）；确认稳定后用 --persist 提示写回代码。")
     if args.persist:
         _print_persist(args.leaf, order, af)
+
+
+def cmd_schedule(args) -> None:
+    spec = args.spec
+    if os.path.exists(spec):
+        with open(spec, encoding="utf-8") as f:
+            spec = f.read()
+    try:
+        schedule = json.loads(spec)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"schedule 不是合法 JSON: {exc}")
+    payload = dc.set_override(args.leaf, schedule=schedule, by=args.by, reason=args.reason)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    print("网关 1s 内生效；provider-order list 可看当前命中的槽位。")
 
 
 def cmd_reset(args) -> None:
@@ -164,6 +186,13 @@ def main() -> None:
     sp.add_argument("--no-verify", dest="verify", action="store_false")
     sp.add_argument("--persist", action="store_true", help="打印写回 settings.py 的提示")
     sp.set_defaults(func=cmd_set, verify=True)
+
+    sp = sub.add_parser("schedule", help="写入按本地时段的覆盖（JSON 或文件）")
+    sp.add_argument("leaf")
+    sp.add_argument("spec", help='JSON 文本或文件路径，例：{"22:00-08:00":{"order":["alibaba"]},"_default":{"order":["primeintellect"]}}')
+    sp.add_argument("--reason", default="")
+    sp.add_argument("--by", default=os.environ.get("USER", "agent"))
+    sp.set_defaults(func=cmd_schedule)
 
     sp = sub.add_parser("reset", help="删除覆盖，回退代码默认")
     sp.add_argument("leaf")

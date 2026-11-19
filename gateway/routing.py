@@ -31,7 +31,10 @@ _PROTOCOL_FAMILY = {
 
 
 def _time_factor(ch) -> float:
-    """按当前时刻（服务器本地时区）返回时段偏好因子。"""
+    """按当前时刻（服务器本地时区）返回时段偏好因子。
+
+    支持跨零点窗口（如 "18:00-08:00"）：start > end 时按「>= start 或 <= end」判定。
+    """
     windows = getattr(ch, "time_windows", None)
     if not windows:
         return 1.0
@@ -43,7 +46,8 @@ def _time_factor(ch) -> float:
             start, end = window.split("-")
         except ValueError:
             continue
-        if start <= hm <= end:
+        inside = (start <= hm <= end) if start <= end else (hm >= start or hm <= end)
+        if inside:
             return float(factor)
     return float(windows.get("_default", 1.0))
 
@@ -111,22 +115,31 @@ def score(leaf_model: str, requested_protocol: Optional[str] = None) -> float:
 
 def choose(
     candidates: list[str], affinity_model: str, affinity_key: Optional[str],
-    requested_protocol: Optional[str] = None,
+    requested_protocol: Optional[str] = None, weights: Optional[dict] = None,
 ) -> tuple[str, str]:
-    """从叶子候选中选出一个，返回 (leaf_model, reason)。"""
+    """从叶子候选中选出一个，返回 (leaf_model, reason)。
+
+    weights：按叶子的相对偏好乘数（默认 1.0），来自策略模型配置或时段覆盖，
+    用来表达「同一别名下愿意为某条叶子多付多少」这类策略，而不改动通道级 cost_level。
+    """
+    w = weights or {}
+
+    def _score(leaf: str) -> float:
+        return score(leaf, requested_protocol) * float(w.get(leaf, 1.0) or 0.0)
+
     if affinity_key:
         pinned = aff.get(affinity_model, affinity_key)
-        if pinned in candidates and score(pinned) > 0:
+        if pinned in candidates and _score(pinned) > 0:
             return pinned, "affinity"
-    scored = sorted(
-        ((score(leaf, requested_protocol), leaf) for leaf in candidates),
-        key=lambda x: -x[0],
-    )
+    scored = sorted(((_score(leaf), leaf) for leaf in candidates), key=lambda x: -x[0])
     if scored and scored[0][0] > 0:
+        leaf = scored[0][1]
         reason = f"score={scored[0][0]:.3f}"
+        if w and float(w.get(leaf, 1.0)) != 1.0:
+            reason += f",w={float(w[leaf]):.2f}"
         if requested_protocol:
             reason += f",protocol={requested_protocol}"
-        return scored[0][1], reason
+        return leaf, reason
     if candidates:
         return min(candidates, key=lambda leaf: up_cooldown_until(_leaf_channel_id(leaf))), "all-cooled-fallback"
     raise ValueError("no candidates")

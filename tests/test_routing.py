@@ -133,3 +133,47 @@ class TestRouting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTimeWindowsAndWeights(unittest.TestCase):
+    """时段窗口（含跨零点）与别名级权重。"""
+
+    def test_time_factor_overnight_window(self):
+        from types import SimpleNamespace
+        from gateway.routing import _time_factor
+
+        ch = SimpleNamespace(time_windows={"18:00-08:00": 1.0, "_default": 0.5})
+        with mock.patch("gateway.routing.time.strftime", return_value="23:30"):
+            self.assertEqual(_time_factor(ch), 1.0)
+        with mock.patch("gateway.routing.time.strftime", return_value="03:00"):
+            self.assertEqual(_time_factor(ch), 1.0)
+        with mock.patch("gateway.routing.time.strftime", return_value="12:00"):
+            self.assertEqual(_time_factor(ch), 0.5)
+
+    def test_time_factor_normal_window(self):
+        from types import SimpleNamespace
+        from gateway.routing import _time_factor
+
+        ch = SimpleNamespace(time_windows={"09:00-12:00": 1.0, "_default": 0.6})
+        with mock.patch("gateway.routing.time.strftime", return_value="10:00"):
+            self.assertEqual(_time_factor(ch), 1.0)
+        with mock.patch("gateway.routing.time.strftime", return_value="13:00"):
+            self.assertEqual(_time_factor(ch), 0.6)
+
+    def test_choose_applies_weights(self):
+        from gateway import routing
+
+        scores = {"a": 0.50, "b": 0.40}
+        with mock.patch.object(routing, "score", side_effect=lambda leaf, proto=None: scores.get(leaf, 0.0)):
+            leaf, reason = routing.choose(["a", "b"], "m", None, None, {"b": 1.5})
+        self.assertEqual(leaf, "b")
+        self.assertIn("w=1.50", reason)
+
+    def test_choose_without_weights_uses_raw_score(self):
+        from gateway import routing
+
+        scores = {"a": 0.50, "b": 0.40}
+        with mock.patch.object(routing, "score", side_effect=lambda leaf, proto=None: scores.get(leaf, 0.0)):
+            leaf, reason = routing.choose(["a", "b"], "m", None)
+        self.assertEqual(leaf, "a")
+        self.assertNotIn("w=", reason)
