@@ -98,6 +98,11 @@ def usage_from_chunk(c: dict | None, config: dict) -> dict:
                                         "total_cny": 0, "input_cny": 0, "completion_cny": 0, "cache_read_cny": 0}
             usage["cost_details"] = {"upstream_inference_cost": 0, "upstream_inference_prompt_cost": 0,
                                       "upstream_inference_completions_cost": 0, "upstream_inference_cost_cny": 0}
+    # OpenRouter 在带 usage 的那一帧顶层返回实际服务的上游供应商（如 Alibaba / PrimeIntellect）。
+    # 只进内部日志，不进 normalize_usage（避免改变对客户端的响应契约）。
+    upstream_provider = c.get("provider") or c.get("provider_name")
+    if upstream_provider:
+        usage["upstream_provider"] = upstream_provider
     return usage
 
 

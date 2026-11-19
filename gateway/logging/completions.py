@@ -136,7 +136,7 @@ def _write(request_id, model, request_body, response_content, response_reasoning
            response_tool_calls, response_images, elapsed, ttft, status,
            provider, preset, user_id, error_message, generation_id, leaf_model="",
            requested_protocol="", leaf_protocol="", conversion_mode="native",
-           conversion_loss=None):
+           conversion_loss=None, upstream_provider="", route_reason=""):
     if not CHAT_COMPLETIONS_LOG_MONGO:
         return
     try:
@@ -157,7 +157,9 @@ def _write(request_id, model, request_body, response_content, response_reasoning
             },
             "elapsed": round(elapsed, 3) if elapsed else None,
             "ttft": round(ttft, 3) if ttft else None,
-            "status": status, "provider": provider, "preset": preset,
+            "status": status, "protocol": provider, "preset": preset,
+            "upstream_provider": upstream_provider or None,
+            "route_reason": route_reason or None,
             "user_id": user_id, "generation_id": generation_id,
             "requested_protocol": requested_protocol or None,
             "leaf_protocol": leaf_protocol or provider or None,
@@ -177,10 +179,11 @@ def write_async(request_id="", model="", request_body=None, response_content="",
                 elapsed=0.0, ttft=None, status="ok", provider="", preset="",
                 user_id=None, error_message=None, generation_id=None, leaf_model="",
                 requested_protocol="", leaf_protocol="", conversion_mode="native",
-                conversion_loss=None):
+                conversion_loss=None, upstream_provider="", route_reason=""):
     threading.Thread(target=_write, args=(request_id, model, request_body, response_content,
                                            response_reasoning, response_usage, response_tool_calls,
                                            response_images, elapsed, ttft, status,
                                            provider, preset, user_id, error_message, generation_id, leaf_model,
-                                           requested_protocol, leaf_protocol, conversion_mode, conversion_loss),
+                                           requested_protocol, leaf_protocol, conversion_mode, conversion_loss,
+                                           upstream_provider, route_reason),
                      daemon=True).start()

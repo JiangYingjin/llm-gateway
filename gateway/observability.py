@@ -38,6 +38,7 @@ class RequestContext:
     error: str = ""
     generation_id: str = ""
     route_model: str = ""       # 路由前的对外模型名
+    route_reason: str = ""      # 叶子选择原因（affinity / score=0.83 / all-cooled-fallback）
     transport: str = ""         # http / sse / websocket 等
     client_surface: str = ""    # chat / responses / cpa 等入口
     usage_source: str = ""      # upstream / estimated / empty

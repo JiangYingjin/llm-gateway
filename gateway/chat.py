@@ -141,7 +141,8 @@ class ChatCompletions:
         return params
 
     def _after_generation(self, request_id, log_model, usage, elapsed, ttft, tps,
-                          mem0_user_id, last_user_content, full_assistant, log_type="", leaf_model=""):
+                          mem0_user_id, last_user_content, full_assistant, log_type="", leaf_model="",
+                          route_reason=""):
         if usage and usage.get("prompt_tokens") is not None:
             cb = usage.get("cost_breakdown") or {}
             comp = usage.get("completion_tokens", 0) or 0
@@ -153,7 +154,9 @@ class ChatCompletions:
                                 ttft=ttft, elapsed_time=elapsed, tps=tps, cost_usd=cb.get("total_usd", 0),
                                 cost_prompt_usd=cpu, cost_completion_usd=cb.get("completion_usd", 0),
                                 request_id=request_id, cache_read_tokens=usage.get("cache_read_tokens", 0), log_type=lt,
-                                leaf_model=leaf_model, status="ok")
+                                leaf_model=leaf_model, status="ok",
+                                upstream_provider=usage.get("upstream_provider", ""),
+                                route_reason=route_reason)
             except Exception as e: logger.warning("usage_log.write failed: %s", e)
         if mem0_user_id and last_user_content and full_assistant:
             try:
@@ -168,7 +171,8 @@ class ChatCompletions:
                           leaf_model="", lifecycle=None):
         leaf_model = resolve_leaf_model(log_model, leaf_model)
         self._after_generation(request_id, log_model, usage, elapsed, ttft, tps, mem0_user_id,
-                               last_user_content, full_assistant, leaf_model=leaf_model)
+                               last_user_content, full_assistant, leaf_model=leaf_model,
+                               route_reason=(lifecycle.ctx.route_reason if lifecycle else ""))
         im = _extract_images_metadata(collected_images)
         write_chat_log_mongo(request_id=request_id, model=log_model, request_body=self.data,
                              response_content=full_assistant, response_reasoning=full_reasoning,
@@ -176,10 +180,12 @@ class ChatCompletions:
                              response_images=im, elapsed=elapsed, ttft=ttft, status="ok",
                               provider=provider_name or None, preset=preset or None,
                               user_id=self.log_user_id, generation_id=generation_id, leaf_model=leaf_model,
-                              requested_protocol=(lifecycle.ctx.requested_protocol if lifecycle else ""),
-                              leaf_protocol=(lifecycle.ctx.leaf_protocol if lifecycle else provider_name),
-                              conversion_mode=(lifecycle.ctx.conversion_mode if lifecycle else "native"),
-                              conversion_loss=(lifecycle.ctx.conversion_loss if lifecycle else []))
+                             requested_protocol=(lifecycle.ctx.requested_protocol if lifecycle else ""),
+                             leaf_protocol=(lifecycle.ctx.leaf_protocol if lifecycle else provider_name),
+                             conversion_mode=(lifecycle.ctx.conversion_mode if lifecycle else "native"),
+                             conversion_loss=(lifecycle.ctx.conversion_loss if lifecycle else []),
+                             upstream_provider=((usage or {}).get("upstream_provider") or ""),
+                             route_reason=(lifecycle.ctx.route_reason if lifecycle else ""))
         if collected_images: save_images(request_id, collected_images)
 
     async def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
@@ -205,6 +211,7 @@ class ChatCompletions:
             request_id=rid,
             model=log_m,
             route_model=request_model or log_m,
+            route_reason=(config.get("routing_reason") or ""),
             session_id=self.jchat_session_id or "",
             user_id=self.log_user_id or "",
             protocol=provider_name or "",
@@ -330,6 +337,8 @@ class ChatCompletions:
                         generation_id=_gid or None,
                         requested_protocol=ctx.requested_protocol, leaf_protocol=ctx.leaf_protocol,
                         conversion_mode=ctx.conversion_mode, conversion_loss=ctx.conversion_loss,
+                        upstream_provider=((u or {}).get("upstream_provider") or ""),
+                        route_reason=(ctx.route_reason or ""),
                     )
                     if not ds:
                         raise FailoverError(upstream_error)
