@@ -480,6 +480,8 @@ class ResponsesSSERunner:
                     yield event
             except UpstreamHTTPError as exc:
                 error = f"OpenAIResponses API error ({exc.status}): {exc.body[:500]}"
+                if exc.retry_after:
+                    error += f" [retry_after={exc.retry_after:g}]"
                 logger.error(error)
                 self._stream_log(
                     "openai-responses", config, model_name, upstream_url, payload,

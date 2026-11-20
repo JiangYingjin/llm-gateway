@@ -60,6 +60,7 @@ UP_HEALTH_ENABLED = True
 UP_HEALTH_CACHE_PREFIX = "up"
 UP_HEALTH_TTL = 3600             # 健康状态 key TTL（秒）
 UP_INITIAL_WINDOW = 30           # 首轮冷却窗口（秒）
+UP_QUOTA_INITIAL_WINDOW = 10     # 429/限流类首轮窗口（秒）：软冷却，窗口同时是探测间隔
 UP_MAX_WINDOW = 900              # 冷却窗口上限（15min）
 
 

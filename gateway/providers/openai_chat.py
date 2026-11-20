@@ -135,6 +135,8 @@ class OpenAIChatProtocol:
         except UpstreamHTTPError as e:
             # HTTP 非 200（before_emit）→ UPSTREAM_ERROR，由消费端 failover
             err_msg = f"{_label(config)} API error ({e.status}): {e.body[:500]}"
+            if e.retry_after:
+                err_msg += f" [retry_after={e.retry_after:g}]"
             logger.error("%s", err_msg)
             stream_log(_label(config), config, model_name, upstream_url, payload,
                        status_code=e.status, raw_events=[{"raw": e.body[:2000]}],

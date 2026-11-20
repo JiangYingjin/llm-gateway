@@ -88,8 +88,7 @@ def main():
 
     import gateway.chat as chat
     from gateway.providers.channel import Channel, CHANNELS as CHANNELS_DICT
-    from gateway.settings import MODEL_CONFIGS as MODEL_CONFIGS_DICT
-    from gateway.upstream_health import is_healthy as real_healthy
+    from gateway.modelcfg import ENDPOINTS as ENDPOINTS_DICT, ROUTES as ROUTES_DICT
 
     def mk_ch(uid, port):
         return Channel(base_url=f"http://127.0.0.1:{port}", api_key="test",
@@ -103,15 +102,19 @@ def main():
     })
     for _leaf, _ch in (("mock-a/leaf", "mock-a"), ("mock-b/leaf", "mock-b"),
                        ("mock-c/leaf", "mock-c"), ("mock-d/leaf", "mock-d")):
-        MODEL_CONFIGS_DICT[_leaf] = {
+        ENDPOINTS_DICT[_leaf] = {
             "model_name": "m", "protocol": "openai-chat-completions",
             "channel": _ch, "max_tokens": 100,
         }
-    MODEL_CONFIGS_DICT.update({
-        "ark/failover": {"model_name": "m", "candidates": ["mock-a/leaf", "mock-b/leaf"], "max_tokens": 100},
-        "ark/drop":     {"model_name": "m", "candidates": ["mock-a/leaf", "mock-c/leaf"], "max_tokens": 100},
-        "ark/allfail":  {"model_name": "m", "candidates": ["mock-a/leaf", "mock-d/leaf"], "max_tokens": 100},
+    ROUTES_DICT.update({
+        "mock/failover": {"schedule": {"_default": ["mock-a/leaf", "mock-b/leaf"]}},
+        "mock/drop":     {"schedule": {"_default": ["mock-a/leaf", "mock-c/leaf"]}},
+        "mock/allfail":  {"schedule": {"_default": ["mock-a/leaf", "mock-d/leaf"]}},
+        "mock/onlyok":   {"schedule": {"_default": ["mock-b/leaf"]}},
     })
+    # router 查的是 settings.MODEL_CONFIGS 物化视图，注入后需重建一次
+    from gateway import modelcfg as _mc, settings as _settings
+    _settings.MODEL_CONFIGS.update(_mc.legacy_model_configs())
     # 起独立测试实例
     import uvicorn
     from gateway.app import app
@@ -131,7 +134,7 @@ def main():
 
     # 场景 A：429 未输出 → failover 到 mock-b（期望内容含 MockB，HTTP 200）
     try:
-        r = req("ark/failover")
+        r = req("mock/failover")
         text = "".join(l[6:] for l in r.text.splitlines() if l.startswith("data: ") and l[6:] != "[DONE]")
         okA = (r.status_code == 200) and ("MockB" in text)
         results.append(("A: 429未输出→failover到mock-b", okA, f"http={r.status_code} text={text[:60]}"))
@@ -140,7 +143,7 @@ def main():
 
     # 场景 B：先 failover 到 mock-c，mock-c 发部分后断流（已 emit → 不再重跑）
     try:
-        r = req("ark/drop")
+        r = req("mock/drop")
         body = r.text
         has_partial = "Partial" in body
         has_mockb = "MockB" in body
@@ -153,7 +156,7 @@ def main():
 
     # 场景 C：两个都 429 → 返回错误
     try:
-        r = req("ark/allfail")
+        r = req("mock/allfail")
         okC = r.status_code == 502 or ("error" in r.text.lower()) or ("429" in r.text)
         results.append(("C: 全失败→返回错误", okC, f"http={r.status_code} body={r.text[:60]}"))
     except Exception as e:
@@ -161,8 +164,7 @@ def main():
 
     # 场景 D：回归——单上游正常流式（直接 provider，不经候选）? 用真实 ark/flash 在生产验证过了；这里验证 mock-b 单独 OK
     try:
-        MODEL_CONFIGS_DICT["ark/onlyok"] = {"model_name": "m", "candidates": ["mock-b/leaf"], "max_tokens": 100}
-        r = req("ark/onlyok")
+        r = req("mock/onlyok")
         okD = r.status_code == 200 and "MockB" in r.text
         results.append(("D: 正常单上游流式回归", okD, f"http={r.status_code}"))
     except Exception as e:

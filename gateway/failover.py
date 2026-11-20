@@ -9,7 +9,13 @@ import socket
 import threading
 import urllib.request
 
+from .redis import rd
+
 logger = logging.getLogger(__name__)
+
+# 限流类切换的通知合并窗口（秒）：同一叶子在此期间只推一条。
+QUOTA_NOTIFY_WINDOW = 1800
+
 
 NOTIFY_UDS = os.environ.get("DJ_NOTIFY_UDS", "/run/dj_main.sock")
 NOTIFY_URL = os.environ.get("DJ_NOTIFY_URL", "https://dj.int.jyj.cx/notify")
@@ -50,8 +56,31 @@ def _post_notify(data: bytes) -> int:
         return resp.status
 
 
+def _quota_notify_suppressed(from_uid: str) -> int:
+    """限流类切换的通知去重：同一叶子在窗口内只通知一次，返回被压掉的次数。"""
+    try:
+        key = f"notify:quota:{from_uid}"
+        n = rd.incr(key)
+        if n == 1:
+            rd.expire(key, QUOTA_NOTIFY_WINDOW)
+        return 0 if n == 1 else n - 1
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def notify_failover(model: str, from_uid: str, to_uid: str, reason: str) -> None:
-    """异步通知：叶子 from_uid 故障，model 已自动切换到 to_uid。"""
+    """异步通知：叶子 from_uid 故障，model 已自动切换到 to_uid。
+
+    限流类（quota）切换多半是供应商共享池的偶发抖动，且已由 failover 兜住：
+    同一叶子 QUOTA_NOTIFY_WINDOW 内只发一条，其余只记日志，避免把自愈事件变成噪声。
+    5xx / 鉴权 / 全挂等其余原因仍即时通知。
+    """
+    if reason.startswith("quota:"):
+        suppressed = _quota_notify_suppressed(from_uid)
+        if suppressed:
+            logger.info("限流类 failover 通知已合并（%s，窗口内第 %s 次）", from_uid, suppressed + 1)
+            return
+
     def _send() -> None:
         content = f"LLM 网关 {model} 叶子故障自动切换：{from_uid} → {to_uid}（{reason[:500]}）"
         data = json.dumps({"title": "LLM 叶子模型故障切换", "content": content}, ensure_ascii=False).encode("utf-8")

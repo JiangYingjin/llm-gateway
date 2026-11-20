@@ -133,12 +133,28 @@ def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
 
 
 class UpstreamHTTPError(Exception):
-    """上游 HTTP 非 200。携带 status 与原始 body，供协议层转 UPSTREAM_ERROR。"""
+    """上游 HTTP 非 200。携带 status、原始 body 与 Retry-After（若有）。
 
-    def __init__(self, status: int, body: str):
+    Retry-After 只在上游真的给出时才非 None；OpenRouter 代理的 provider 侧 429
+    不带该头（实测），所以冷却不能依赖它，只能作为优先信号。
+    """
+
+    def __init__(self, status: int, body: str, retry_after: float | None = None):
         super().__init__(f"HTTP {status}: {body[:500]}")
         self.status = status
         self.body = body
+        self.retry_after = retry_after
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After（秒数；HTTP-date 形式返回 None，交由既有退避兜底）。"""
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 class FirstEventTimeoutError(TimeoutError):
@@ -282,7 +298,8 @@ class SSETransport:
         try:
             if resp.status_code != 200:
                 body = (await resp.aread()).decode(errors="replace")
-                raise UpstreamHTTPError(resp.status_code, body)
+                raise UpstreamHTTPError(resp.status_code, body,
+                                        parse_retry_after(resp.headers.get("Retry-After")))
 
             chunks = aiter_sse_json(resp, on_chunk=on_raw_chunk)
             try:

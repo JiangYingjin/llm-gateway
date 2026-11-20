@@ -24,13 +24,20 @@ from .settings import (
     UP_HEALTH_TTL,
     UP_INITIAL_WINDOW,
     UP_MAX_WINDOW,
+    UP_QUOTA_INITIAL_WINDOW,
 )
 
 logger = logging.getLogger(__name__)
 
 _PREFIX = "channel:"  # PROP-070：健康状态 key 从 up:<uid> 迁移到 channel:<name>
 _EP_PREFIX = "ep:"    # PROP-090：端点级健康（最小失败单元）
+_PROBE_PREFIX = "ep-probe:"
 _LEGACY_PREFIX = UP_HEALTH_CACHE_PREFIX + ":"  # 旧 up:<uid> 前缀，迁移期回退读
+
+# 限流类失败（429 / shared pool / quota）走「软冷却」：窗口内仍放行单个探测请求，
+# 一旦探通立即恢复，避免一次偶发 429 把整段流量推给更贵的备用上游。
+_QUOTA_RE = re.compile(r"429|rate[_ -]?limit|rate-limited|quota|shared_pool", re.IGNORECASE)
+_RETRY_AFTER_RE = re.compile(r"retry[ _-]?after\s*[=:]\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 
 
 def _key(uid: str) -> str:
@@ -43,6 +50,27 @@ def _ep_key(uid: str) -> str:
 
 def _ep_legacy_key(uid: str) -> str:
     return f"{_LEGACY_PREFIX}{uid}:health"
+
+
+def _probe_key(uid: str) -> str:
+    return f"{_PROBE_PREFIX}{uid}"
+
+
+def is_quota_reason(reason: str) -> bool:
+    """限流类失败（429 / 共享池 / 配额）→ 适合软冷却。"""
+    return bool(_QUOTA_RE.search(reason or ""))
+
+
+def retry_after_from_reason(reason: str) -> float | None:
+    """从错误文本里取上游给的 Retry-After 秒数（协议层以 `[retry_after=N]` 附带）。"""
+    m = _RETRY_AFTER_RE.search(reason or "")
+    if not m:
+        return None
+    try:
+        value = float(m.group(1))
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def _now() -> float:
@@ -77,7 +105,11 @@ def is_healthy(uid: str, now: float | None = None) -> bool:
 
 
 def is_endpoint_healthy(ep: str, now: float | None = None) -> bool:
-    """端点当前是否健康（无冷却 / 冷却已到期）。"""
+    """端点当前是否可用。
+
+    冷却期内：硬冷却直接不可用；限流类软冷却按「每个窗口放行一个探测请求」
+    处理——探通即由 mark_success 立即恢复，探测失败则窗口翻倍。
+    """
     if not UP_HEALTH_ENABLED:
         return True
     try:
@@ -85,7 +117,14 @@ def is_endpoint_healthy(ep: str, now: float | None = None) -> bool:
         h = _read_hash_key(_ep_key(ep))
         if not h:
             return True
-        return t >= float(h.get("cooldown_until") or 0)
+        cooldown = float(h.get("cooldown_until") or 0)
+        if t >= cooldown:
+            return True
+        if h.get("soft") != "1":
+            return False
+        interval = max(float(h.get("window") or UP_QUOTA_INITIAL_WINDOW), 1.0)
+        # 每个窗口只放行一个探测请求：抢到 key 的请求去试水，其余继续走备用端点。
+        return bool(rd.set(_probe_key(ep), "1", nx=True, px=int(interval * 1000)))
     except Exception:
         return True
 
@@ -100,9 +139,9 @@ def get_health(uid: str) -> dict:
         return {"status": "healthy", "fail_count": "0"}
 
 
-def _next_window(h: dict, now: float) -> float:
+def _next_window(h: dict, now: float, base: float = UP_INITIAL_WINDOW) -> float:
     prev = float(h.get("window") or 0)
-    window = prev * 2 if prev else UP_INITIAL_WINDOW
+    window = prev * 2 if prev else base
     return min(window, UP_MAX_WINDOW)
 
 
@@ -150,9 +189,14 @@ def _mark_failure_key(key: str, uid: str, reason: str = "",
         t = now if now is not None else _now()
         h = _read_hash_key(key)
         fail_count = int(h.get("fail_count") or 0) + 1
-        window = _next_window(h, t)
+        soft = is_quota_reason(reason)
+        if retry_after is None:
+            retry_after = retry_after_from_reason(reason)
+        # 首次失败记录冷却起点，便于在恢复时算出「实际坏了多久」。
+        cool_started = float(h.get("cool_started") or 0) or t
         reset_at = _parse_reset_at(reason) if retry_after is None else None
         if retry_after and retry_after > 0:
+            # 上游明确给了 Retry-After → 直接按它等（其余来源仍保留退避兜底）。
             cooldown_until = t + retry_after
             window = retry_after
         elif reset_at and reset_at > t:
@@ -160,21 +204,27 @@ def _mark_failure_key(key: str, uid: str, reason: str = "",
             cooldown_until = reset_at
             window = max(UP_INITIAL_WINDOW, int(reset_at - t))
         else:
+            base = UP_QUOTA_INITIAL_WINDOW if soft else UP_INITIAL_WINDOW
+            window = _next_window(h, t, base)
             cooldown_until = t + window
         data = {
             "status": "cooling",
             "fail_count": str(fail_count),
             "last_error": (reason or "")[:300],
             "cooldown_until": str(int(cooldown_until)),
-            "retry_after": str(int(retry_after or 0)),
+            "retry_after": f"{retry_after:g}" if retry_after else "0",
             "window": str(int(window)),
+            "soft": "1" if soft else "0",
+            "cool_started": str(int(cool_started)),
             "last_seen": str(int(t)),
         }
         rd.hset(key, mapping=data)
         rd.expire(key, max(UP_HEALTH_TTL, int(window) + 60))
         if key.startswith("channel:"):
             _clean_legacy(uid)
-        logger.warning("上游 %s 进入冷却 %.0fs（第 %s 次失败）: %s", uid, window, fail_count, reason[:200])
+        logger.warning("上游 %s 进入%s冷却 %.0fs（第 %s 次失败，retry_after=%s）: %s",
+                       uid, "软" if soft else "", window, fail_count,
+                       int(retry_after or 0), reason[:200])
         return data
     except Exception as e:
         logger.warning("upstream_health.mark_failure 失败: %s", e)
@@ -205,15 +255,27 @@ def _mark_success_key(key: str) -> None:
     try:
         if not rd.exists(key):
             return
+        prev = rd.hgetall(key) or {}
+        t = _now()
+        if prev.get("status") == "cooling":
+            started = float(prev.get("cool_started") or 0)
+            if started:
+                # 冷却起点到恢复的实际时长：用来回答「这类限流到底坏了多久」。
+                logger.warning("上游 %s 恢复（冷却持续 %.1fs，窗口 %ss，软冷却=%s）",
+                               key, t - started, prev.get("window"), prev.get("soft"))
         rd.hset(key, mapping={
             "status": "healthy",
             "fail_count": "0",
             "cooldown_until": "0",
             "retry_after": "0",
             "window": "0",
-            "last_seen": str(int(_now())),
+            "soft": "0",
+            "cool_started": "0",
+            "last_seen": str(int(t)),
         })
         rd.expire(key, UP_HEALTH_TTL)
+        if key.startswith(_EP_PREFIX):
+            rd.delete(_probe_key(key[len(_EP_PREFIX):-len(":health")]))
     except Exception as e:
         logger.warning("upstream_health.mark_success 失败: %s", e)
 
