@@ -18,7 +18,7 @@ USD_TO_CNY_EXCHANGE_RATE = 6.7363
 # 早前按「厂商」分流（国产直连）来自 5k prompt 的结论；200k 真实负载下直连反而更慢：
 # 请求体 0.8–1.3MB，国内直连 Cloudflare 上行仅 0.7MB/s，跨境 RTT 也更高——
 # 实测 200k prompt TTFT：直连 1.65s vs 代理 0.79s，且代理轮次间更稳（极差 1.15x）。
-# 见 ~/.cursor/docs/mihomo/openrouter-link-stability-and-conditional-reload-20261116.md
+# 见 ~/.agents/docs/mihomo/openrouter-link-stability-and-conditional-reload-20261116.md
 # 默认全部走代理；LLM_DIRECT_CN_MODELS=1 可恢复「国产模型直连」做对照实验。
 #   ""              → 直连（proxy=None，绕开机场隧道）
 #   CLASH_PROXY_URL → 走 mihomo（按规则/策略组选节点）
