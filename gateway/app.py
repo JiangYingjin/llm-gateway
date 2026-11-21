@@ -19,6 +19,7 @@ from .vector import embeddings, rerank
 from .adapters.anthropic import anthropic_messages, anthropic_count_tokens
 from .adapters.responses import openai_responses
 from .adapters.images import images_generations, images_edits
+from .adapters.ocr import ocr
 from .adapters.cpa_proxy import cpa_proxy, cpa_websocket
 
 # 原生异步架构：provider 层全部为 async 生成器（httpx.AsyncClient / genai aio），
@@ -52,6 +53,9 @@ routes = [
     Route("/embeddings", embeddings, methods=["POST"]),
     Route("/v1/rerank", rerank, methods=["POST"]),
     Route("/rerank", rerank, methods=["POST"]),
+    # OCR：文件/图片 → 逐页文本，当前落 DeepSeek 官方 /v1/tools/ocr（按页计费）。
+    Route("/v1/ocr", ocr, methods=["POST"]),
+    Route("/ocr", ocr, methods=["POST"]),
     Route("/v1/responses", openai_responses, methods=["POST"]),
     Route("/responses", openai_responses, methods=["POST"]),
     # Images API（openai-images 协议）：Codex 客户端把 image_gen.imagegen 落成
