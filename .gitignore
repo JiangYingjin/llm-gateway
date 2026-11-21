@@ -7,3 +7,6 @@ build/
 __pycache__/
 *.log
 /docs
+
+# agent-models 生成的本地备份
+config/*.bak.*

@@ -4,10 +4,22 @@
 部署侧客户端需要展示的模型及其默认用途，不包含服务地址或凭据。
 """
 
+import json
+import os
+from pathlib import Path
+
 from .settings import MODEL_ALIASES, MODEL_CONFIGS, resolve_alias
 
+# 目录数据可由部署侧配置覆盖（唯一真相由 `agent-models` 维护）。
+# 文件缺失时使用下面的内置默认值，保证网关不会因为少了配置文件而起不来。
+CATALOG_DATA_PATH = Path(
+    os.environ.get(
+        "LLM_GATEWAY_CATALOG_DATA",
+        str(Path(__file__).resolve().parent.parent / "config" / "catalogs.json"),
+    )
+)
 
-JCHAT_CATALOG = {
+_DEFAULT_JCHAT_CATALOG = {
     "id": "jchat",
     "models": [
         "ds/flash:none",
@@ -26,6 +38,27 @@ JCHAT_CATALOG = {
     "group_session_model": "dsv4f",
     "session_title_model": "ds/flash:none",
 }
+
+
+def _load_jchat_catalog() -> dict:
+    try:
+        text = CATALOG_DATA_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return dict(_DEFAULT_JCHAT_CATALOG)
+    except OSError as exc:
+        raise ValueError(f"无法读取目录配置 {CATALOG_DATA_PATH}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"目录配置不是合法 JSON {CATALOG_DATA_PATH}: {exc}") from exc
+    catalog = data.get("jchat") if isinstance(data, dict) else None
+    if not isinstance(catalog, dict):
+        raise ValueError(f"目录配置缺少 jchat 节: {CATALOG_DATA_PATH}")
+    merged = {"id": "jchat", **{k: v for k, v in catalog.items() if k != "id"}}
+    return merged
+
+
+JCHAT_CATALOG = _load_jchat_catalog()
 
 def _is_registered_model(model_id: str) -> bool:
     resolved = resolve_alias(model_id)

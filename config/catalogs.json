@@ -1,0 +1,18 @@
+{
+  "$comment": "客户端可见目录。由 ~/.cursor/scripts/agent-models 维护；修改后需蓝绿部署才生效。",
+  "jchat": {
+    "models": [
+      "ds/f:none",
+      "dsf",
+      "luna-fast",
+      "or/gemini-flash-latest",
+      "or/think",
+      "or/lite-preview",
+      "or/lite"
+    ],
+    "default_model": "ds/f:none",
+    "long_text_model": "dsf",
+    "group_session_model": "dsf",
+    "session_title_model": "ds/f:none"
+  }
+}
