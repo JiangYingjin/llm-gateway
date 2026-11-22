@@ -233,7 +233,7 @@ CODEX_MODEL_SLUGS = [
     "codex-current/luna", "codex-current/luna-fast", "codex-current/luna-fast:max",
     "codex-jyjcx/luna", "codex-jyjcx/luna-fast",
     "codex-zdevin/luna", "codex-zdevin/luna-fast",
-    "terra:none", "terra:low", "terra:medium", "terra:high", "terra:xhigh", "terra:max",
+    "terra", "terra:none", "terra:low", "terra:medium", "terra:high", "terra:xhigh", "terra:max",
     "terra-fast:none", "terra-fast:low", "terra-fast:medium", "terra-fast:high",
     "terra-fast:xhigh", "terra-fast:max",
     "codex/terra", "codex/terra-fast",
