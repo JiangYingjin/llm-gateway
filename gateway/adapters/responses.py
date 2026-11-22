@@ -429,7 +429,7 @@ def _codex_whitelist_error(model: str) -> str | None:
         return None
     if model in CODEX_MODEL_SLUGS:
         return None
-    # 别名链解析后再判一次，兼容 kilo/dsf 这类等价名
+    # 别名链解析后再判一次，兼容 main/dsf 这类等价名
     if resolve_alias(model) in CODEX_MODEL_SLUGS:
         return None
     return (

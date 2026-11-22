@@ -80,7 +80,7 @@ def _leaf_responses_protocol(leaf_cfg: dict, requested_protocol: Optional[str]) 
 
     `_responses_protocol` 是叶子物理属性：某些上游的 Responses 实现并不流式（例如
     OpenRouter 的 `/responses` 桥接会把 function_call 参数聚合成单个 delta），
-    必须经 Chat 兼容层接入才能拿到增量事件。策略别名（kilo→dsv4f→or/dsv4f）
+    必须经 Chat 兼容层接入才能拿到增量事件。策略别名（main→dsf→or/dsf）
     先选叶子再选协议，若只按客户端请求协议匹配通道双协议，会丢失叶子声明并退回
     原生 Responses。这里在选协议前统一收口，只在客户端请求 Responses 族时生效。
     """

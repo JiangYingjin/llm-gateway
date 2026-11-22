@@ -53,7 +53,7 @@ def test_or_dsv4f_leaf_responses_preference_wins_over_dual_protocol():
 
 
 def test_strategy_alias_keeps_leaf_responses_preference():
-    """策略别名（kilo→dsv4f）先选叶子再选协议，不得丢失叶子声明。"""
+    """策略别名（main→dsf）先选叶子再选协议，不得丢失叶子声明。"""
     cfg = {"candidates": ["or-pi/dsf"]}
 
     resolved, protocol = resolve_and_merge(
@@ -68,7 +68,7 @@ def test_strategy_alias_keeps_leaf_responses_preference():
 def test_chat_max_completion_tokens_is_forwarded_and_capped_by_leaf():
     request = ChatCompletions.from_body(
         {
-            "model": "kilo",
+            "model": "main",
             "messages": [{"role": "user", "content": "ping"}],
             "max_completion_tokens": 16384,
         },

@@ -10,7 +10,7 @@ Mongo 文档无 upstream_id（那是 MySQL 字段），可用字段：model（�
 1. preset 为 MODEL_CONFIGS 内联叶子（无 upstreams）→ 用 preset（如 oc/flash→preset=oc/dsv4f）
 2. preset 形如 "<X>:or" 且 X 为内联叶子 → 用 X（旧 OpenRouter 变体，如 lite:or，但 X=lite 是叶子）
 3. model 或 preset 经 resolve_alias 后为内联叶子 → 用
-4. 其余历史路由名（jyj.cx/lite、kilo 等无 preset 或解析不到）→ 保持缺省，不臆造
+4. 其余历史路由名（jyj.cx/lite、main 等无 preset 或解析不到）→ 保持缺省，不臆造
 
 用法：cd ~/proj/llm-gateway && python3 scripts/backfill_leaf_model_mongo.py [--dry] [--limit N]
 """

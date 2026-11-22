@@ -43,7 +43,7 @@ def test_all_whitelist_slugs_pass_guard():
 
 
 def test_alias_resolving_into_whitelist_passes():
-    """别名（如 kilo/dsf → dsv4f）解析后命中白名单应放行。"""
+    """别名（如 main/dsf → dsv4f）解析后命中白名单应放行。"""
     for alias in MODEL_ALIASES:
         if alias in CODEX_MODEL_SLUGS:
             assert _codex_whitelist_error(alias) is None

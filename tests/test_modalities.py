@@ -4,7 +4,7 @@
 覆盖：
 1. 叶子模态声明（依据 docs/image-input-capabilities.md 的实测/权威结论）
 2. 路由模型的并集语义（dsv4f 含图像；ark/dsv4f 仅文本）
-3. 别名解析后的模态（kilo→dsv4f）
+3. 别名解析后的模态（main→dsf）
 4. filter_candidates_by_input：过滤 + 空集回退
 5. messages_include_image：image_url / input_image / 工具输出内嵌图
 6. /v1/models 条目的 OpenAI catalog 风格字段
@@ -40,7 +40,7 @@ IMAGE_MODELS = [
     "flash", "think", "lite", "lite-preview", "flash:or", "lite:or", "lite-preview:or",
     # 2026-11-19 全量停用 kimi：模型已从网关移除。
     # "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-highspeed",
-    "glm53f", "qwen38f", "spark", "auto",
+    "glm53f", "qwen38f", "spark", "main",
     "luna", "or/luna", "codex-jyjcx/luna", "codex-cpa/luna",
     # 2026-11-19 全量停用 rawchat / aicm：terra/sol/aicm 模型已从网关移除。
     # "terra", "sol", "aicm/terra", "aicm/sol",
@@ -59,7 +59,7 @@ check("dsv4f:none 同样含 image", supports_image_input("dsv4f:none"))
 check("luna 含 image", supports_image_input("luna"))
 
 print("\n=== 3. 别名解析后的模态 ===")
-check("kilo(=dsv4f) 支持图像", supports_image_input("kilo"))
+check("main(=dsf) 支持图像", supports_image_input("main"))
 
 print("\n=== 4. filter_candidates_by_input ===")
 d4 = MODEL_CONFIGS["dsv4f"]["candidates"]

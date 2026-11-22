@@ -130,7 +130,7 @@ class ChatCompletions:
                 params[k] = self.data[k].strip() if isinstance(self.data[k], str) else self.data[k]
         # OpenAI-compatible clients may use the newer Chat Completions field.
         # Normalize it before model routing so the caller's limit is not replaced
-        # by the route default (for example, kilo → dsv4f's 384k ceiling).
+        # by the route default (for example, main → dsf's 384k ceiling).
         if self.data.get("max_completion_tokens") is not None:
             params["max_tokens"] = self.data["max_completion_tokens"]
         if "modalities" in self.data and isinstance(self.data["modalities"], list):

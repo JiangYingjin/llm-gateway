@@ -34,10 +34,10 @@ def test_namespaced_dsf_aliases_resolve_to_expected_targets(alias, target):
     assert resolve_alias(alias) == target
 
 
-def test_kilo_alias_chains_through_dsf():
-    assert MODEL_ALIASES["kilo"] == "dsf"
+def test_main_alias_chains_through_dsf():
+    assert MODEL_ALIASES["main"] == "dsf"
     assert MODEL_ALIASES["dsv4f"] == "dsf"
-    assert resolve_alias("kilo") == "dsf"
+    assert resolve_alias("main") == "dsf"
 
 
 @pytest.mark.parametrize(
@@ -62,14 +62,14 @@ def test_v1_models_lists_short_aliases_with_target_metadata():
 
     aliases = (
         "dsf",
-        "kilo",
+        "main",
         "or/dsf",
     )
     assert set(aliases) <= entries.keys()
 
     for alias, target in (
         ("dsf", "dsv4f"),
-        ("kilo", "dsv4f"),
+        ("main", "dsv4f"),
         ("or/dsf", "or/dsv4f"),
     ):
         alias_entry = {**entries[alias], "id": entries[target]["id"]}

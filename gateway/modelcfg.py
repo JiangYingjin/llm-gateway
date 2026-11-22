@@ -15,6 +15,7 @@ from .settings import (
     _pricing_dsv4f, _pricing_flash, _pricing_lite, _pricing_lite_preview,
     _pricing_glm53f, _pricing_qwen38f, _pricing_spark, _pricing_haiku,
     _pricing_gemini_flash, _pricing_luna, _pricing_luna_fast,
+    _pricing_terra, _pricing_terra_fast,
 )
 
 # ── 端点 ──────────────────────────────────────────────────────────────
@@ -37,6 +38,21 @@ ENDPOINTS["codex-cpa/luna"] = dict(_LUNA, channel="cpa")
 ENDPOINTS["or/luna"] = dict(
     _LUNA, channel="openrouter", model_name="openai/gpt-6-luna", max_tokens=128000,
 )
+
+# terra 家族（2026-11-22）：全部走 Codex OAuth 通道，模型名 gpt-6.1-terra。
+# 与 luna 同构：一个账号一个端点，Fast = service_tier=priority，effort 由变体覆盖。
+_TERRA = dict(
+    model_name="gpt-6.1-terra", protocol="openai-responses",
+    reasoning={"effort": "medium"}, input_modalities=TEXT_IMAGE,
+    pricing=_pricing_terra, family="terra", variants=True,
+)
+_TERRA_FAST = dict(
+    _TERRA, service_tier="priority", pricing=_pricing_terra_fast,
+    family="terra-fast",
+)
+for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
+    ENDPOINTS[f"{_acct}/terra"] = dict(_TERRA, channel=_acct)
+    ENDPOINTS[f"{_acct}/terra-fast"] = dict(_TERRA_FAST, channel=_acct)
 
 # DeepSeek V4.1 Flash：dsf 主路由的三个叶子。OpenRouter 的两家 provider 是内部端点。
 _DSF = dict(
@@ -88,9 +104,6 @@ ENDPOINTS["google-csjiangyj/gemini-3.8-flash:high"] = dict(
 )
 
 # OpenRouter 通用模型
-ENDPOINTS["auto"] = dict(model_name="openrouter/auto", protocol="openai-chat-completions",
-                         channel="openrouter", reasoning={"enabled": True},
-                         input_modalities=TEXT_IMAGE, family="auto")
 ENDPOINTS["haiku"] = dict(model_name="anthropic/claude-haiku-5.5",
                           protocol="openai-chat-completions", channel="openrouter",
                           reasoning={"effort": "none"}, max_tokens=128000,
@@ -146,6 +159,9 @@ ROUTES: dict[str, dict] = {
     "luna": {"schedule": {"_default": ["codex-jyjcx/luna", "or/luna"]}, "variants": True},
     "codex/luna": {"schedule": {"_default": ["codex-current/luna"]}, "variants": True},
     "codex/luna-fast": {"schedule": {"_default": ["codex-current/luna-fast"]}, "variants": True},
+    "terra": {"schedule": {"_default": ["codex-jyjcx/terra"]}, "variants": True},
+    "codex/terra": {"schedule": {"_default": ["codex-current/terra"]}, "variants": True},
+    "codex/terra-fast": {"schedule": {"_default": ["codex-current/terra-fast"]}, "variants": True},
     "gpt-image-2.6-flare": {"schedule": {"_default": [
         "codex-current/gpt-image-2.6-flare", "codex-jyjcx/gpt-image-2.6-flare",
         "codex-zdevin/gpt-image-2.6-flare"]}},
@@ -170,9 +186,12 @@ VARIANTS: dict[str, dict] = {
 ALIASES: dict[str, str] = {
     "ds/f": "ds/flash",
     "dsv4f": "dsf",
-    "kilo": "dsf",
+    # 统一默认模型入口：main 是“主模型”别名，不绑定任何客户端框架。
+    # 2026-11-22 起取代 kilo；auto 保留给未来的真实自动路由，不再指向固定模型。
+    "main": "dsf",
     "or/dsv4f": "or/dsf",
     "luna-fast": "codex/luna-fast",
+    "terra-fast": "codex/terra-fast",
     # `:or` 历史命名 → `or/` 规范名
     "flash:or": "or/flash",
     "think:or": "or/think",
@@ -204,7 +223,7 @@ ALIASES: dict[str, str] = {
 
 # Codex 面可切换模型白名单（`/codex/models`）。变体名由 resolver 解析，不需要单独建节点。
 CODEX_MODEL_SLUGS = [
-    "dsv4f", "dsv4f:none", "dsv4f:max", "kilo",
+    "main", "dsv4f", "dsv4f:none", "dsv4f:max",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
@@ -214,6 +233,13 @@ CODEX_MODEL_SLUGS = [
     "codex-current/luna", "codex-current/luna-fast", "codex-current/luna-fast:max",
     "codex-jyjcx/luna", "codex-jyjcx/luna-fast",
     "codex-zdevin/luna", "codex-zdevin/luna-fast",
+    "terra:none", "terra:low", "terra:medium", "terra:high", "terra:xhigh", "terra:max",
+    "terra-fast:none", "terra-fast:low", "terra-fast:medium", "terra-fast:high",
+    "terra-fast:xhigh", "terra-fast:max",
+    "codex/terra", "codex/terra-fast",
+    "codex-current/terra", "codex-current/terra-fast", "codex-current/terra-fast:max",
+    "codex-jyjcx/terra", "codex-jyjcx/terra-fast",
+    "codex-zdevin/terra", "codex-zdevin/terra-fast",
 ]
 
 

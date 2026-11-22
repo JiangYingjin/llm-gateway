@@ -143,6 +143,20 @@ def _pricing_luna_fast(in_toks, out_toks, cr=0):
             "input_usd": 0.2e-6 * i, "completion_usd": 1.0e-6 * out_toks, "cache_read_usd": 0.02e-6 * cr}
 
 
+def _pricing_terra(in_toks, out_toks, cr=0):
+    """GPT-6.1 Terra 标准模式：$1.00 输入 / $5.00 输出 / $0.05 缓存读。"""
+    i = in_toks - cr
+    return {"total_usd": 1.0e-6 * i + 5.0e-6 * out_toks + 0.05e-6 * cr,
+            "input_usd": 1.0e-6 * i, "completion_usd": 5.0e-6 * out_toks, "cache_read_usd": 0.05e-6 * cr}
+
+
+def _pricing_terra_fast(in_toks, out_toks, cr=0):
+    """GPT-6.1 Terra Fast mode：标准模式 2 倍。"""
+    i = in_toks - cr
+    return {"total_usd": 2.0e-6 * i + 10.0e-6 * out_toks + 0.10e-6 * cr,
+            "input_usd": 2.0e-6 * i, "completion_usd": 10.0e-6 * out_toks, "cache_read_usd": 0.10e-6 * cr}
+
+
 def _pricing_glm53f(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.075e-6 * i + 0.25e-6 * out_toks + 0.015e-6 * cr,
@@ -216,13 +230,8 @@ def price_image_usage(usage: dict, model_name: str = "") -> dict:
     }
 
 
-# 2026-11-19：rawchat / aicodemirror 通道全量停用，terra/sol 定价函数一并注释。
-# def _pricing_terra(in_toks, out_toks, cr=0):
-#     """GPT-5.6 Terra 官方价：$2.00 输入 / $12.00 输出 / $0.20 缓存读。"""
-#     i = in_toks - cr
-#     return {"total_usd": 2.0e-6 * i + 12.0e-6 * out_toks + 0.2e-6 * cr,
-#             "input_usd": 2.0e-6 * i, "completion_usd": 12.0e-6 * out_toks, "cache_read_usd": 0.2e-6 * cr}
-#
+# 2026-11-19：rawchat / aicodemirror 通道全量停用，sol 定价函数一并注释。
+# terra 已于 2026-11-22 迁到 Codex OAuth 通道（gpt-6.1-terra），定价函数在上方激活。
 #
 # def _pricing_sol(in_toks, out_toks, cr=0):
 #     """GPT-5.6 Sol 官方促销价（2026-09 官方 API 文档）：$4.00 输入 / $20.00 输出 / $0.40 缓存读
