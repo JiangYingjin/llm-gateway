@@ -1,0 +1,28 @@
+{
+  "service": "llm-gateway",
+  "root": "/opt/llm-gateway",
+  "pm2_dir": "pm2",
+  "socket_prefix": "/run/llm-gateway",
+  "openresty_conf": "/etc/openresty/conf/stream.d/llm.conf",
+  "stable_symlink": "/run/llm-gateway.sock",
+  "health_path": "/healthz",
+  "ready_path": "/readyz",
+  "status_path": "/healthz",
+  "instance_field": "instance",
+  "token_command": ["pass", "show", "jyj/api-key"],
+  "pm2_wait_s": 30,
+  "drain": null,
+  "precheck": [
+    {"cmd": [".venv/bin/python", "-m", "py_compile", "gateway/app.py"]},
+    {"cmd": [".venv/bin/python", "-c", "import gateway.app"]},
+    {"cmd": ["openresty", "-t"]}
+  ],
+  "verify": [
+    {
+      "shell": "curl -fsS --unix-socket \"$SOCK\" http://localhost/healthz >/dev/null && curl -fsS --unix-socket \"$SOCK\" http://localhost/readyz >/dev/null"
+    },
+    {
+      "shell": "curl -fsS --unix-socket \"$SOCK\" -H 'Content-Type: application/json' -H \"Authorization: Bearer $TOKEN\" -d '{\"model\":\"ds/flash:none\",\"messages\":[{\"role\":\"user\",\"content\":\"reply with exactly: OK\"}],\"stream\":false}' http://localhost/v1/chat/completions | .venv/bin/python -c 'import sys,json; d=json.load(sys.stdin); assert d[\"choices\"][0][\"message\"][\"content\"], d; print(\"verify ok\")'"
+    }
+  ]
+}

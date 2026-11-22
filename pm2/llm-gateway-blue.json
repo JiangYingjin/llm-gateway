@@ -11,5 +11,7 @@
   "merge_logs": true,
   "max_restarts": 10,
   "restart_delay": 1000,
-  "kill_timeout": 15000
+  "kill_timeout": 45000,
+  "interpreter": "bash",
+  "autorestart": true
 }

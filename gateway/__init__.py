@@ -1,4 +1,7 @@
 import json
+import os
+import time
+
 from starlette.responses import Response, JSONResponse
 
 from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
@@ -34,6 +37,35 @@ def _model_entry(mid: str) -> dict:
         },
         "reasoning": reasoning_of(mid),
     }
+
+
+def _runtime_info() -> dict:
+    return {
+        "instance": os.environ.get("GATEWAY_INSTANCE", ""),
+        "version": os.environ.get("GATEWAY_VERSION", ""),
+    }
+
+
+async def healthz(request):
+    """存活探针（不鉴权）：蓝绿部署/OpenResty 用。"""
+    return JSONResponse(
+        {
+            "ok": True,
+            "ts": time.time(),
+            **_runtime_info(),
+        }
+    )
+
+
+async def readyz(request):
+    """就绪探针（不鉴权）：启动期配置校验已通过即可；上游可达性属于运行时健康。"""
+    return JSONResponse(
+        {
+            "ok": True,
+            "ready": True,
+            **_runtime_info(),
+        }
+    )
 
 
 async def list_models(request):

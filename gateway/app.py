@@ -7,7 +7,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 
-from . import chat_completions, list_models, codex_models, client_catalog
+from . import chat_completions, list_models, codex_models, client_catalog, healthz, readyz
 from .config_validation import run_validation
 from .token_counter import count_tokens
 
@@ -45,6 +45,8 @@ async def lifespan(app):
 
 
 routes = [
+    Route("/healthz", healthz, methods=["GET"]),
+    Route("/readyz", readyz, methods=["GET"]),
     Route("/v1/chat/completions", chat_completions, methods=["POST"]),
     Route("/chat/completions", chat_completions, methods=["POST"]),
     Route("/v1/models", list_models, methods=["GET"]),
