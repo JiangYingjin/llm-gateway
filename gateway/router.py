@@ -28,8 +28,7 @@ class RouteRule:
     """一条路由规则。prefix 匹配在 ModelRouter.route 内分发；本类只描述业务差异。
 
     - default_protocol / default_cfg：模型名未命中 MODEL_CONFIGS 时的回退
-    - join_key：True → 配置 key = f"{匹配前缀}/{mk}"；False → 直接用 mk（rawchat）
-    - force_channel：命中配置时强制通道（rawchat 前缀 → rawchat）
+    - join_key：True → 配置 key = f"{匹配前缀}/{mk}"；False → 直接用 mk（simple / jyj.cx）
     - preset_model：未命中配置时强制模型 key（jyjcx → flash）
     - gemini_fallback：未命中且模型名含 gemini → GeminiProtocol（simple）
     - web_search：jyjcx 的 web_search 处理（按命中后协议决定：gemini 走 GeminiProtocol，其余走兼容层）
@@ -38,7 +37,6 @@ class RouteRule:
     default_protocol: str = DEFAULT_PROTOCOL
     default_cfg: dict = field(default_factory=dict)
     join_key: bool = True
-    force_channel: Optional[str] = None
     preset_model: Optional[str] = None
     gemini_fallback: bool = False
     web_search: bool = False
@@ -155,9 +153,6 @@ class ModelRouter:
     RULES: dict[str, RouteRule] = {
         "": RouteRule(join_key=False, gemini_fallback=True),  # 无前缀（simple）：直接用 mk 查配置 + gemini 探测
         "jyj.cx": RouteRule(join_key=False, preset_model="flash", web_search=True),
-        # 2026-11-19 全量停用 rawchat / aicm：前缀规则一并注释。
-        # "rawchat": RouteRule(default_protocol="openai-responses", join_key=False, force_channel="rawchat"),
-        # "aicm": RouteRule(default_protocol="openai-responses"),
         "codex": RouteRule(default_protocol="openai-responses", join_key=True),  # PROP-081/084：ChatGPT 订阅（codex/luna 等独立配置）
         "ds": RouteRule(default_protocol="openai-responses"),
         # 2026-11-19 全量停用 ark / oc：前缀规则一并注释。
@@ -203,11 +198,6 @@ class ModelRouter:
     def _match(self, low: str) -> RouteRule | None:
         if "jyj.cx" in low:
             return self.RULES["jyj.cx"]
-        # 2026-11-19 全量停用 rawchat / aicm：前缀匹配一并注释。
-        # if low in ("rawchat", "openai-responses"):
-        #     return self.RULES["rawchat"]
-        # if low == "aicm":
-        #     return self.RULES["aicm"]
         if low == "codex" or low.startswith("codex-"):
             return self.RULES["codex"]
         if low == "ds":

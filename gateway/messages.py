@@ -433,7 +433,7 @@ def build_responses_input(messages: list, *, thinking: bool = False) -> list:
     - assistant 历史 tool_calls → function_call item
     - tool 结果消息 → function_call_output item（须与 function_call 配对）
     - 孤立的 tool 结果（call_id 无配对 function_call）→ 降级为文本消息，
-      避免 rawchat/OpenAI 在 HTTP 模式下报
+      避免上游 OpenAI Responses 在 HTTP 模式下报
       "function_call_output requires item_reference ids matching each call_id"。
     - assistant 的 reasoning_content（DeepSeek thinking 模式）→ reasoning item：
       DeepSeek Responses API 在 thinking 模式下，工具调用循环（input 以

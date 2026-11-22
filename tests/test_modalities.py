@@ -42,8 +42,7 @@ IMAGE_MODELS = [
     # "kimi/k3", "kimi/k3-256k", "kimi/k2.8", "kimi/k2.8-highspeed",
     "glm53f", "qwen38f", "spark", "main",
     "luna", "or/luna", "codex-jyjcx/luna", "codex-cpa/luna",
-    # 2026-11-19 全量停用 rawchat / aicm：terra/sol/aicm 模型已从网关移除。
-    # "terra", "sol", "aicm/terra", "aicm/sol",
+    "terra", "terra-fast", "codex-jyjcx/terra", "codex/terra-fast",
 ]
 
 print("=== 1. 叶子/模型模态声明 ===")

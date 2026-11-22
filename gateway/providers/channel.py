@@ -19,12 +19,7 @@ from ..settings import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_TITLE,
     CLASH_PROXY_URL, GEMINI_API_KEY,  # KIMI_CODING_BASE_URL 随 kimi 通道停用（2026-11-19）
 )
-from ..secrets import (
-    # KIMI_CODING_PLAN_API_KEY,  # 随 kimi 通道停用（2026-11-19）
-    # RAWCHAT_BASE_URL, RAWCHAT_API_KEY,  # 随 rawchat 通道停用（2026-11-19）
-    # AICODEMIRROR_BASE_URL, AICODEMIRROR_API_KEY,  # 随 aicodemirror 通道停用（2026-11-19）
-    DEEPSEEK_API_KEY, CPA_API_KEY,
-)
+from ..secrets import DEEPSEEK_API_KEY, CPA_API_KEY
 
 
 @dataclass
@@ -69,16 +64,6 @@ CHANNELS: dict[str, Channel] = {
         # 45s 覆盖历史最大 14.5s 与冷启动长尾，避免同一大请求被重复提交。
         ttft_timeout=45.0,
     ),
-    # 2026-11-19 全量停用 rawchat / aicodemirror：两个通道一并注释。
-    # 恢复时需同时恢复 secrets.py 的 RAWCHAT_* / AICODEMIRROR_* 凭据、terra/sol 叶子、前缀规则与别名。
-    # "rawchat": Channel(
-    #     base_url=RAWCHAT_BASE_URL, api_key=RAWCHAT_API_KEY,
-    #     provider="openai-responses",
-    # ),
-    # "aicodemirror": Channel(
-    #     base_url=AICODEMIRROR_BASE_URL, api_key=AICODEMIRROR_API_KEY,
-    #     provider="openai-responses",
-    # ),
     "gemini": Channel(
         base_url="", api_key=GEMINI_API_KEY, provider="gemini",
     ),

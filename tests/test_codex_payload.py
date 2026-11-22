@@ -97,7 +97,7 @@ def test_codex_empty_input_has_placeholder():
 
 
 def test_non_codex_unchanged():
-    """非 Codex（deepseek/rawchat）不受影响：保留 max_output_tokens、无 Codex 字段。"""
+    """非 Codex 上游（deepseek 等）不受影响：保留 max_output_tokens、无 Codex 字段。"""
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
     payload = asyncio.run(_build_payload(_cfg(), "deepseek-v4-flash", msgs, [], "auto"))
     assert payload["max_output_tokens"] == 8192

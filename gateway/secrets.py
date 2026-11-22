@@ -24,10 +24,6 @@ USERNAME = _pass("jyj/username")
 JYJ_API_KEY = _pass("jyj/api-key")
 CLASH_PROXY_URL = "http://127.0.0.1:30001"
 GEMINI_API_KEY = _pass("gemini/primary")
-RAWCHAT_BASE_URL = _pass("rawchat/codex/base-url")
-RAWCHAT_API_KEY = _pass("rawchat/codex/api-key")
-AICODEMIRROR_BASE_URL = _pass("aicodemirror/base-url")
-AICODEMIRROR_API_KEY = _pass("aicodemirror/api-key")
 DEEPSEEK_API_KEY = _pass("deepseek")
 
 # CPA（CLIProxyAPI，OpenAI Codex 订阅代理）数据面内部 Key。

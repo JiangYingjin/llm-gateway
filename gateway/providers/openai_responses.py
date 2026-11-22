@@ -1,12 +1,12 @@
-"""OpenAI Responses API Provider — 通用 Responses 端点上游（默认 rawchat.cn）.
+"""OpenAI Responses API Provider — 通用 Responses 端点上游（base_url 由通道提供）.
 
 与 OpenAIChatCompletionsProvider 的区别：上游走 `POST {base_url}/responses`（Responses 协议），
-而不是 `/chat/completions`。适用于 rawchat 等只开放 Responses API 的中转站。
+而不是 `/chat/completions`。适用于只开放 Responses API 的上游。
 
 使用 httpx.AsyncClient（原生异步流式）：async 生成器直接 yield，无线程池 / queue 桥接；
 客户端断开或 TTFT 超时经 task 取消 → AsyncClient aclose 干净关流。
 
-图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（rawchat 等服务端下载外部
+图像输入：http(s) 图片 URL 会在本地预下载转为 data URL（部分上游服务端下载外部
 图片常被目标站拒绝），data URL 原样透传。
 
 传输（PROP-082/084）：默认 SSETransport；Codex 订阅（oauth_provider + transport=websocket/auto）
@@ -25,8 +25,6 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 
 from ..messages import build_responses_input
-# 2026-11-19 rawchat 通道停用，不再内置 RAWCHAT 默认上游；缺 base_url/api_key 时显式失败。
-# from ..secrets import RAWCHAT_BASE_URL, RAWCHAT_API_KEY
 from ..settings import USD_TO_CNY_EXCHANGE_RATE
 from ..redis import rd
 from ..http_client import get_client
@@ -239,9 +237,9 @@ def _codex_normalize_input(items: list) -> list:
 
 
 async def _materialize_images(messages: list) -> list:
-    """把 http(s) 图片 URL 预下载转为 data URL（rawchat 服务端下载外部图片不稳定）。
+    """把 http(s) 图片 URL 预下载转为 data URL（部分上游下载外部图片不稳定）。
 
-    data URL / 其它内容原样保留；下载失败保留原 URL（rawchat 会再尝试一次）。
+    data URL / 其它内容原样保留；下载失败保留原 URL（由上游再尝试一次）。
     """
     out = []
     client = get_client(None)
@@ -518,7 +516,7 @@ async def _iter_responses_events(chunks, *, config: dict, model_name: str,
 
 class OpenAIResponsesProtocol:
     """OpenAI Responses 协议（PROP-070）：构造 responses payload + 事件流 + CHUNK。
-    通道由 channel 层解析并入 config；协议不内置默认通道（2026-11-19 起 RAWCHAT 安全网已移除）。
+    通道由 channel 层解析并入 config；协议不内置默认通道。
     transport：sse（默认）/ websocket / auto（PROP-082，Codex 增量续聊）。
     """
 
@@ -558,7 +556,7 @@ class OpenAIResponsesProtocol:
             session=self.session,
             credential_factory=build_credential_provider,
             user_agent_factory=_pi_user_agent,
-            default_base_url="",  # rawchat 默认上游已停用（2026-11-19），必须由通道提供 base_url
+            default_base_url="",  # 必须由通道提供 base_url
             api_key="",           # 同上：必须由通道提供 api_key（Codex 走 OAuth 分支）
         )
 
@@ -602,7 +600,7 @@ class OpenAIResponsesProtocol:
         config = resolve_channel(config)
         base_url = (config.get("base_url") or "").rstrip("/")
         if not base_url:
-            raise ValueError("base_url is required in config（rawchat 默认上游已于 2026-11-19 停用）")
+            raise ValueError("base_url is required in config（必须由通道提供）")
         model_name = config.get("model_name")
         if not model_name:
             raise ValueError("model_name is required in config")

@@ -2,7 +2,7 @@
 """ModelRouter 路由单测（PROP-083 P1）：验证声明式路由表对代表性模型名的路由结果。
 
 覆盖：命中/未命中、各前缀默认协议与回退通道、jyjcx preset_model + web_search、
-simple gemini_fallback、未知前缀兜底。rawchat/aicm 断言已随通道停用（2026-11-19）注释。
+simple gemini_fallback、未知前缀兜底。
 
 用法: python3 tests/test_router.py
 """
@@ -56,11 +56,6 @@ check("OpenRouter GPT-6 Luna 走 Responses 并保留工具推理",
       and cfg.get("reasoning", {}).get("effort") == "high",
       f"provider={type(provider).__name__} model={cfg.get('model_name')} reasoning={cfg.get('reasoning')}")
 
-# 2026-11-19 全量停用 rawchat / aicm：sol:high 不再固定落到 rawchat。
-# provider, cfg, pn, preset, _ = route("sol:high")
-# check("sol:high 命中 → openai-responses + rawchat", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "rawchat",
-#       f"provider={type(provider).__name__} channel={cfg.get('channel')}")
-
 provider, cfg, pn, preset, _ = route("flash")
 check("flash 命中 → gemini", type(provider).__name__ == "GeminiProtocol", f"provider={type(provider).__name__}")
 
@@ -86,10 +81,6 @@ check("完整 CPA 叶子名 → CPA Responses 通道",
 # ---- 前缀命中 ----
 provider, cfg, pn, preset, _ = route("ds/flash")
 check("ds/flash 命中 → openai-responses + deepseek", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "deepseek", f"channel={cfg.get('channel')}")
-
-# 2026-11-19 全量停用 rawchat / aicm：aicm/terra 前缀规则已注释。
-# provider, cfg, pn, preset, _ = route("aicm/terra")
-# check("aicm/terra 命中 → openai-responses + aicodemirror", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("channel") == "aicodemirror", f"channel={cfg.get('channel')}")
 
 provider, cfg, pn, preset, _ = route("or/dsv4f")
 check("or/dsv4f → OpenRouter 投影（provider 端点）",
@@ -147,20 +138,6 @@ check("codex/luna-fast:xhigh → GPT-6 Luna Fast xhigh",
       and cfg.get("reasoning", {}).get("effort") == "xhigh"
       and cfg.get("service_tier") == "priority",
       f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
-
-# ---- rawchat force_channel / join_key=False ----
-# 2026-11-19 全量停用 rawchat / aicm：前缀规则、别名与通道一并注释，以下断言停用。
-# provider, cfg, pn, preset, _ = route("rawchat/luna")
-# check("rawchat/luna 命中 or/luna 且强制 channel=rawchat", cfg.get("channel") == "rawchat" and preset == "or/luna",
-#       f"channel={cfg.get('channel')} preset={preset}")
-#
-# provider, cfg, pn, preset, _ = route("rawchat/terra")
-# check("rawchat/terra 命中 terra 且强制 channel=rawchat", cfg.get("channel") == "rawchat" and cfg.get("model_name") == "gpt-5.6-terra",
-#       f"channel={cfg.get('channel')} model={cfg.get('model_name')}")
-#
-# provider, cfg, pn, preset, _ = route("rawchat/xxx")
-# check("rawchat/xxx 未命中 → 回退 openai-responses", type(provider).__name__ == "OpenAIResponsesProtocol" and cfg.get("model_name") == "xxx",
-#       f"model={cfg.get('model_name')}")
 
 # ---- simple：未知前缀兜底 / gemini 探测 ----
 provider, cfg, pn, preset, _ = route("foo/bar")

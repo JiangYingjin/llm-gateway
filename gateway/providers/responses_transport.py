@@ -16,8 +16,6 @@ import httpx
 
 from ..events import Event, EventKind
 from ..messages import reasoning_echo_gaps, responses_reasoning_echo
-# 2026-11-19 rawchat 通道停用：不再以 RAWCHAT_API_KEY 作为兜底鉴权。
-# from ..secrets import RAWCHAT_API_KEY
 from .transport import (
     FirstEventTimeoutError,
     HTTPTransport,
@@ -90,7 +88,7 @@ class ResponsesRequestBuilder:
         credential_factory: Callable,
         user_agent_factory: Callable,
         default_base_url: str,
-        api_key: str = "",  # 2026-11-19：rawchat 兜底已停用，必须由通道提供
+        api_key: str = "",  # 必须由通道提供
     ):
         self.session = session
         self._credential_factory = credential_factory

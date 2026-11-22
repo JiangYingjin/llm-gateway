@@ -230,17 +230,6 @@ def price_image_usage(usage: dict, model_name: str = "") -> dict:
     }
 
 
-# 2026-11-19：rawchat / aicodemirror 通道全量停用，sol 定价函数一并注释。
-# terra 已于 2026-11-22 迁到 Codex OAuth 通道（gpt-6.1-terra），定价函数在上方激活。
-#
-# def _pricing_sol(in_toks, out_toks, cr=0):
-#     """GPT-5.6 Sol 官方促销价（2026-09 官方 API 文档）：$4.00 输入 / $20.00 输出 / $0.40 缓存读
-#     （原 $5/$30，2026 秋季促销输入降 20%、输出降 33%，至少至 2026-11-21）。"""
-#     i = in_toks - cr
-#     return {"total_usd": 4.0e-6 * i + 20.0e-6 * out_toks + 0.4e-6 * cr,
-#             "input_usd": 4.0e-6 * i, "completion_usd": 20.0e-6 * out_toks, "cache_read_usd": 0.4e-6 * cr}
-
-
 def _pricing_spark(in_toks, out_toks, cr=0):
     """Meta Muse Spark 1.2 Contributor（OpenRouter）：$0.10 输入 / $0.20 输出（每 M）。"""
     i = in_toks - cr
