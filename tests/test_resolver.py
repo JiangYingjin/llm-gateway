@@ -23,15 +23,17 @@ def _at(hhmm: str) -> float:
 def test_dsf_order_follows_time_window():
     day = resolver.resolve("dsf", now=_at("12:00"))
     night = resolver.resolve("dsf", now=_at("23:00"))
-    assert [c["_leaf_model"] for c in day] == ["or-pi/dsf", "or-ali/dsf", "ds/flash"]
-    assert [c["_leaf_model"] for c in night] == ["or-ali/dsf", "or-pi/dsf", "ds/flash"]
+    expected = ["or-pearl/dsf", "or-di/dsf", "or-ali/dsf", "or-pi/dsf", "ds/flash"]
+    assert [c["_leaf_model"] for c in day] == expected
+    assert [c["_leaf_model"] for c in night] == expected
 
 
 def test_or_view_is_projection_of_dsf():
     day = resolver.resolve("or/dsf", now=_at("12:00"))
     night = resolver.resolve("or/dsf", now=_at("23:00"))
-    assert [c["_leaf_model"] for c in day] == ["or-pi/dsf", "or-ali/dsf"]
-    assert [c["_leaf_model"] for c in night] == ["or-ali/dsf", "or-pi/dsf"]
+    expected = ["or-pearl/dsf", "or-di/dsf", "or-ali/dsf", "or-pi/dsf"]
+    assert [c["_leaf_model"] for c in day] == expected
+    assert [c["_leaf_model"] for c in night] == expected
 
 
 def test_variant_is_overlay_not_a_node():
@@ -57,7 +59,9 @@ def test_health_skips_only_the_cooling_endpoint(monkeypatch):
         lambda ep, *a, **k: ep != "or-pi/dsf",
     )
     plan = resolver.resolve("dsf", now=_at("12:00"))
-    assert [c["_leaf_model"] for c in plan] == ["or-ali/dsf", "ds/flash"]
+    assert [c["_leaf_model"] for c in plan] == [
+        "or-pearl/dsf", "or-di/dsf", "or-ali/dsf", "ds/flash",
+    ]
 
 
 def test_route_override_reorders(monkeypatch):

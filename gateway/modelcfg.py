@@ -54,7 +54,7 @@ for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
     ENDPOINTS[f"{_acct}/terra"] = dict(_TERRA, channel=_acct)
     ENDPOINTS[f"{_acct}/terra-fast"] = dict(_TERRA_FAST, channel=_acct)
 
-# DeepSeek V4.1 Flash：dsf 主路由的三个叶子。OpenRouter 的两家 provider 是内部端点。
+# DeepSeek V4.1 Flash：dsf 主路由的四个 OR 叶子。OpenRouter 的四家 provider 是内部端点。
 _DSF = dict(
     model_name="deepseek/deepseek-v4.1-flash-1017",
     protocol="openai-chat-completions", _responses_protocol="openai-chat-completions",
@@ -62,6 +62,8 @@ _DSF = dict(
     input_modalities=TEXT_IMAGE, pricing=_pricing_dsv4f,
     family="dsf", variants=True, internal=True,
 )
+ENDPOINTS["or-pearl/dsf"] = dict(_DSF, provider_order=["pearl-research/fp8"], max_tokens=943718)
+ENDPOINTS["or-di/dsf"] = dict(_DSF, provider_order=["deepinfra/fp8"], max_tokens=393216)
 ENDPOINTS["or-pi/dsf"] = dict(_DSF, provider="primeintellect", max_tokens=131072)
 ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
 ENDPOINTS["ds/flash"] = dict(
@@ -149,8 +151,8 @@ ROUTES: dict[str, dict] = {
     # dsf 是唯一真值：完整顺序、时段、手动覆盖都只改这里。
     "dsf": {
         "schedule": {
-            "_default":    ["or-ali/dsf", "or-pi/dsf", "ds/flash"],
-            "22:00-08:00": ["or-ali/dsf", "or-pi/dsf", "ds/flash"],
+            "_default":    ["or-pearl/dsf", "or-di/dsf", "or-ali/dsf", "or-pi/dsf", "ds/flash"],
+            "22:00-08:00": ["or-pearl/dsf", "or-di/dsf", "or-ali/dsf", "or-pi/dsf", "ds/flash"],
         },
         "variants": True,
     },
