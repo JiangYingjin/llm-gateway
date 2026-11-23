@@ -149,7 +149,7 @@ ROUTES: dict[str, dict] = {
     # dsf 是唯一真值：完整顺序、时段、手动覆盖都只改这里。
     "dsf": {
         "schedule": {
-            "_default":    ["or-pi/dsf", "or-ali/dsf", "ds/flash"],
+            "_default":    ["or-ali/dsf", "or-pi/dsf", "ds/flash"],
             "22:00-08:00": ["or-ali/dsf", "or-pi/dsf", "ds/flash"],
         },
         "variants": True,
