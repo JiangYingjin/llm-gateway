@@ -20,6 +20,8 @@ dependencies = [
     "urllib3>=2.0",
     "requests>=2.31",
     "tiktoken>=0.7",
+    # 本地词元估算：按模型族加载 DeepSeek 官方 tokenizer
+    "tokenizers>=0.20",
     # Images API edits 的标准 OpenAI SDK 兼容：multipart/form-data 解析
     "python-multipart>=0.0.9",
 ]

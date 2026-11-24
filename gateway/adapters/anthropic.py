@@ -1,11 +1,9 @@
 """Anthropic Messages API 代理 — 完整 SSE 协议"""
 
 import json, logging
-from google import genai
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from ..chat import ChatCompletions
-from ..messages import build_gemini_contents
-from ..settings import GEMINI_API_KEY
+from ..token_estimation import estimate_messages_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -175,9 +173,6 @@ def _stream(resp):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
-_GEMINI_COUNT_MODEL = "gemini-2.5-flash"
-
-
 def _anthropic_text(content) -> str:
     if isinstance(content, str):
         return content
@@ -270,15 +265,11 @@ async def anthropic_count_tokens(request):
         )
     try:
         messages = _anthropic_messages_for_gemini(data)
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        result = await client.aio.models.count_tokens(
-            model=_GEMINI_COUNT_MODEL,
-            contents=build_gemini_contents(messages),
-        )
-        return JSONResponse({"input_tokens": result.total_tokens})
+        total = estimate_messages_tokens(messages, data.get("model", ""))
+        return JSONResponse({"input_tokens": total})
     except Exception as e:
-        logger.warning("anthropic count_tokens via Gemini failed: %s", e, exc_info=True)
+        logger.warning("anthropic count_tokens failed: %s", e, exc_info=True)
         return JSONResponse(
-            {"type": "error", "error": {"message": "Gemini 词元计数失败"}},
-            status_code=502,
+            {"type": "error", "error": {"message": "词元计数失败"}},
+            status_code=500,
         )

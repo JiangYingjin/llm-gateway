@@ -1,0 +1,9 @@
+{
+  "source": "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
+  "model": "deepseek-ai/DeepSeek-V3",
+  "sha256": "621ac2e32d0dba658404412318818aaa8ce8cda492e59830109d8da6b517fb41",
+  "size_bytes": 7877000,
+  "license": "DeepSeek License 1.0",
+  "fetched_at": "2026-11-25",
+  "usage": "gateway/token_estimation.py 按模型族加载；仅用于本地词元估算，不参与推理。"
+}
