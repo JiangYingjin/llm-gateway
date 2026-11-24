@@ -23,17 +23,24 @@ def _at(hhmm: str) -> float:
 def test_dsf_order_follows_time_window():
     day = resolver.resolve("dsf", now=_at("12:00"))
     night = resolver.resolve("dsf", now=_at("23:00"))
-    expected = ["or-ant/dsf", "or-ali/dsf", "or-pi/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash"]
-    assert [c["_leaf_model"] for c in day] == expected
-    assert [c["_leaf_model"] for c in night] == expected
+    # 白天 Alibaba 峰时价翻倍 → 退到 DI/pearl 之后；夜间谷价 → 回到第 2。PI 恒排末位。
+    assert [c["_leaf_model"] for c in day] == [
+        "or-ant/dsf", "or-di/dsf", "or-pearl/dsf", "or-ali/dsf", "ds/flash", "or-pi/dsf",
+    ]
+    assert [c["_leaf_model"] for c in night] == [
+        "or-ant/dsf", "or-ali/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash", "or-pi/dsf",
+    ]
 
 
 def test_or_view_is_projection_of_dsf():
     day = resolver.resolve("or/dsf", now=_at("12:00"))
     night = resolver.resolve("or/dsf", now=_at("23:00"))
-    expected = ["or-ant/dsf", "or-ali/dsf", "or-pi/dsf", "or-di/dsf", "or-pearl/dsf"]
-    assert [c["_leaf_model"] for c in day] == expected
-    assert [c["_leaf_model"] for c in night] == expected
+    assert [c["_leaf_model"] for c in day] == [
+        "or-ant/dsf", "or-di/dsf", "or-pearl/dsf", "or-ali/dsf", "or-pi/dsf",
+    ]
+    assert [c["_leaf_model"] for c in night] == [
+        "or-ant/dsf", "or-ali/dsf", "or-di/dsf", "or-pearl/dsf", "or-pi/dsf",
+    ]
 
 
 def test_variant_is_overlay_not_a_node():
@@ -60,7 +67,7 @@ def test_health_skips_only_the_cooling_endpoint(monkeypatch):
     )
     plan = resolver.resolve("dsf", now=_at("12:00"))
     assert [c["_leaf_model"] for c in plan] == [
-        "or-ant/dsf", "or-ali/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash",
+        "or-ant/dsf", "or-di/dsf", "or-pearl/dsf", "or-ali/dsf", "ds/flash",
     ]
 
 

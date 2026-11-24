@@ -151,9 +151,12 @@ for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
 ROUTES: dict[str, dict] = {
     # dsf 是唯一真值：完整顺序、时段、手动覆盖都只改这里。
     "dsf": {
+        # 2026-11-24：Alibaba 改为峰谷分时（OpenRouter overrides：UTC 0–14 峰 = 北京 08:00–22:00，
+        # 峰时 $0.18/$0.0036/$0.72 ≈ ¥6.2/亿，谷时 $0.09/$0.0018/$0.36 ≈ ¥3.1/亿）。
+        # 白天把 Ali 退到 DI/pearl 之后；夜间（谷价）提到第 2。PI 涨价后 ¥7.09/亿 恒排末位。
         "schedule": {
-            "_default":    ["or-ant/dsf", "or-ali/dsf", "or-pi/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash"],
-            "22:00-08:00": ["or-ant/dsf", "or-ali/dsf", "or-pi/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash"],
+            "_default":    ["or-ant/dsf", "or-di/dsf", "or-pearl/dsf", "or-ali/dsf", "ds/flash", "or-pi/dsf"],
+            "22:00-08:00": ["or-ant/dsf", "or-ali/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash", "or-pi/dsf"],
         },
         "variants": True,
     },
