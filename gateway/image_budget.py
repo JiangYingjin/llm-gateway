@@ -34,6 +34,7 @@ MIN_IMAGE_BUDGET_CHARS = 96 * 1024
 MAX_DECODE_PIXELS = 80_000_000
 
 # (长边上限, JPEG 质量)。顺序即优先级：先保分辨率，再降质量。
+# 768/512 是极端兜底（图多、预算被摊薄时）；到 512 文字基本不可读，不再继续降。
 _CANDIDATES = (
     (2048, 88),
     (2048, 82),
@@ -41,6 +42,8 @@ _CANDIDATES = (
     (1568, 78),
     (1280, 82),
     (1024, 75),
+    (768, 70),
+    (512, 65),
 )
 
 
@@ -137,6 +140,9 @@ def _compress_one(raw: bytes, quota_chars: int) -> tuple[str | None, dict]:
             best = (data, mime, ow, oh)
             if len(data) * 4 <= quota_chars * 3:
                 break
+        else:
+            # 最低档（512 长边/q65）仍超配额：压无可压，交由上层判断是否仍超限。
+            info["exhausted"] = True
         if best is None:
             return None, {**info, "skipped": "encode_failed"}
 

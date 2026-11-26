@@ -10,7 +10,7 @@ import os
 
 from PIL import Image
 
-from gateway.image_budget import shrink_images_in_messages
+from gateway.image_budget import _compress_one, shrink_images_in_messages
 
 
 def _noise_png(size: int = 700, mode: str = "RGB") -> bytes:
@@ -139,6 +139,18 @@ def test_input_image_string_form():
     new_url = msgs[0]["content"][0]["image_url"]
     assert report["compressed_images"] == 1
     assert len(new_url) < len(url)
+
+
+def test_compress_one_exhausted_at_lowest_candidate():
+    """配额小到压无可压时：落到 512 兜底档并标记 exhausted。"""
+    raw = _noise_png(600)
+
+    url, info = _compress_one(raw, 1000)
+
+    assert url is not None
+    assert info["exhausted"] is True
+    assert (info["to_width"], info["to_height"]) == (512, 512)
+    assert _decode(url).size == (512, 512)
 
 
 def test_text_only_body_too_large_is_reported():
