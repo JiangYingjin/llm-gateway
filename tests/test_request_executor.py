@@ -1,6 +1,8 @@
 import asyncio
 from unittest import mock
 
+import pytest
+
 from gateway import request_executor as re
 from gateway.events import Event, EventKind
 from gateway.observability import RequestContext, RequestLifecycle
@@ -31,6 +33,11 @@ def test_endpoint_error_only_cools_that_endpoint(monkeypatch):
 
 def test_error_status_parser_accepts_provider_parenthesized_status():
     assert classify_upstream_error("openai-chat-completions API error (429)") == "quota"
+
+
+@pytest.mark.parametrize("status", [400, 404, 409, 413, 422])
+def test_client_errors_are_classified_as_client(status):
+    assert classify_upstream_error(f"openai-chat-completions API error ({status})") == "client"
 
 
 def test_executor_failsover_only_before_emission_for_retryable_error():
@@ -108,7 +115,8 @@ def test_executor_does_not_failover_parameter_error():
         assert len(events) == 1
         assert events[0].kind is EventKind.UPSTREAM_ERROR
         assert executor.failover_count == 0
-        failure.assert_called_once_with("first", "upstream HTTP 400")
+        # 请求级 4xx 不冷却上游（换候选/冷却都无意义）
+        failure.assert_not_called()
 
     _run(scenario())
 

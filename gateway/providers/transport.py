@@ -29,7 +29,7 @@ except Exception:  # noqa: BLE001
     zstd = None
 
 from ..http_client import get_client
-from ..request_limits import OPENROUTER_COMPRESSED_BODY_LIMIT
+from ..request_limits import OPENROUTER_COMPRESSED_BODY_LIMIT, OPENROUTER_RAW_BODY_LIMIT
 from .base import aiter_sse_json
 
 logger = logging.getLogger(__name__)
@@ -102,14 +102,24 @@ def _gzip_host_allowed(url: str) -> bool:
 
 # 压缩通道的解压后体积上限（OpenRouter 实测：>8388608 直接 413；identity 可到 ~30MiB）。
 _COMPRESSED_BODY_LIMITS = {"openrouter.ai": OPENROUTER_COMPRESSED_BODY_LIMIT}
+# identity 通道的可用上限；超过则本地 413，避免先传 30MB 再吃前端 HTML 413。
+_RAW_BODY_LIMITS = {"openrouter.ai": OPENROUTER_RAW_BODY_LIMIT}
 
 
-def _compressed_body_limit(url: str) -> Optional[int]:
+def _host_limit(url: str, limits: dict[str, int]) -> Optional[int]:
     host = (urlsplit(url).hostname or "").lower()
-    for h, limit in _COMPRESSED_BODY_LIMITS.items():
+    for h, limit in limits.items():
         if host == h or host.endswith("." + h):
             return limit
     return None
+
+
+def _compressed_body_limit(url: str) -> Optional[int]:
+    return _host_limit(url, _COMPRESSED_BODY_LIMITS)
+
+
+def _raw_body_limit(url: str) -> Optional[int]:
+    return _host_limit(url, _RAW_BODY_LIMITS)
 
 
 def _encode_json(payload: dict) -> bytes:
@@ -136,6 +146,16 @@ def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
     body = request.body if request.body is not None else _encode_json(request.payload)
     if len(body) < _REQUEST_GZIP_MIN_BYTES:
         return request
+    raw_limit = _raw_body_limit(request.url)
+    if raw_limit is not None and len(body) > raw_limit:
+        msg = (
+            f"请求体 {len(body) / 1048576:.1f}MB 超过网关允许的未压缩上限 "
+            f"{raw_limit / 1048576:.0f}MB；请减少上下文或图片后重试"
+        )
+        logger.warning("%s: %s", urlsplit(request.url).hostname or "?", msg)
+        raise UpstreamHTTPError(
+            413, json.dumps({"error": {"message": msg, "code": 413}}, ensure_ascii=False)
+        )
     limit = _compressed_body_limit(request.url)
     if limit is not None and len(body) > limit:
         logger.info(

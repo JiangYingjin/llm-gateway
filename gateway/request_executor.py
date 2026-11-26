@@ -27,6 +27,9 @@ _STATUS_PATTERNS = (
     re.compile(r"\bstatus(?:_code)?\s*[=:]?\s*(\d{3})\b", re.IGNORECASE),
 )
 
+# 请求本身有问题的状态码：换候选/冷却上游都无意义，应直接回给客户端。
+CLIENT_ERROR_STATUSES = frozenset({400, 404, 409, 413, 422})
+
 
 def next_failover(base_cfg: dict, tried: set, affinity_key=None,
                   require_input: Optional[str] = None) -> Optional[tuple]:
@@ -68,13 +71,16 @@ def classify_upstream_error(message: str, status: Optional[int] = None) -> str:
     """错误分类（P4 诊断辅助；failover 决策仍保持「before_emit 一律切换」的现状语义）。
 
     返回 'quota'（用量/限流，通常不值得重试，应冷却）/ 'retryable'（5xx 瞬时，值得切候选）
-    / 'permanent'（4xx 请求类，切候选也大概率失败）。
+    / 'client'（请求本身有错：400/404/409/413/422，不冷却、不 failover）
+    / 'permanent'（其它 4xx，切候选也大概率失败）。
     """
     if status is None:
         status = _status_from_error(message)
     m = (message or "").lower()
     if status == 429 or any(k in m for k in ("rate_limit", "usage_limit", "quota", "insufficient_quota")):
         return "quota"
+    if status in CLIENT_ERROR_STATUSES:
+        return "client"
     if status is not None and 500 <= status < 600:
         return "retryable"
     return "permanent"
@@ -225,6 +231,15 @@ class RequestExecutor:
                     message = str(event.payload or "上游请求失败")
                     phase = event.meta.get("phase", "before_emit")
                     classification = classify_upstream_error(message, _status_from_error(message))
+                    if classification == "client":
+                        # 请求本身有错（体积/上下文/参数）：不冷却上游、不换候选；
+                        # 直接交给上层映射成 4xx。
+                        if self.lifecycle:
+                            self.lifecycle.finish(
+                                status="error", error=message, termination="error",
+                            )
+                        yield event
+                        return
                     can_switch = (
                         not emitted
                         and phase != "after_emit"
@@ -268,6 +283,17 @@ class RequestExecutor:
                     return
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
+                status = getattr(exc, "status_code", None) or _status_from_error(message)
+                if status in CLIENT_ERROR_STATUSES and not emitted:
+                    # 本地预检（如 >30MiB）或请求级 4xx：不冷却、不换候选。
+                    if self.lifecycle:
+                        self.lifecycle.finish(
+                            status="error", error=message, termination="error",
+                        )
+                    yield Event(
+                        EventKind.UPSTREAM_ERROR, message, None, {"phase": "before_emit"}
+                    )
+                    return
                 if not emitted:
                     _mark_failure(config, message)
                     next_candidate = self.next()
@@ -341,6 +367,10 @@ class RequestExecutor:
                 result = await call(provider, config)
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
+                status = getattr(exc, "status_code", None) or _status_from_error(message)
+                if status in CLIENT_ERROR_STATUSES:
+                    # 请求级 4xx：不冷却、不换候选，原样交给调用方。
+                    raise
                 internal = is_internal_capability_error(exc)
                 if internal:
                     logger.warning("网关内部能力缺口（不记上游故障、不通知叶子故障）: %s", message[:500])
@@ -481,6 +511,16 @@ class RequestExecutor:
                     yield chunk
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
+                status = getattr(exc, "status_code", None) or _status_from_error(message)
+                if status in CLIENT_ERROR_STATUSES and not emitted:
+                    if self.lifecycle:
+                        self.lifecycle.finish(
+                            status="error", error=message, termination="error",
+                        )
+                    yield Event(
+                        EventKind.UPSTREAM_ERROR, message, None, {"phase": "before_emit"}
+                    )
+                    return
                 if not emitted:
                     internal = is_internal_capability_error(exc)
                     if internal:

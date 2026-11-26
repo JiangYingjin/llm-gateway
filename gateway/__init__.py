@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 
 from starlette.responses import Response, JSONResponse
@@ -7,7 +8,19 @@ from starlette.responses import Response, JSONResponse
 from .settings import (MODEL_ALIASES, MODEL_CONFIGS, CODEX_MODEL_SLUGS,
                        input_modalities_of, output_modalities_of, reasoning_of)
 from .catalogs import JCHAT_CATALOG, get_catalog
-from .chat import ChatCompletions
+from .chat import ChatCompletions, FailoverError
+
+# 请求级 4xx：不重试、不冷却，直接把状态码透传给客户端。
+_CLIENT_ERROR_STATUSES = frozenset({400, 404, 409, 413, 422})
+_STATUS_RE = re.compile(r"\((\d{3})\)")
+
+
+def _client_status_from_error(message: str) -> int | None:
+    for match in _STATUS_RE.finditer(message or ""):
+        status = int(match.group(1))
+        if status in _CLIENT_ERROR_STATUSES:
+            return status
+    return None
 
 
 def _model_entry(mid: str) -> dict:
@@ -120,7 +133,16 @@ async def chat_completions(request):
     # 原生异步路径：provider 层全部为 async 生成器（httpx.AsyncClient / genai aio），
     # event loop 直接承载高并发，无需线程池桥接。残留的少量同步 IO（mem0 检索、
     # 路由期 Redis 读、非流式最终日志落库）在 process 内部用 asyncio.to_thread 小范围隔离。
-    return await cc.process()
+    try:
+        return await cc.process()
+    except FailoverError as exc:
+        status = _client_status_from_error(str(exc))
+        if status is not None:
+            return JSONResponse(
+                {"error": {"message": str(exc), "code": status}},
+                status_code=status,
+            )
+        raise
 
 
 from .token_counter import count_tokens

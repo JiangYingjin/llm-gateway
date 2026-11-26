@@ -8,7 +8,7 @@ import json
 import pytest
 
 from gateway.providers import transport
-from gateway.providers.transport import TransportRequest, maybe_gzip_request
+from gateway.providers.transport import TransportRequest, UpstreamHTTPError, maybe_gzip_request
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 BIG = {"messages": [{"role": "user", "content": "x" * 200_000}]}
@@ -135,3 +135,11 @@ def test_limit_is_host_specific(monkeypatch):
     monkeypatch.setattr(transport, "_REQUEST_GZIP_HOSTS", ("example.com",))
     out = maybe_gzip_request(_raw(COMPRESSED_LIMIT + 1, url="https://example.com/v1/chat/completions"))
     assert out.headers.get("Content-Encoding") in ("zstd", "gzip")
+
+
+def test_body_over_raw_limit_raises_local_413():
+    # >30MiB 本地直接 413，避免先上传再吃前端 HTML 413。
+    with pytest.raises(UpstreamHTTPError) as exc_info:
+        maybe_gzip_request(_raw(30 * 1024 * 1024 + 1))
+    assert exc_info.value.status == 413
+    assert "未压缩上限" in exc_info.value.body
