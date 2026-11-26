@@ -111,8 +111,8 @@ def test_dedup_repeated_image():
 
 
 def test_bad_base64_falls_back():
-    # 超过 MIN_IMAGE_BUDGET_CHARS 的坏数据，才会进入解码分支
-    url = "data:image/png;base64," + "A" * (200 * 1024)
+    # 需要大于 hot 保底配额，才会进入解码分支
+    url = "data:image/png;base64," + "A" * (800 * 1024)
     msgs = _messages(url)
 
     _, report = shrink_images_in_messages(
@@ -205,7 +205,7 @@ def test_disk_cache_survives_memory_clear():
 
 
 def test_text_only_body_too_large_is_reported():
-    """非图片部分本身就超预算时不应继续压缩（压了也没用），只报告。"""
+    """非图片部分本身就超预算时：标记 non_image_body_too_large，小图原样保留。"""
     url = _data_url(_noise_png(64))
     msgs = _messages(url)
 
@@ -213,5 +213,98 @@ def test_text_only_body_too_large_is_reported():
         msgs, 9 * 1024 * 1024, trigger_bytes=1_000_000, target_bytes=600_000
     )
 
-    assert report["skipped"] == "non_image_body_too_large"
+    assert report["non_image_body_too_large"] is True
+    assert report["compressed_images"] == 0
     assert msgs[0]["content"][1]["image_url"]["url"] == url
+
+
+def _jpeg(width: int, height: int, quality: int = 35) -> bytes:
+    raw = os.urandom(width * height * 3)
+    img = Image.frombytes("RGB", (width, height), raw)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def test_over_side_image_downscaled_even_when_body_small():
+    """4K 类图片即使 body 未超触发阈值，也必须降到长边 2048。"""
+    url = _data_url(_jpeg(3200, 1800), "image/jpeg")
+    msgs = _messages(url)
+    body = len(url) + 200
+    # 确认这张图本身没有触发预算阈值（只由分辨率硬限触发）
+    assert body < image_budget.TRIGGER_BYTES
+
+    _, report = shrink_images_in_messages(msgs, body)
+
+    assert report and report["compressed_images"] == 1
+    new_url = msgs[0]["content"][1]["image_url"]["url"]
+    assert max(_decode(new_url).size) <= image_budget.MAX_IMAGE_SIDE
+
+
+def test_hot_keeps_higher_resolution_than_history():
+    """同一请求里：当前轮新图保分辨率，历史图被激进压缩。"""
+    hot_url = _data_url(_noise_png(1600))
+    warm_url = _data_url(_noise_png(1600))
+    hist_url = _data_url(_noise_png(1600))
+    msgs = [
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": hist_url}},
+        ]},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": warm_url}},
+        ]},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": hot_url}},
+        ]},
+    ]
+    body = len(hot_url) + len(warm_url) + len(hist_url)
+
+    _, report = shrink_images_in_messages(
+        msgs, body, trigger_bytes=1, target_bytes=1_500_000
+    )
+
+    assert report["hot_images"] == 1
+    assert report["warm_images"] == 1
+    assert report["history_images"] == 1
+    by_class = {d["class"]: d for d in report["images"]}
+    assert by_class["hot"]["to_width"] > by_class["history"]["to_width"]
+    assert by_class["history"]["to_width"] <= 512
+
+
+def test_duplicate_image_appearing_in_current_turn_is_hot():
+    """同一张图在历史与当前轮重复出现：按最新位置算 hot，且只压一次。"""
+    url = _data_url(_noise_png(1200))
+    msgs = [
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}},
+        ]},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}},
+        ]},
+    ]
+
+    _, report = shrink_images_in_messages(
+        msgs, 2 * len(url), trigger_bytes=1, target_bytes=1_000_000
+    )
+
+    assert report["unique_images"] == 1
+    assert report["images"][0]["class"] == "hot"
+    assert report["images"][0]["occurrences"] == 2
+    assert msgs[0]["content"][0]["image_url"]["url"] == msgs[2]["content"][0]["image_url"]["url"]
+
+
+def test_non_image_over_compressed_limit_flags():
+    """非图片部分让 body 超过压缩通道上限时，报告 over_compressed_limit。"""
+    url = _data_url(_noise_png(64))
+    msgs = _messages(url)
+    body = 9 * 1024 * 1024
+
+    _, report = shrink_images_in_messages(
+        msgs, body, trigger_bytes=1_000_000, target_bytes=5 * 1024 * 1024
+    )
+
+    assert report["over_compressed_limit"] is True
+    assert report.get("over_raw_limit") is not True

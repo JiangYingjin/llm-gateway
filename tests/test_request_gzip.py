@@ -100,3 +100,38 @@ def test_allowlist_is_configurable(monkeypatch, host):
     monkeypatch.setattr(transport, "_REQUEST_GZIP_HOSTS", (host,))
     out = maybe_gzip_request(_plain(BIG, url=f"https://{host}/v1/chat/completions"))
     assert out.headers["Content-Encoding"] in ("zstd", "gzip")
+
+
+COMPRESSED_LIMIT = 8 * 1024 * 1024
+
+
+def _raw(size: int, url: str = URL) -> TransportRequest:
+    return TransportRequest(url, {"Content-Type": "application/json"}, None, b"x" * size)
+
+
+def test_body_at_compressed_limit_is_compressed():
+    out = maybe_gzip_request(_raw(COMPRESSED_LIMIT))
+    assert out.headers.get("Content-Encoding") in ("zstd", "gzip")
+    assert out.body is not None and len(out.body) < COMPRESSED_LIMIT
+
+
+def test_body_over_compressed_limit_goes_identity():
+    # OpenRouter 压缩请求解压后 >8388608 会 413；必须改走 identity。
+    raw = _raw(COMPRESSED_LIMIT + 1)
+    out = maybe_gzip_request(raw)
+    assert out is raw
+    assert "Content-Encoding" not in out.headers
+
+
+def test_large_body_well_over_limit_goes_identity():
+    raw = _raw(30 * 1024 * 1024)
+    out = maybe_gzip_request(raw)
+    assert out is raw
+    assert "Content-Encoding" not in out.headers
+
+
+def test_limit_is_host_specific(monkeypatch):
+    # 其它 host 没有该解压上限：超过 8MiB 仍按原策略压缩。
+    monkeypatch.setattr(transport, "_REQUEST_GZIP_HOSTS", ("example.com",))
+    out = maybe_gzip_request(_raw(COMPRESSED_LIMIT + 1, url="https://example.com/v1/chat/completions"))
+    assert out.headers.get("Content-Encoding") in ("zstd", "gzip")

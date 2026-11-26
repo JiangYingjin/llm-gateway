@@ -29,6 +29,7 @@ except Exception:  # noqa: BLE001
     zstd = None
 
 from ..http_client import get_client
+from ..request_limits import OPENROUTER_COMPRESSED_BODY_LIMIT
 from .base import aiter_sse_json
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,18 @@ def _gzip_host_allowed(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in _REQUEST_GZIP_HOSTS)
 
 
+# 压缩通道的解压后体积上限（OpenRouter 实测：>8388608 直接 413；identity 可到 ~30MiB）。
+_COMPRESSED_BODY_LIMITS = {"openrouter.ai": OPENROUTER_COMPRESSED_BODY_LIMIT}
+
+
+def _compressed_body_limit(url: str) -> Optional[int]:
+    host = (urlsplit(url).hostname or "").lower()
+    for h, limit in _COMPRESSED_BODY_LIMITS.items():
+        if host == h or host.endswith("." + h):
+            return limit
+    return None
+
+
 def _encode_json(payload: dict) -> bytes:
     # 与 httpx 的 json= 编码保持一致，便于同一请求在压缩前后字节等价
     return json.dumps(
@@ -112,6 +125,9 @@ def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
     优先 zstd（CPU 约为 gzip L6 的 1/12，体积接近），不可用时回退 gzip L1。
     只在请求体超过阈值、上游在允许名单、且尚未带 Content-Encoding 时生效；
     已有编码（如 Codex 的 zstd）不重复压缩。
+
+    关键护栏：OpenRouter 的压缩请求在**解压后**超过 8 MiB 会直接 413；此时必须
+    改走 identity（未压缩）通道（实测可到 ~30 MiB），而不是把能过的请求压死。
     """
     if not _REQUEST_COMPRESS_ENABLED or not _gzip_host_allowed(request.url):
         return request
@@ -119,6 +135,14 @@ def maybe_gzip_request(request: TransportRequest) -> TransportRequest:
         return request
     body = request.body if request.body is not None else _encode_json(request.payload)
     if len(body) < _REQUEST_GZIP_MIN_BYTES:
+        return request
+    limit = _compressed_body_limit(request.url)
+    if limit is not None and len(body) > limit:
+        logger.info(
+            "请求体 %.2fMB 超过压缩通道上限 %.2fMB，改走未压缩通道: %s",
+            len(body) / 1048576, limit / 1048576,
+            urlsplit(request.url).hostname or "?",
+        )
         return request
     if _REQUEST_ZSTD_ENABLED and zstd is not None:
         encoding, packed = "zstd", zstd.ZstdCompressor(level=_REQUEST_ZSTD_LEVEL).compress(body)

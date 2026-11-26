@@ -6,7 +6,7 @@ from PIL import Image
 from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages, sanitize_tool_messages, messages_include_image
-from .image_budget import shrink_images_in_messages
+from .image_budget import has_base64_images, shrink_images_in_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
@@ -512,17 +512,22 @@ class ChatCompletions:
             return
         self.data["_gateway_image_compression"] = report
         logger.info(
-            "image budget: before=%.1fMB after~=%.1fMB images=%d compressed=%d%s",
+            "image budget: before=%.1fMB after~=%.1fMB hot=%d warm=%d hist=%d "
+            "compressed=%d%s%s",
             report["body_bytes_before"] / 1048576,
             report.get("body_bytes_after_estimate", report["body_bytes_before"]) / 1048576,
-            report.get("image_parts", 0),
+            report.get("hot_images", 0),
+            report.get("warm_images", 0),
+            report.get("history_images", 0),
             report.get("compressed_images", 0),
-            f" skipped={report['skipped']}" if report.get("skipped") else "",
+            " second_pass" if report.get("second_pass") else "",
+            " non_image_dominant" if report.get("non_image_body_too_large") else "",
         )
 
     async def process(self) -> Response:
         req = self._req_model; ws = self._requires_web_search(self.prompt)
-        if self.require_input == "image":
+        # 有图就治理：4K 硬限与轮次级压缩不能依赖客户端是否声明 require_input=image。
+        if has_base64_images(self.messages):
             await self._shrink_images_if_needed()
         params = self._extract_request_params(); msgs = self.messages
         try:
