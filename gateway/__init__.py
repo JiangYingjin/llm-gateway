@@ -110,7 +110,9 @@ async def chat_completions(request):
     body = await request.body()
     data = json.loads(body)
     try:
-        cc = ChatCompletions.from_body(data, request.headers.get("Authorization", ""))
+        cc = ChatCompletions.from_body(
+            data, request.headers.get("Authorization", ""), body_bytes=len(body)
+        )
     except ValueError as e:
         if "授权" in str(e) or "密钥" in str(e):
             return Response(str(e), status_code=401, media_type="text/plain; charset=utf-8")

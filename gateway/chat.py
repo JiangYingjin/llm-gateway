@@ -6,6 +6,7 @@ from PIL import Image
 from .settings import MODEL_ALIASES, resolve_leaf_model, CHAT_COMPLETIONS_DEBUG
 from .response import ChatResponse, normalize_usage
 from .messages import extract_prompt_from_messages, sanitize_tool_messages, messages_include_image
+from .image_budget import shrink_images_in_messages
 from .logging.usage import write_async as write_usage_log, gen_request_id
 from .logging.completions import write_async as write_chat_log_mongo
 from .storage.images import save_async as save_images
@@ -60,7 +61,9 @@ def _extract_images_metadata(images: list) -> list:
 class ChatCompletions:
 
     def __init__(self, request):
-        self.data = json.loads(request.body)
+        _body = request.body
+        self.data = json.loads(_body)
+        self._raw_body_bytes = len(_body)
         self.auth_key = request.headers.get("Authorization") or ""
         self._openrouter_attribution_headers = {}
         ref = request.headers.get("HTTP-Referer") or request.headers.get("Referer") or ""
@@ -75,6 +78,7 @@ class ChatCompletions:
 
     def _parse_request(self, request):
         self.data = json.loads(request.body)
+        self._raw_body_bytes = len(request.body)
         if CHAT_COMPLETIONS_DEBUG:
             _p = json.dumps(self.data, ensure_ascii=False)
             if len(_p) > 8000: _p = _p[:8000] + "..."
@@ -91,9 +95,11 @@ class ChatCompletions:
         self._apply_data()
 
     @classmethod
-    def from_body(cls, data: dict, auth_header: str = ""):
+    def from_body(cls, data: dict, auth_header: str = "", body_bytes: int = 0):
         inst = cls.__new__(cls)
         inst.data = data; inst.auth_key = auth_header or ""
+        # 原始 HTTP body 字节数（用于图片体积治理的精确触发判断）；转换入口可为 0，回退估算。
+        inst._raw_body_bytes = body_bytes
         inst._openrouter_attribution_headers = {}
         inst._apply_data(); inst._validate_auth(); inst.response = ChatResponse()
         return inst
@@ -487,8 +493,37 @@ class ChatCompletions:
         provider, cfg, pn, preset, _rule = router.route()
         return provider, cfg, pn, preset
 
+    async def _shrink_images_if_needed(self) -> None:
+        """请求体超限前降采样 base64 图片，避免上游 413（原地修改 self.messages）。"""
+        body_bytes = getattr(self, "_raw_body_bytes", 0)
+        if not body_bytes:
+            try:
+                body_bytes = len(json.dumps(self.data, ensure_ascii=False).encode("utf-8"))
+            except Exception:
+                return
+        try:
+            _, report = await asyncio.to_thread(
+                shrink_images_in_messages, self.messages, body_bytes
+            )
+        except Exception:
+            logger.exception("image budget shrink failed")
+            return
+        if not report:
+            return
+        self.data["_gateway_image_compression"] = report
+        logger.info(
+            "image budget: before=%.1fMB after~=%.1fMB images=%d compressed=%d%s",
+            report["body_bytes_before"] / 1048576,
+            report.get("body_bytes_after_estimate", report["body_bytes_before"]) / 1048576,
+            report.get("image_parts", 0),
+            report.get("compressed_images", 0),
+            f" skipped={report['skipped']}" if report.get("skipped") else "",
+        )
+
     async def process(self) -> Response:
         req = self._req_model; ws = self._requires_web_search(self.prompt)
+        if self.require_input == "image":
+            await self._shrink_images_if_needed()
         params = self._extract_request_params(); msgs = self.messages
         try:
             if self.mem0_user_id:
