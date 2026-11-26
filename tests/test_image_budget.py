@@ -8,9 +8,19 @@ import base64
 import io
 import os
 
+import pytest
 from PIL import Image
 
-from gateway.image_budget import _compress_one, shrink_images_in_messages
+from gateway import image_budget
+from gateway.image_budget import _compress_one, clear_result_cache, shrink_images_in_messages
+
+
+@pytest.fixture(autouse=True)
+def _isolated_disk_cache(tmp_path, monkeypatch):
+    """测试不写系统缓存目录，且每个用例从空缓存开始。"""
+    monkeypatch.setattr(image_budget, "_DISK_CACHE_DIR", str(tmp_path / "imgcache"))
+    clear_result_cache()
+    yield
 
 
 def _noise_png(size: int = 700, mode: str = "RGB") -> bytes:
@@ -142,15 +152,56 @@ def test_input_image_string_form():
 
 
 def test_compress_one_exhausted_at_lowest_candidate():
-    """配额小到压无可压时：落到 512 兜底档并标记 exhausted。"""
+    """配额小到压无可压时：落到 256 兜底档并标记 exhausted。"""
     raw = _noise_png(600)
 
     url, info = _compress_one(raw, 1000)
 
     assert url is not None
     assert info["exhausted"] is True
-    assert (info["to_width"], info["to_height"]) == (512, 512)
-    assert _decode(url).size == (512, 512)
+    assert (info["to_width"], info["to_height"]) == (256, 256)
+    assert _decode(url).size == (256, 256)
+
+
+def test_result_cache_reuses_compression():
+    """重试同一张图（同一 body）时直接复用上次压缩结果。"""
+    url = _data_url(_noise_png())
+    body = len(url) + 100
+
+    msgs1 = _messages(url)
+    _, r1 = shrink_images_in_messages(
+        msgs1, body, trigger_bytes=1_000_000, target_bytes=600_000
+    )
+    assert r1["cache_hits"] == 0
+
+    msgs2 = _messages(url)  # 模拟客户端重试：原图内容不变
+    _, r2 = shrink_images_in_messages(
+        msgs2, body, trigger_bytes=1_000_000, target_bytes=600_000
+    )
+
+    assert r2["cache_hits"] == 1
+    assert r2["images"][0]["cache_hit"] is True
+    assert r2["images"][0]["cache_tier"] == "memory"
+    assert msgs2[0]["content"][1]["image_url"]["url"] == msgs1[0]["content"][1]["image_url"]["url"]
+
+
+def test_disk_cache_survives_memory_clear():
+    """进程重启（内存清空）后仍能命中磁盘缓存。"""
+    url = _data_url(_noise_png())
+    body = len(url) + 100
+
+    msgs1 = _messages(url)
+    shrink_images_in_messages(msgs1, body, trigger_bytes=1_000_000, target_bytes=600_000)
+    clear_result_cache()  # 模拟重启：只清内存
+
+    msgs2 = _messages(url)
+    _, r2 = shrink_images_in_messages(
+        msgs2, body, trigger_bytes=1_000_000, target_bytes=600_000
+    )
+
+    assert r2["cache_hits"] == 1
+    assert r2["images"][0]["cache_tier"] == "disk"
+    assert msgs2[0]["content"][1]["image_url"]["url"] == msgs1[0]["content"][1]["image_url"]["url"]
 
 
 def test_text_only_body_too_large_is_reported():
