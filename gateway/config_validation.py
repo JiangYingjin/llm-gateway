@@ -19,6 +19,7 @@ _KNOWN_PROTOCOLS = {
     "openai-chat",
     "openai-chat-completions",
     "gemini",
+    "gemini-internal",
     "openai-responses",
     "openai-images",
 }

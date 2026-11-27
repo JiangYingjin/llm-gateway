@@ -132,6 +132,12 @@ CHANNELS: dict[str, Channel] = {
         provider="openai-responses", protocols=["openai-responses", "openai-images"],
         path="/v1/responses", images_path="/v1/images", transport="sse",
     ),
+    # Antigravity 直连（绕过 CPA）：token 由 gemini-internal 协议从 CPA auth 文件刷新。
+    "antigravity": Channel(
+        base_url="https://daily-cloudcode-pa.googleapis.com", api_key="",
+        provider="gemini-internal", protocols=["gemini-internal"],
+        transport="sse",
+    ),
 }
 
 # 兼容既有模型配置，等同于当前 auth.json。

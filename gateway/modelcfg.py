@@ -112,6 +112,25 @@ ENDPOINTS["google-csjiangyj/gemini-4-neon:xhigh"] = dict(
     max_tokens=65536, pricing=_pricing_gemini_neon, input_modalities=TEXT_IMAGE,
     family="gemini-4-neon",
 )
+# Antigravity 直连（绕过 CPA，2026-11-27）：gemini-internal 协议 + antigravity 通道。
+# 灰度入口 neon-direct；验证稳定后再切主链路。
+ENDPOINTS["antigravity/gemini-4-neon:xhigh"] = dict(
+    model_name="gemini-4-neon-xhigh", protocol="gemini-internal", channel="antigravity",
+    max_tokens=65536, pricing=_pricing_gemini_neon, input_modalities=TEXT_IMAGE,
+    family="gemini-4-neon",
+)
+# 直连链路的低成本冒烟端点（flash），用于端到端与工具链路验证。
+ENDPOINTS["antigravity/gemini-3-flash"] = dict(
+    model_name="gemini-3-flash", protocol="gemini-internal", channel="antigravity",
+    max_tokens=65536, pricing=_pricing_gemini_flash, input_modalities=TEXT_IMAGE,
+    family="gemini-3-flash",
+)
+# 同模型 CPA 对照端点（A/B 用），验证直连 + gzip 的净收益。
+ENDPOINTS["google-csjiangyj/gemini-3-flash"] = dict(
+    model_name="gemini-3-flash", protocol="openai-responses", channel="cpa",
+    max_tokens=65536, pricing=_pricing_gemini_flash, input_modalities=TEXT_IMAGE,
+    family="gemini-3-flash",
+)
 
 # OpenRouter 通用模型
 ENDPOINTS["haiku"] = dict(model_name="anthropic/claude-haiku-5.5",
@@ -220,6 +239,9 @@ ALIASES: dict[str, str] = {
     "gemini-4-neon": "google-csjiangyj/gemini-4-neon",
     "google/gemini-4-neon": "google-csjiangyj/gemini-4-neon",
     "google-csjiangyj/gemini-4-neon": "google-csjiangyj/gemini-4-neon:xhigh",
+    # Antigravity 直连灰度入口（gemini-internal 协议，绕过 CPA）
+    "neon-direct": "antigravity/gemini-4-neon",
+    "antigravity/gemini-4-neon": "antigravity/gemini-4-neon:xhigh",
     # 短名
     "glmf": "glm53f",
     "qwenf": "qwen38f",
