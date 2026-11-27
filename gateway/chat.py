@@ -1,4 +1,4 @@
-import asyncio, base64, io, json, logging, sys, threading, time
+import asyncio, base64, hashlib, io, json, logging, sys, threading, time
 from typing import Any, Dict, Tuple, NamedTuple
 from starlette.responses import Response
 from PIL import Image
@@ -23,6 +23,12 @@ from .observability import RequestContext, RequestLifecycle, record_metric
 class FailoverError(RuntimeError):
     """非流式请求上游失败，需 failover 到下一个候选。"""
 
+    def __init__(self, message: str, leaf_model: str = "", request_id: str = ""):
+        super().__init__(message)
+        self.leaf_model = leaf_model
+        # 供 HTTP 层把 request_id 回给客户端，便于反查主日志。
+        self.request_id = request_id
+
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +42,20 @@ class GenResult(NamedTuple):
     tool_calls: list = []
     images: list = []
     leaf_model: str = ""
+
+
+def _lifecycle_log_kwargs(lifecycle) -> dict:
+    """把请求生命周期事实转成主日志的可选字段；无 lifecycle 时保持旧行为。"""
+    if lifecycle is None:
+        return {}
+    ctx = lifecycle.ctx
+    return {
+        "attempts": lifecycle.snapshot_attempts(),
+        "failover_count": ctx.failover_count,
+        "termination": ctx.termination,
+        "transport": ctx.transport,
+        "client_surface": ctx.client_surface,
+    }
 
 
 def _extract_images_metadata(images: list) -> list:
@@ -190,7 +210,8 @@ class ChatCompletions:
                              conversion_mode=(lifecycle.ctx.conversion_mode if lifecycle else "native"),
                              conversion_loss=(lifecycle.ctx.conversion_loss if lifecycle else []),
                              upstream_provider=((usage or {}).get("upstream_provider") or ""),
-                             route_reason=(lifecycle.ctx.route_reason if lifecycle else ""))
+                             route_reason=(lifecycle.ctx.route_reason if lifecycle else ""),
+                             **_lifecycle_log_kwargs(lifecycle))
         if collected_images: save_images(request_id, collected_images)
 
     async def _generate_and_log(self, provider, config, request_model="", mem0_user_id=None,
@@ -206,7 +227,8 @@ class ChatCompletions:
                 if first_user:
                     _c = first_user.get("content") or ""
                     _raw = _c if isinstance(_c, str) else json.dumps(_c, sort_keys=True)
-                    sk = f"msg_{hash(_raw) & 0x7FFFFFFF}"
+                    # 用稳定 hash（不用内置 hash：多 worker 进程间随机种子不同）
+                    sk = "msg_" + hashlib.sha1(_raw.encode("utf-8")).hexdigest()[:16]
             if sk:
                 config["_thought_sig_session_key"] = str(sk)
         last_usage = None; ttft_s = None; _gid = ""
@@ -233,6 +255,11 @@ class ChatCompletions:
                 return (cur_cfg or {}).get("_leaf_model") or resolve_leaf_model(model_key)
             except Exception:
                 return resolve_leaf_model(model_key)
+
+        def _error_leaf(cur_cfg, model_key, lifecycle):
+            """失败日志用：优先记实际尝试过的叶子，未开始尝试时退回解析名。"""
+            ctx = getattr(lifecycle, "ctx", None)
+            return getattr(ctx, "leaf_model", "") or _safe_leaf(cur_cfg, model_key)
 
         async def gen(ds, cfg=None, prov=None, result_box=None, executor=None):
             nonlocal last_usage, ttft_s, _gid
@@ -291,7 +318,12 @@ class ChatCompletions:
                         upstream_error = str(ev.payload)
                         cc.append(upstream_error)
                         if ds:
-                            yield Event(EventKind.TEXT_DELTA, upstream_error, ev.usage)
+                            # 流式客户端通常只显示 delta 文本；把 ID 一并放进最后一条错误文本。
+                            yield Event(
+                                EventKind.TEXT_DELTA,
+                                f"{upstream_error} [request_id={rid}]",
+                                ev.usage,
+                            )
                         break
                     if k is EventKind.TEXT_DELTA:
                         if ev.payload:
@@ -340,13 +372,19 @@ class ChatCompletions:
                         ttft=tt, status="error", provider=provider_name or None, preset=preset or None,
                         error_message=upstream_error, user_id=self.log_user_id,
                         generation_id=_gid or None,
+                        leaf_model=_error_leaf(cfg_cur, log_m, lifecycle),
                         requested_protocol=ctx.requested_protocol, leaf_protocol=ctx.leaf_protocol,
                         conversion_mode=ctx.conversion_mode, conversion_loss=ctx.conversion_loss,
                         upstream_provider=((u or {}).get("upstream_provider") or ""),
                         route_reason=(ctx.route_reason or ""),
+                        **_lifecycle_log_kwargs(lifecycle),
                     )
                     if not ds:
-                        raise FailoverError(upstream_error)
+                        raise FailoverError(
+                            upstream_error,
+                            _error_leaf(cfg_cur, log_m, lifecycle),
+                            request_id=rid,
+                        )
                 else:
                     ctx = lifecycle.finish(
                         status="ok", termination="completed", usage=u or {}, elapsed=el,
@@ -396,8 +434,10 @@ class ChatCompletions:
                     response_usage=None, response_tool_calls=None, elapsed=ee, ttft=te,
                     status="error", provider=provider_name or None, preset=preset or None,
                     error_message=str(e), user_id=self.log_user_id,
+                    leaf_model=_error_leaf(cfg_cur, log_m, lifecycle),
                     requested_protocol=ctx.requested_protocol, leaf_protocol=ctx.leaf_protocol,
                     conversion_mode=ctx.conversion_mode, conversion_loss=ctx.conversion_loss,
+                    **_lifecycle_log_kwargs(lifecycle),
                 )
                 raise
             finally:
@@ -434,6 +474,7 @@ class ChatCompletions:
                                    require_input=self.require_input, lifecycle=lifecycle)
         result = None
         last_err = ""
+        last_leaf = ""
         result_box: dict = {}
         try:
             async for _ in gen(False, config, provider, result_box, executor=executor):
@@ -441,11 +482,14 @@ class ChatCompletions:
             result = result_box.get("result")
         except FailoverError as e:
             last_err = str(e)
+            last_leaf = getattr(e, "leaf_model", "")
         if result is None:
             if last_err:
                 candidates = config.get("candidates") or []
                 notify_all_down(log_m or request_model or "", candidates, last_err)
-                raise FailoverError(f"所有候选上游均失败: {last_err}")
+                raise FailoverError(
+                    f"所有候选上游均失败: {last_err}", last_leaf, request_id=rid
+                )
             result = GenResult()
         _u = result.usage or {}
         _comp = _u.get("completion_tokens", 0) or 0
@@ -543,5 +587,6 @@ class ChatCompletions:
             rid = gen_request_id()
             write_chat_log_mongo(request_id=rid, model=req, request_body=self.data, response_content="",
                                  response_usage=None, response_tool_calls=None, elapsed=0.0, ttft=None,
-                                 status="error", error_message=str(e), user_id=self.log_user_id)
+                                 status="error", error_message=str(e), user_id=self.log_user_id,
+                                 leaf_model=getattr(e, "leaf_model", ""))
             raise

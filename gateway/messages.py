@@ -15,17 +15,56 @@ _THOUGHT_SIG_LOCK: Any = None
 _MAX_THOUGHT_SIG_CACHE = 2000
 
 
+_SIG_REDIS_PREFIX = "gemini:thought_sig:"
+_SIG_REDIS_TTL = 3600
+
+
+def _thought_sig_redis_key(session_key: str, tool_call_id: str) -> str:
+    return f"{_SIG_REDIS_PREFIX}{session_key}:{tool_call_id}"
+
+
+def _redis_setex(key: str, value: str, ttl: int) -> None:
+    """签名缓存跨 worker 共享；Redis 不可用时静默降级到进程内。"""
+    try:
+        from .redis import rd
+        rd.setex(key, ttl, value)
+    except Exception:
+        pass
+
+
+def _redis_get(key: str) -> Optional[str]:
+    try:
+        from .redis import rd
+        return rd.get(key)
+    except Exception:
+        return None
+
+
 def store_thought_sig_for_gemini(session_key: str, tool_call_id: str, sig: bytes) -> None:
     global _THOUGHT_SIG_CACHE
     cache_key = f"{session_key}:{tool_call_id}"
     if len(_THOUGHT_SIG_CACHE) >= _MAX_THOUGHT_SIG_CACHE:
         _THOUGHT_SIG_CACHE = {}
     _THOUGHT_SIG_CACHE[cache_key] = sig
+    raw = sig if isinstance(sig, bytes) else str(sig).encode("utf-8")
+    _redis_setex(_thought_sig_redis_key(session_key, tool_call_id),
+                 base64.b64encode(raw).decode("ascii"), _SIG_REDIS_TTL)
 
 
 def get_thought_sig_for_gemini(session_key: str, tool_call_id: str) -> Optional[bytes]:
     cache_key = f"{session_key}:{tool_call_id}"
-    return _THOUGHT_SIG_CACHE.get(cache_key)
+    cached = _THOUGHT_SIG_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    raw = _redis_get(_thought_sig_redis_key(session_key, tool_call_id))
+    if not raw:
+        return None
+    try:
+        sig = base64.b64decode(raw)
+    except (ValueError, TypeError):
+        return None
+    _THOUGHT_SIG_CACHE[cache_key] = sig
+    return sig
 
 
 def _strip_gemini_forbidden_params(obj: Any) -> Any:
@@ -246,6 +285,143 @@ def build_gemini_contents(messages: list, session_key: str | None = None):
         if parts:
             contents.append(Content(role=gemini_role, parts=parts))
     return contents
+
+
+def _gemini_image_part_dict(url: str) -> Optional[dict]:
+    """image_url → proto-JSON part（data URL 走 inlineData，远程走 fileData）。"""
+    if url.startswith("data:"):
+        try:
+            meta, b64 = url.split(",", 1)
+            mime = meta[len("data:"):].split(";", 1)[0]
+            if mime and b64:
+                return {"inlineData": {"mimeType": mime, "data": b64}}
+        except ValueError:
+            logger.error("Error parsing data URI: %s", url)
+        return None
+    url_lower = url.lower()
+    if ".jpg" in url_lower or ".jpeg" in url_lower:
+        mime = "image/jpeg"
+    elif ".png" in url_lower:
+        mime = "image/png"
+    elif ".gif" in url_lower:
+        mime = "image/gif"
+    elif ".webp" in url_lower:
+        mime = "image/webp"
+    else:
+        mime = "image/png"
+    return {"fileData": {"fileUri": url, "mimeType": mime}}
+
+
+def build_gemini_contents_dict(messages: list, session_key: Optional[str] = None) -> list[dict]:
+    """build_gemini_contents 的 proto-JSON dict 版（供手写 HTTP 传输使用，语义保持一致）。"""
+    contents = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        gemini_role = {"user": "user", "assistant": "model", "system": "user", "tool": "function"}.get(role, "user")
+        content = msg.get("content", "")
+        parts = []
+
+        if role == "tool":
+            tc_id = msg.get("tool_call_id", "")
+            if tc_id and content is not None:
+                fn = msg.get("name", "") or find_function_name_by_tool_call_id(messages, tc_id) or "function"
+                try:
+                    rd = json.loads(content) if isinstance(content, str) else content
+                except json.JSONDecodeError:
+                    rd = {"result": content}
+                parts.append({"functionResponse": {"name": fn, "response": rd}})
+            else:
+                parts.append({"text": str(content) if content else ""})
+
+        elif role == "assistant":
+            if isinstance(content, str) and content:
+                parts.append({"text": content})
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        if item.get("type") == "text":
+                            t = item.get("text", "")
+                            if t:
+                                parts.append({"text": t})
+                        elif item.get("type") == "image_url":
+                            url = (item.get("image_url") or {}).get("url", "")
+                            if url:
+                                ip = _gemini_image_part_dict(url)
+                                if ip:
+                                    parts.append(ip)
+
+            for tc in (msg.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                fn = (tc.get("function") or {}).get("name", "")
+                args_str = (tc.get("function") or {}).get("arguments", "{}")
+                ts = (tc.get("extra_content") or {}).get("google", {}).get("thought_signature") or tc.get("thought_signature")
+                if ts and isinstance(ts, str):
+                    if ts.startswith("base64:"):
+                        try:
+                            ts = base64.b64decode(ts[7:])
+                        except Exception:
+                            ts = ts.encode("utf-8")
+                    else:
+                        ts = ts.encode("utf-8")
+                if not ts and session_key:
+                    cached = get_thought_sig_for_gemini(session_key, tc.get("id", ""))
+                    if cached is not None:
+                        ts = cached
+                try:
+                    args = json.loads(args_str) if isinstance(args_str, str) else args_str
+                except json.JSONDecodeError:
+                    logger.error("Error parsing tool_call arguments: %s", args_str)
+                    continue
+                part = {"functionCall": {"name": fn, "args": args}}
+                if ts is not None:
+                    part["thoughtSignature"] = (
+                        base64.b64encode(ts).decode() if isinstance(ts, bytes) else ts
+                    )
+                parts.append(part)
+
+        else:
+            if isinstance(content, str):
+                if content:
+                    parts.append({"text": content})
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        if item.get("type") == "text":
+                            t = item.get("text", "")
+                            if t:
+                                parts.append({"text": t})
+                        elif item.get("type") == "image_url":
+                            url = (item.get("image_url") or {}).get("url", "")
+                            if url:
+                                ip = _gemini_image_part_dict(url)
+                                if ip:
+                                    parts.append(ip)
+
+        if parts:
+            contents.append({"role": gemini_role, "parts": parts})
+    return contents
+
+
+def convert_openai_tools_to_gemini_dict(tools: list) -> list[dict]:
+    """convert_openai_tools_to_gemini 的 proto-JSON dict 版。"""
+    if not tools:
+        return []
+    fds = []
+    for tool in tools:
+        if tool.get("type") == "function":
+            func = tool.get("function", {})
+            name = func.get("name", "")
+            if not name:
+                continue
+            decl = {"name": name}
+            if func.get("description"):
+                decl["description"] = func["description"]
+            params = _strip_gemini_forbidden_params(func.get("parameters") or {})
+            if params:
+                decl["parameters"] = params
+            fds.append(decl)
+    return [{"functionDeclarations": fds}] if fds else []
 
 
 def _normalize_tool_arguments(args) -> str:
