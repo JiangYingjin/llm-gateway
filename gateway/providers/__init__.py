@@ -1,6 +1,5 @@
 from .openai_chat import OpenAIChatProtocol, OpenAIChatCompletionsProvider
-from .gemini import GeminiProtocol, GeminiProvider
-from .gemini_internal import GeminiInternalProtocol, GeminiInternalProvider
+from .gemini import GeminiInternalProtocol, GeminiInternalProvider, GeminiProtocol, GeminiProvider
 from .openai_responses import OpenAIResponsesProtocol, OpenAIResponsesProvider
 from .openai_images import OpenAIImagesProtocol, as_images_provider
 from .channel import Channel, CHANNELS, resolve_channel

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""gemini-internal 直连协议的纯函数回归：消息转换、schema 清洗、gzip、签名回放。
+"""gemini-internal 传输回归：envelope、tools/thinking、gzip、共享签名回放。
 
+协议语义由 GeminiProtocol 基类承载（与 SDK 传输共用），这里只验证 internal
+传输特有的 envelope/压缩，以及跨传输的签名缓存。
 用法: python3 tests/test_gemini_internal.py
 """
 
@@ -12,102 +14,96 @@ import sys
 sys.path.insert(0, "/opt/llm-gateway")
 
 from gateway.messages import store_thought_sig_for_gemini  # noqa: E402
-from gateway.providers.gemini_internal import (  # noqa: E402
-    _convert_messages,
-    _convert_tools,
-    _encode_body,
-)
+from gateway.providers.context import ProtocolContext  # noqa: E402
+from gateway.providers.gemini import GeminiInternalProtocol, _dump_content  # noqa: E402
 
-
-def test_convert_messages_system_user_assistant_tool():
-    messages = [
-        {"role": "system", "content": "You are helpful."},
-        {"role": "user", "content": "weather?"},
-        {"role": "assistant", "content": "", "tool_calls": [{
-            "id": "call_1", "type": "function",
-            "function": {"name": "get_weather", "arguments": "{\"city\":\"Beijing\"}"},
-        }]},
-        {"role": "tool", "tool_call_id": "call_1", "name": "get_weather",
-         "content": "{\"result\":\"sunny\"}"},
-    ]
-    contents, system = _convert_messages(messages)
-
-    assert system == "You are helpful."
-    assert contents[0] == {"role": "user", "parts": [{"text": "weather?"}]}
-    call = contents[1]["parts"][0]["functionCall"]
-    assert call["name"] == "get_weather"
-    assert call["args"] == {"city": "Beijing"}
-    assert call["id"] == "call_1"
-    assert contents[2]["parts"][0]["functionResponse"]["name"] == "get_weather"
-    assert contents[2]["parts"][0]["functionResponse"]["response"] == {"result": "sunny"}
-
-
-def test_convert_messages_replays_thought_signature():
-    store_thought_sig_for_gemini("sess-sig", "call_sig", b"SIG-abc")
-    contents, _ = _convert_messages([{
-        "role": "assistant", "content": "",
-        "tool_calls": [{"id": "call_sig", "type": "function",
-                        "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"}}],
-    }], "sess-sig")
-    part = contents[0]["parts"][0]
-    assert part["thoughtSignature"] == base64.b64encode(b"SIG-abc").decode()
-    assert part["functionCall"]["name"] == "get_weather"
-
-
-def test_convert_messages_honors_client_thought_signature():
-    contents, _ = _convert_messages([{
-        "role": "assistant", "content": "",
-        "tool_calls": [{"id": "call_x", "type": "function",
-                        "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"},
-                        "thought_signature": "base64:Q0xJRU5U"}],
-    }], "sess-sig")
-    assert contents[0]["parts"][0]["thoughtSignature"] == "Q0xJRU5U"
-
-
-def test_convert_messages_inline_image():
-    image = base64.b64encode(b"fake-png").decode()
-    contents, _ = _convert_messages([{
-        "role": "user",
-        "content": [
-            {"type": "text", "text": "what is this?"},
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
-        ],
-    }])
-    parts = contents[0]["parts"]
-    assert parts[0] == {"text": "what is this?"}
-    assert parts[1]["inlineData"]["mimeType"] == "image/png"
-    assert base64.b64decode(parts[1]["inlineData"]["data"]) == b"fake-png"
-
-
-def test_convert_tools_cleans_unsupported_schema_keys():
-    tools = [{"type": "function", "function": {
+TOOLS = [{
+    "type": "function",
+    "function": {
         "name": "get_weather",
         "description": "weather",
         "parameters": {
             "$schema": "http://json-schema.org/draft-07/schema#",
-            "$id": "root",
             "type": "object",
             "properties": {"city": {"type": "string"}},
             "required": ["city"],
             "additionalProperties": False,
         },
-    }}]
-    declarations = _convert_tools(tools)[0]["functionDeclarations"]
-    params = declarations[0]["parameters"]
-    assert declarations[0]["name"] == "get_weather"
-    assert "$schema" not in params and "$id" not in params
-    assert "additionalProperties" not in params
-    assert params["properties"]["city"] == {"type": "string"}
-    assert params["required"] == ["city"]
+    },
+}]
 
 
-def test_encode_body_compresses_above_threshold():
-    small = {"text": "hi"}
-    raw, compressed = _encode_body(small)
-    assert compressed is False and json.loads(raw) == small
+def _proto(messages, tools=None, session="sess"):
+    return GeminiInternalProtocol(ProtocolContext(messages=messages, tools=tools or [], session=session))
+
+
+def test_internal_payload_wraps_envelope():
+    proto = _proto([{"role": "user", "content": "hi"}])
+    payload = proto._internal_payload({"model_name": "gemini-3-flash"}, "gemini-3-flash")
+
+    assert payload["model"] == "gemini-3-flash"
+    assert payload["project"] == "aicode-consumers"
+    assert payload["requestType"] == "agent"
+    assert payload["userAgent"] == "antigravity"
+    assert payload["requestId"].startswith("agent/")
+    assert payload["request"]["contents"][0] == {"role": "user", "parts": [{"text": "hi"}]}
+    assert payload["request"]["sessionId"] == "sess"
+
+
+def test_internal_payload_tools_and_thinking():
+    proto = _proto([{"role": "user", "content": "weather?"}], TOOLS)
+    payload = proto._internal_payload({"model_name": "m", "reasoning": {"enabled": True}}, "m")
+    request = payload["request"]
+
+    decl = request["tools"][0]["functionDeclarations"][0]
+    assert decl["name"] == "get_weather"
+    assert "$schema" not in decl["parameters"]
+    assert "additionalProperties" not in decl["parameters"]
+    assert request["toolConfig"] == {"functionCallingConfig": {"mode": "VALIDATED"}}
+    assert request["generationConfig"]["thinkingConfig"] == {"includeThoughts": True}
+
+
+def test_shared_signature_replay_round_trips():
+    store_thought_sig_for_gemini("sess", "call_1", b"SIG-abc")
+    proto = _proto([{
+        "role": "assistant", "content": "",
+        "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"},
+        }],
+    }])
+    contents = proto._build_contents({"model_name": "m"})
+    part = contents[0].parts[0]
+
+    assert part.thought_signature == b"SIG-abc"
+    dumped = _dump_content(contents[0])
+    assert dumped["parts"][0]["thoughtSignature"] == base64.b64encode(b"SIG-abc").decode()
+    assert dumped["parts"][0]["functionCall"]["name"] == "get_weather"
+
+
+def test_internal_payload_replays_signature_in_function_call():
+    store_thought_sig_for_gemini("sess-sig", "call_2", b"SIG-2")
+    proto = _proto([{
+        "role": "assistant", "content": "",
+        "tool_calls": [{
+            "id": "call_2", "type": "function",
+            "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"},
+        }],
+    }], session="sess-sig")
+    payload = proto._internal_payload({"model_name": "m"}, "m")
+    part = payload["request"]["contents"][0]["parts"][0]
+
+    assert part["thoughtSignature"] == base64.b64encode(b"SIG-2").decode()
+    assert part["functionCall"]["name"] == "get_weather"
+
+
+def test_internal_encode_body_gzip_threshold():
+    proto = _proto([])
+    small, compressed = proto._encode_body({"text": "hi"})
+    assert compressed is False and json.loads(small) == {"text": "hi"}
 
     large = {"text": "x" * 4096}
-    raw, compressed = _encode_body(large)
+    raw, compressed = proto._encode_body(large)
     assert compressed is True
     assert json.loads(gzip.decompress(raw)) == large
 

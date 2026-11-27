@@ -9,9 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import GeminiProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
+from . import GeminiProtocol, GeminiInternalProtocol, OpenAIChatProtocol, OpenAIResponsesProtocol
 from .context import ProtocolContext
-from .gemini_internal import GeminiInternalProtocol
 from .openai_images import OpenAIImagesProtocol
 
 PROTOCOL_CLASSES = {
