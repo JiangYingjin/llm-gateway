@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
+import asyncio
 import logging
 import re
 from typing import Any, Optional
@@ -29,6 +30,12 @@ _STATUS_PATTERNS = (
 
 # 请求本身有问题的状态码：换候选/冷却上游都无意义，应直接回给客户端。
 CLIENT_ERROR_STATUSES = frozenset({400, 404, 409, 413, 422})
+
+# 429/quota 且路由里没有其它候选时，对同一候选做短退避重试。
+# 典型场景：Antigravity Neon 等 premium 档偶发上游容量拒绝（RESOURCE_EXHAUSTED），
+# 单叶子路由没有可切换端点，原地重试一次通常即可恢复。
+SAME_LEAF_QUOTA_RETRIES = 2
+SAME_LEAF_QUOTA_BACKOFF = (0.5, 1.0)
 
 
 def next_failover(base_cfg: dict, tried: set, affinity_key=None,
@@ -67,18 +74,28 @@ def _mark_success(cfg: dict) -> None:
         up_mark_success(leaf)
 
 
-def classify_upstream_error(message: str, status: Optional[int] = None) -> str:
-    """错误分类（P4 诊断辅助；failover 决策仍保持「before_emit 一律切换」的现状语义）。
+def classify_upstream_error(
+    message: str, status: Optional[int] = None, *, channel: str = "",
+) -> str:
+    """分类上游错误，决定是否冷却并尝试路由中的下一个端点。
 
-    返回 'quota'（用量/限流，通常不值得重试，应冷却）/ 'retryable'（5xx 瞬时，值得切候选）
-    / 'client'（请求本身有错：400/404/409/413/422，不冷却、不 failover）
-    / 'permanent'（其它 4xx，切候选也大概率失败）。
+    OpenRouter 的 404 ``No endpoints found`` 表示聚合器没有可用履约端点，
+    与请求级 404 不同，应允许切换到其他叶子。其它 400/404/409/413/422
+    仍按请求错误处理，不冷却、不 failover。
     """
     if status is None:
         status = _status_from_error(message)
     m = (message or "").lower()
     if status == 429 or any(k in m for k in ("rate_limit", "usage_limit", "quota", "insufficient_quota")):
         return "quota"
+    if (
+        status == 404
+        and channel == "openrouter"
+        # 只匹配「模型无可用端点」这一种：图像模态类的
+        # "No endpoints found that support image input" 仍按请求错误处理。
+        and re.search(r'"message"\s*:\s*"No endpoints found for\s', message or "", re.IGNORECASE)
+    ):
+        return "retryable"
     if status in CLIENT_ERROR_STATUSES:
         return "client"
     if status is not None and 500 <= status < 600:
@@ -206,6 +223,7 @@ class RequestExecutor:
             return
 
         attempt_started = False
+        same_leaf_retries = 0
         while candidate is not None:
             provider, config, _ = candidate
             emitted = False
@@ -230,7 +248,10 @@ class RequestExecutor:
 
                     message = str(event.payload or "上游请求失败")
                     phase = event.meta.get("phase", "before_emit")
-                    classification = classify_upstream_error(message, _status_from_error(message))
+                    classification = classify_upstream_error(
+                        message, _status_from_error(message),
+                        channel=config.get("channel") or "",
+                    )
                     if classification == "client":
                         # 请求本身有错（体积/上下文/参数）：不冷却上游、不换候选；
                         # 直接交给上层映射成 4xx。
@@ -247,10 +268,10 @@ class RequestExecutor:
                     )
                     failure_marked = False
                     if can_switch:
-                        _mark_failure(config, message)
-                        failure_marked = True
                         next_candidate = self.next()
                         if next_candidate is not None:
+                            _mark_failure(config, message)
+                            failure_marked = True
                             next_config = next_candidate[1]
                             self.failover_count += 1
                             reason = f"{classification}: {message}"
@@ -272,9 +293,34 @@ class RequestExecutor:
                             notify_failover(
                                 model, leaf, next_config.get("_leaf_model", ""), reason,
                             )
+                            same_leaf_retries = 0
                             candidate = next_candidate
                             switched = True
                             break
+                        if (
+                            classification == "quota"
+                            and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES
+                        ):
+                            delay = SAME_LEAF_QUOTA_BACKOFF[
+                                min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)
+                            ]
+                            same_leaf_retries += 1
+                            logger.warning(
+                                "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                                same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                            )
+                            if self.lifecycle:
+                                self.lifecycle.failover(
+                                    f"quota_retry {same_leaf_retries}/{SAME_LEAF_QUOTA_RETRIES}: {message}",
+                                    config,
+                                    protocol=self.current_provider_name,
+                                )
+                                attempt_started = True
+                            await asyncio.sleep(delay)
+                            switched = True
+                            break
+                        _mark_failure(config, message)
+                        failure_marked = True
                     if not failure_marked:
                         _mark_failure(config, message)
                     if self.lifecycle:
@@ -284,7 +330,10 @@ class RequestExecutor:
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
                 status = getattr(exc, "status_code", None) or _status_from_error(message)
-                if status in CLIENT_ERROR_STATUSES and not emitted:
+                classification = classify_upstream_error(
+                    message, status, channel=config.get("channel") or "",
+                )
+                if classification == "client" and not emitted:
                     # 本地预检（如 >30MiB）或请求级 4xx：不冷却、不换候选。
                     if self.lifecycle:
                         self.lifecycle.finish(
@@ -295,12 +344,14 @@ class RequestExecutor:
                     )
                     return
                 if not emitted:
-                    _mark_failure(config, message)
+                    # 异常（连接重置/超时/鉴权等）默认按可重试处理：冷却当前端点并尝试下一候选。
+                    # 只有明确的请求级 4xx（classification == "client"）才在上方直接返回。
                     next_candidate = self.next()
                     if next_candidate is not None:
+                        _mark_failure(config, message)
                         next_config = next_candidate[1]
                         self.failover_count += 1
-                        reason = f"retryable: {message}"
+                        reason = f"{'quota' if classification == 'quota' else 'retryable'}: {message}"
                         if on_failover is not None:
                             result = on_failover(config, next_config, reason)
                             if result is not None:
@@ -315,8 +366,24 @@ class RequestExecutor:
                         notify_failover(
                             model, leaf, next_config.get("_leaf_model", ""), reason,
                         )
+                        same_leaf_retries = 0
                         candidate = next_candidate
                         continue
+                    if (
+                        classification == "quota"
+                        and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES
+                    ):
+                        delay = SAME_LEAF_QUOTA_BACKOFF[
+                            min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)
+                        ]
+                        same_leaf_retries += 1
+                        logger.warning(
+                            "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                            same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    _mark_failure(config, message)
                 if self.lifecycle:
                     self.lifecycle.finish(
                         status="error", error=message,
@@ -353,6 +420,7 @@ class RequestExecutor:
             raise RuntimeError("无可用候选上游")
 
         attempt_started = False
+        same_leaf_retries = 0
         while candidate is not None:
             provider, config, _ = candidate
             leaf = config.get("_leaf_model") or config.get("model_name") or ""
@@ -368,19 +436,24 @@ class RequestExecutor:
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
                 status = getattr(exc, "status_code", None) or _status_from_error(message)
-                if status in CLIENT_ERROR_STATUSES:
+                classification = classify_upstream_error(
+                    message, status, channel=config.get("channel") or "",
+                )
+                if classification == "client":
                     # 请求级 4xx：不冷却、不换候选，原样交给调用方。
                     raise
                 internal = is_internal_capability_error(exc)
                 if internal:
                     logger.warning("网关内部能力缺口（不记上游故障、不通知叶子故障）: %s", message[:500])
-                else:
-                    _mark_failure(config, message)
                 next_candidate = self.next()
                 if next_candidate is not None:
+                    if not internal:
+                        _mark_failure(config, message)
                     next_config = next_candidate[1]
                     self.failover_count += 1
-                    reason = f"{'internal' if internal else 'retryable'}: {message}"
+                    reason = (
+                        f"{'internal' if internal else ('quota' if classification == 'quota' else 'retryable')}: {message}"
+                    )
                     if on_failover is not None:
                         callback_result = on_failover(config, next_config, reason)
                         if callback_result is not None:
@@ -394,18 +467,32 @@ class RequestExecutor:
                         notify_failover(
                             model, leaf, next_config.get("_leaf_model", ""), reason,
                         )
+                    same_leaf_retries = 0
                     candidate = next_candidate
                     continue
+                if classification == "quota" and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES:
+                    delay = SAME_LEAF_QUOTA_BACKOFF[min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)]
+                    same_leaf_retries += 1
+                    logger.warning(
+                        "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                        same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if not internal:
+                    _mark_failure(config, message)
                 if self.lifecycle:
                     self.lifecycle.finish(status="error", error=message, termination="error")
                 raise
 
             message = error_from_result(result) if error_from_result is not None else None
             if message:
-                classification = classify_upstream_error(message)
-                _mark_failure(config, message)
+                classification = classify_upstream_error(
+                    message, channel=config.get("channel") or "",
+                )
                 next_candidate = self.next() if classification in {"quota", "retryable"} else None
                 if next_candidate is not None:
+                    _mark_failure(config, message)
                     next_config = next_candidate[1]
                     self.failover_count += 1
                     reason = f"{classification}: {message}"
@@ -425,8 +512,19 @@ class RequestExecutor:
                     notify_failover(
                         model, leaf, next_config.get("_leaf_model", ""), reason,
                     )
+                    same_leaf_retries = 0
                     candidate = next_candidate
                     continue
+                if classification == "quota" and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES:
+                    delay = SAME_LEAF_QUOTA_BACKOFF[min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)]
+                    same_leaf_retries += 1
+                    logger.warning(
+                        "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                        same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                _mark_failure(config, message)
                 if self.lifecycle:
                     self.lifecycle.finish(status="error", error=message, termination="error")
                 return result
@@ -458,6 +556,7 @@ class RequestExecutor:
             raise RuntimeError("无可用候选上游")
 
         attempt_started = False
+        same_leaf_retries = 0
         while candidate is not None:
             provider, config, _ = candidate
             emitted = False
@@ -476,12 +575,14 @@ class RequestExecutor:
                         emitted = True
                     message = error_from_chunk(chunk) if error_from_chunk is not None else None
                     if message:
-                        classification = classify_upstream_error(message)
+                        classification = classify_upstream_error(
+                            message, channel=config.get("channel") or "",
+                        )
                         can_switch = not emitted and classification in {"quota", "retryable"}
                         if can_switch:
-                            _mark_failure(config, message)
                             next_candidate = self.next()
                             if next_candidate is not None:
+                                _mark_failure(config, message)
                                 next_config = next_candidate[1]
                                 self.failover_count += 1
                                 reason = f"{classification}: {message}"
@@ -497,9 +598,21 @@ class RequestExecutor:
                                 notify_failover(
                                     model, leaf, next_config.get("_leaf_model", ""), reason,
                                 )
+                                same_leaf_retries = 0
                                 candidate = next_candidate
                                 switched = True
                                 break
+                            if classification == "quota" and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES:
+                                delay = SAME_LEAF_QUOTA_BACKOFF[min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)]
+                                same_leaf_retries += 1
+                                logger.warning(
+                                    "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                                    same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                                )
+                                await asyncio.sleep(delay)
+                                switched = True
+                                break
+                            _mark_failure(config, message)
                         if not can_switch:
                             _mark_failure(config, message)
                         if self.lifecycle:
@@ -512,7 +625,10 @@ class RequestExecutor:
             except Exception as exc:  # noqa: BLE001
                 message = str(exc) or exc.__class__.__name__
                 status = getattr(exc, "status_code", None) or _status_from_error(message)
-                if status in CLIENT_ERROR_STATUSES and not emitted:
+                classification = classify_upstream_error(
+                    message, status, channel=config.get("channel") or "",
+                )
+                if classification == "client" and not emitted:
                     if self.lifecycle:
                         self.lifecycle.finish(
                             status="error", error=message, termination="error",
@@ -528,13 +644,15 @@ class RequestExecutor:
                             "网关内部能力缺口（不记上游故障、不通知叶子故障）: %s",
                             message[:500],
                         )
-                    else:
-                        _mark_failure(config, message)
                     next_candidate = self.next()
                     if next_candidate is not None:
+                        if not internal:
+                            _mark_failure(config, message)
                         next_config = next_candidate[1]
                         self.failover_count += 1
-                        reason = f"{'internal' if internal else 'retryable'}: {message}"
+                        reason = (
+                            f"{'internal' if internal else ('quota' if classification == 'quota' else 'retryable')}: {message}"
+                        )
                         if on_failover is not None:
                             callback_result = on_failover(config, next_config, reason)
                             if callback_result is not None:
@@ -548,8 +666,20 @@ class RequestExecutor:
                             notify_failover(
                                 model, leaf, next_config.get("_leaf_model", ""), reason,
                             )
+                        same_leaf_retries = 0
                         candidate = next_candidate
                         continue
+                    if classification == "quota" and same_leaf_retries < SAME_LEAF_QUOTA_RETRIES:
+                        delay = SAME_LEAF_QUOTA_BACKOFF[min(same_leaf_retries, len(SAME_LEAF_QUOTA_BACKOFF) - 1)]
+                        same_leaf_retries += 1
+                        logger.warning(
+                            "429 无其它候选，同叶子重试 %d/%d: %s (backoff %.1fs)",
+                            same_leaf_retries, SAME_LEAF_QUOTA_RETRIES, leaf, delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if not internal:
+                        _mark_failure(config, message)
                 if self.lifecycle:
                     self.lifecycle.finish(status="error", error=message, termination="error")
                 raise
