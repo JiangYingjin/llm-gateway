@@ -15,7 +15,7 @@ from .settings import (
     _pricing_dsv4f, _pricing_flash, _pricing_lite, _pricing_lite_preview,
     _pricing_glm53f, _pricing_qwen38f, _pricing_spark, _pricing_haiku,
     _pricing_gemini_flash, _pricing_gemini_neon, _pricing_luna, _pricing_luna_fast,
-    _pricing_terra, _pricing_terra_fast,
+    _pricing_terra, _pricing_terra_fast, _pricing_claude_sonnet,
 )
 
 # ── 端点 ──────────────────────────────────────────────────────────────
@@ -112,6 +112,13 @@ ENDPOINTS["google-csjiangyj/gemini-4-neon:xhigh"] = dict(
     max_tokens=65536, pricing=_pricing_gemini_neon, input_modalities=TEXT_IMAGE,
     family="gemini-4-neon",
 )
+# Antigravity Claude Sonnet 5.5（2026-11-27）：CPA 目录只暴露 high 档；走第三方
+# Claude/GPT 配额组，与 Gemini 组隔离（见 auth 文件的 UA pin）。
+ENDPOINTS["google-csjiangyj/claude-sonnet-5.5:high"] = dict(
+    model_name="claude-sonnet-5-5-high", protocol="openai-responses", channel="cpa",
+    max_tokens=128000, pricing=_pricing_claude_sonnet, input_modalities=TEXT_IMAGE,
+    family="claude-sonnet-5.5",
+)
 # Antigravity 直连（绕过 CPA，2026-11-27）：gemini-internal 协议 + antigravity 通道。
 # 灰度入口 neon-direct；验证稳定后再切主链路。
 ENDPOINTS["antigravity/gemini-4-neon:xhigh"] = dict(
@@ -177,12 +184,14 @@ for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
 ROUTES: dict[str, dict] = {
     # dsf 是唯一真值：完整顺序、时段、手动覆盖都只改这里。
     "dsf": {
-        # 2026-11-24：Alibaba 改为峰谷分时（OpenRouter overrides：UTC 0–14 峰 = 北京 08:00–22:00，
-        # 峰时 $0.18/$0.0036/$0.72 ≈ ¥6.2/亿，谷时 $0.09/$0.0018/$0.36 ≈ ¥3.1/亿）。
-        # 白天把 Ali 退到 DI/pearl 之后；夜间（谷价）提到第 2。PI 涨价后 ¥7.09/亿 恒排末位。
+        # 2026-11-27：Alibaba 峰时涨价 100%（$0.18/$0.0036/$0.72 ≈ ¥6.2/亿），谷时不变
+        # （UTC 14–24 = 北京 22:00–08:00，$0.09/$0.0018/$0.36 ≈ ¥3.1/亿）。同日 antdigital
+        # 端点下线（路由到它直接 "No endpoints found"），PI 二次涨价至 ¥8.59/亿。
+        # 用户选择全天 Ali（速度优先：实测整轮 3.36s，次优 Pearl 5.19s / DI 5.38s）；
+        # Pearl、DI 作兜底，去掉死端点 or-ant 与最贵档 or-pi。
         "schedule": {
-            "_default":    ["or-ant/dsf", "or-di/dsf", "or-pearl/dsf", "or-ali/dsf", "ds/flash", "or-pi/dsf"],
-            "22:00-08:00": ["or-ant/dsf", "or-ali/dsf", "or-di/dsf", "or-pearl/dsf", "ds/flash", "or-pi/dsf"],
+            "_default":    ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf", "ds/flash"],
+            "22:00-08:00": ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf", "ds/flash"],
         },
         "variants": True,
     },
@@ -239,6 +248,10 @@ ALIASES: dict[str, str] = {
     "gemini-4-neon": "google-csjiangyj/gemini-4-neon",
     "google/gemini-4-neon": "google-csjiangyj/gemini-4-neon",
     "google-csjiangyj/gemini-4-neon": "google-csjiangyj/gemini-4-neon:xhigh",
+    # Antigravity Claude Sonnet 5.5（CPA 只有 high 档）
+    "sonnet": "google-csjiangyj/claude-sonnet-5.5:high",
+    "claude-sonnet": "google-csjiangyj/claude-sonnet-5.5:high",
+    "claude-sonnet-5.5": "google-csjiangyj/claude-sonnet-5.5:high",
     # Antigravity 直连灰度入口（gemini-internal 协议，绕过 CPA）
     "neon-direct": "antigravity/gemini-4-neon",
     "antigravity/gemini-4-neon": "antigravity/gemini-4-neon:xhigh",
