@@ -37,6 +37,15 @@ def _strip_gemini_forbidden_params(obj: Any) -> Any:
     return obj
 
 
+def strip_gemini_forbidden_params(obj: Any) -> Any:
+    """去掉 Gemini proto-JSON 不接受的 JSON Schema 关键字（$ 前缀 + 4 个特定键）。
+
+    gemini（SDK）与 gemini-internal（手写 HTTP）共用同一套规则，避免同一 schema
+    在两个协议下行为不一致。
+    """
+    return _strip_gemini_forbidden_params(obj)
+
+
 @functools.lru_cache(maxsize=128)
 def _strip_tools_cached(tools_json: str) -> str:
     tools = json.loads(tools_json)

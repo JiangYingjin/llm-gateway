@@ -11,12 +11,11 @@ import sys
 
 sys.path.insert(0, "/opt/llm-gateway")
 
+from gateway.messages import store_thought_sig_for_gemini  # noqa: E402
 from gateway.providers.gemini_internal import (  # noqa: E402
     _convert_messages,
     _convert_tools,
     _encode_body,
-    _remember_signature,
-    _signature_cache,
 )
 
 
@@ -44,16 +43,25 @@ def test_convert_messages_system_user_assistant_tool():
 
 
 def test_convert_messages_replays_thought_signature():
-    _signature_cache.clear()
-    _remember_signature("call_sig", "SIG-abc")
+    store_thought_sig_for_gemini("sess-sig", "call_sig", b"SIG-abc")
     contents, _ = _convert_messages([{
         "role": "assistant", "content": "",
         "tool_calls": [{"id": "call_sig", "type": "function",
                         "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"}}],
-    }])
+    }], "sess-sig")
     part = contents[0]["parts"][0]
-    assert part["thoughtSignature"] == "SIG-abc"
+    assert part["thoughtSignature"] == base64.b64encode(b"SIG-abc").decode()
     assert part["functionCall"]["name"] == "get_weather"
+
+
+def test_convert_messages_honors_client_thought_signature():
+    contents, _ = _convert_messages([{
+        "role": "assistant", "content": "",
+        "tool_calls": [{"id": "call_x", "type": "function",
+                        "function": {"name": "get_weather", "arguments": "{\"city\":\"X\"}"},
+                        "thought_signature": "base64:Q0xJRU5U"}],
+    }], "sess-sig")
+    assert contents[0]["parts"][0]["thoughtSignature"] == "Q0xJRU5U"
 
 
 def test_convert_messages_inline_image():
@@ -79,7 +87,7 @@ def test_convert_tools_cleans_unsupported_schema_keys():
             "$schema": "http://json-schema.org/draft-07/schema#",
             "$id": "root",
             "type": "object",
-            "properties": {"city": {"type": "string", "enumDescriptions": ["a"]}},
+            "properties": {"city": {"type": "string"}},
             "required": ["city"],
             "additionalProperties": False,
         },

@@ -23,6 +23,12 @@ import httpx
 
 from ..events import Event, EventKind
 from ..http_client import get_client
+from ..messages import (
+    find_function_name_by_tool_call_id,
+    get_thought_sig_for_gemini,
+    store_thought_sig_for_gemini,
+    strip_gemini_forbidden_params,
+)
 from ..settings import CLASH_PROXY_URL
 from .base import stream_log
 from .channel import resolve_channel
@@ -43,34 +49,19 @@ GZIP_MIN_BYTES = 1024
 _UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.0)
 _TOKEN_SKEW_SECONDS = 120
 
-# Gemini proto-JSON 不接受的 JSON Schema 关键字；保留 type/properties/items/required/enum 等。
-_DROP_SCHEMA_KEYS = {
-    "$schema", "$id", "$comment", "$defs", "definitions", "patternProperties",
-    "additionalProperties", "enumDescriptions", "enumTitles", "deprecated",
-    "prefill", "const", "examples", "default",
-}
-
-# thoughtSignature 回放缓存：多轮工具调用必须把上一轮 functionCall 的签名带回，
-# 否则 thinking 模型（如 gemini-4-neon）返回 400 INVALID_ARGUMENT。
-_SIGNATURE_CACHE_LIMIT = 4096
-_signature_cache: Dict[str, str] = {}
+# Gemini proto-JSON 不接受的 JSON Schema 关键字由 messages.strip_gemini_forbidden_params
+# 统一处理（与 gemini 协议共用同一套规则）。
+# thoughtSignature 回放缓存同样复用 messages.store_thought_sig_for_gemini（session_key 维度），
+# 多轮工具调用必须把上一轮 functionCall 的签名带回，否则 thinking 模型返回 400。
 
 
-def _remember_signature(key: str, signature: str) -> None:
-    if not key or not signature:
-        return
-    if len(_signature_cache) >= _SIGNATURE_CACHE_LIMIT:
-        _signature_cache.pop(next(iter(_signature_cache)), None)
-    _signature_cache[key] = signature
-
-
-def _call_signature_key(name: str, args: Any) -> str:
-    """客户端重写 tool_call id 时的签名兜底键：name + 规范化 args。"""
-    try:
-        encoded = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    except (TypeError, ValueError):
-        encoded = str(args)
-    return f"{name}:{encoded}"
+def _signature_b64(value: Any) -> str:
+    """签名统一成 proto-JSON 需要的 base64 字符串（兼容 bytes 与 'base64:' 前缀）。"""
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, str):
+        return value[len("base64:"):] if value.startswith("base64:") else value
+    return ""
 
 
 def _label(config: dict) -> str:
@@ -194,11 +185,14 @@ def _image_part(item: dict) -> Optional[dict]:
     return {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}}
 
 
-def _convert_messages(messages: list) -> Tuple[list, str]:
-    """OpenAI chat messages → (Gemini contents, system instruction)。"""
+def _convert_messages(messages: list, session_key: str = "") -> Tuple[list, str]:
+    """OpenAI chat messages → (Gemini contents, system instruction)。
+
+    签名回放与 tool_call → function 名映射复用 messages.py 的实现，与 gemini 协议
+    （SDK 路径）保持同一套 session 语义。
+    """
     contents: list = []
     system_parts: list = []
-    tool_names: Dict[str, str] = {}
     for msg in messages:
         if not isinstance(msg, dict):
             continue
@@ -230,8 +224,6 @@ def _convert_messages(messages: list) -> Tuple[list, str]:
                 fn = call.get("function") or {}
                 name = str(fn.get("name") or "")
                 call_id = str(call.get("id") or "")
-                if call_id:
-                    tool_names[call_id] = name
                 try:
                     args = json.loads(fn.get("arguments") or "{}")
                 except (TypeError, ValueError):
@@ -239,9 +231,14 @@ def _convert_messages(messages: list) -> Tuple[list, str]:
                 part = {"functionCall": {"name": name, "args": args}}
                 if call_id:
                     part["functionCall"]["id"] = call_id
-                signature = _signature_cache.get(call_id) if call_id else None
-                if not signature:
-                    signature = _signature_cache.get(_call_signature_key(name, args))
+                signature = _signature_b64(
+                    call.get("thought_signature")
+                    or (call.get("extra_content") or {}).get("google", {}).get("thought_signature")
+                )
+                if not signature and call_id:
+                    cached = get_thought_sig_for_gemini(session_key, call_id)
+                    if cached is not None:
+                        signature = _signature_b64(cached)
                 if signature:
                     part["thoughtSignature"] = signature
                 parts.append(part)
@@ -249,7 +246,7 @@ def _convert_messages(messages: list) -> Tuple[list, str]:
                 contents.append({"role": "model", "parts": parts})
         elif role == "tool":
             call_id = str(msg.get("tool_call_id") or "")
-            name = str(msg.get("name") or tool_names.get(call_id) or "tool")
+            name = str(msg.get("name") or find_function_name_by_tool_call_id(messages, call_id) or "tool")
             raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
             try:
                 result = json.loads(raw)
@@ -259,14 +256,6 @@ def _convert_messages(messages: list) -> Tuple[list, str]:
                 result = {"result": result}
             contents.append({"role": "user", "parts": [{"functionResponse": {"name": name, "response": result}}]})
     return contents, "\n".join(system_parts)
-
-
-def _clean_schema(node: Any) -> Any:
-    if isinstance(node, dict):
-        return {key: _clean_schema(value) for key, value in node.items() if key not in _DROP_SCHEMA_KEYS}
-    if isinstance(node, list):
-        return [_clean_schema(item) for item in node]
-    return node
 
 
 def _convert_tools(tools: list) -> list:
@@ -281,7 +270,7 @@ def _convert_tools(tools: list) -> list:
         if fn.get("description"):
             decl["description"] = fn["description"]
         if fn.get("parameters"):
-            decl["parameters"] = _clean_schema(fn["parameters"])
+            decl["parameters"] = strip_gemini_forbidden_params(fn["parameters"])
         declarations.append(decl)
     return [{"functionDeclarations": declarations}] if declarations else []
 
@@ -333,7 +322,8 @@ class GeminiInternalProtocol:
             yield Event(EventKind.UPSTREAM_ERROR, err, None, {"phase": "before_emit"})
             return
 
-        contents, system_text = _convert_messages(self.messages)
+        session_key = str(config.get("_thought_sig_session_key") or self.session or "")
+        contents, system_text = _convert_messages(self.messages, session_key)
         request: dict = {"contents": contents, "sessionId": self.session or str(int(time.time() * 1000))}
         if system_text:
             request["systemInstruction"] = {"parts": [{"text": system_text}]}
@@ -413,8 +403,12 @@ class GeminiInternalProtocol:
                                 call_id = str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}")
                                 effective = signature or pending_signature
                                 if effective:
-                                    _remember_signature(call_id, effective)
-                                    _remember_signature(_call_signature_key(name, args), effective)
+                                    try:
+                                        sig_bytes = base64.b64decode(effective)
+                                    except (ValueError, TypeError):
+                                        sig_bytes = effective.encode("utf-8", "ignore")
+                                    # session_key 为空时 key 退化为 ":call_id"，同进程内仍可回放。
+                                    store_thought_sig_for_gemini(session_key, call_id, sig_bytes)
                                 yield Event(EventKind.TOOL_CALL_START,
                                             {"index": tool_index, "id": call_id, "name": name}, usage)
                                 yield Event(EventKind.TOOL_CALL_END,
