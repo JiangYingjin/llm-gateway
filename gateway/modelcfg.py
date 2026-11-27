@@ -14,7 +14,7 @@ from .settings import (
     TEXT_IMAGE, TEXT_ONLY, IMAGE_ONLY, IMAGE_OUTPUT, model_proxy,
     _pricing_dsv4f, _pricing_flash, _pricing_lite, _pricing_lite_preview,
     _pricing_glm53f, _pricing_qwen38f, _pricing_spark, _pricing_haiku,
-    _pricing_gemini_flash, _pricing_luna, _pricing_luna_fast,
+    _pricing_gemini_flash, _pricing_gemini_neon, _pricing_luna, _pricing_luna_fast,
     _pricing_terra, _pricing_terra_fast,
 )
 
@@ -24,12 +24,12 @@ ENDPOINTS: dict[str, dict] = {}
 # luna 家族：一个账号一个端点，effort 由变体覆盖，不再为每档复制条目。
 _LUNA = dict(
     model_name="gpt-6-luna", protocol="openai-responses",
-    reasoning={"effort": "medium"}, input_modalities=TEXT_IMAGE,
+    reasoning={"effort": "max"}, input_modalities=TEXT_IMAGE,
     pricing=_pricing_luna, family="luna", variants=True,
 )
 _LUNA_FAST = dict(
-    _LUNA, service_tier="priority", pricing=_pricing_luna_fast,
-    family="luna-fast",
+    _LUNA, service_tier="priority",
+    pricing=_pricing_luna_fast, family="luna-fast",
 )
 for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
     ENDPOINTS[f"{_acct}/luna"] = dict(_LUNA, channel=_acct)
@@ -104,6 +104,13 @@ ENDPOINTS["google-csjiangyj/gemini-3.8-flash:high"] = dict(
     model_name="gemini-3.8-flash-high", protocol="openai-responses", channel="cpa",
     max_tokens=65536, pricing=_pricing_gemini_flash, input_modalities=TEXT_IMAGE,
     family="gemini-3.8-flash",
+)
+# Gemini 4 Neon（2026-11-27）：CPA 目录只暴露 xhigh 档；上游按 CLI 版 UA 放行，
+# 依赖 auth 文件的 headers.User-Agent（见 docs/llm-gateway/antigravity-cliproxyapi-mihomo.md）。
+ENDPOINTS["google-csjiangyj/gemini-4-neon:xhigh"] = dict(
+    model_name="gemini-4-neon-xhigh", protocol="openai-responses", channel="cpa",
+    max_tokens=65536, pricing=_pricing_gemini_neon, input_modalities=TEXT_IMAGE,
+    family="gemini-4-neon",
 )
 
 # OpenRouter 通用模型
@@ -208,6 +215,11 @@ ALIASES: dict[str, str] = {
     "gemini-3.8-flash": "google/gemini-3.8-flash",
     "google/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash",
     "google-csjiangyj/gemini-3.8-flash": "google-csjiangyj/gemini-3.8-flash:high",
+    # Antigravity Gemini 4 Neon 链路（CPA 只有 xhigh 档）
+    "neon": "gemini-4-neon",
+    "gemini-4-neon": "google-csjiangyj/gemini-4-neon",
+    "google/gemini-4-neon": "google-csjiangyj/gemini-4-neon",
+    "google-csjiangyj/gemini-4-neon": "google-csjiangyj/gemini-4-neon:xhigh",
     # 短名
     "glmf": "glm53f",
     "qwenf": "qwen38f",

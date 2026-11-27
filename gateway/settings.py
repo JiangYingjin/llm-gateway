@@ -89,6 +89,21 @@ def _pricing_gemini_flash(in_toks, out_toks, cr=0):
     }
 
 
+def _pricing_gemini_neon(in_toks, out_toks, cr=0):
+    """Gemini 4 Neon 官方标价（$/1M token，含 thinking 输出）。
+
+    2026-11 社区实测：输入 $3、缓存读 $0.15（95% 折扣）、输出 $15，按 API 标价
+    1 倍扣费（见 ~/.agents/docs/llm-gateway/antigravity-cliproxyapi-mihomo.md）。
+    """
+    i = in_toks - cr
+    return {
+        "total_usd": 3e-6 * i + 15e-6 * out_toks + 0.15e-6 * cr,
+        "input_usd": 3e-6 * i,
+        "completion_usd": 15e-6 * out_toks,
+        "cache_read_usd": 0.15e-6 * cr,
+    }
+
+
 def _pricing_lite(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.1e-6 * i + 0.4e-6 * out_toks + 0.01e-6 * cr,
