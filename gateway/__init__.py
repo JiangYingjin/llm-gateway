@@ -11,7 +11,7 @@ from .catalogs import JCHAT_CATALOG, get_catalog
 from .chat import ChatCompletions, FailoverError
 
 # 请求级 4xx：不重试、不冷却，直接把状态码透传给客户端。
-_CLIENT_ERROR_STATUSES = frozenset({400, 404, 409, 413, 422})
+_CLIENT_ERROR_STATUSES = frozenset({400, 404, 409, 413, 422, 429})
 _STATUS_RE = re.compile(r"\((\d{3})\)")
 
 
@@ -136,13 +136,17 @@ async def chat_completions(request):
     try:
         return await cc.process()
     except FailoverError as exc:
-        status = _client_status_from_error(str(exc))
-        if status is not None:
-            return JSONResponse(
-                {"error": {"message": str(exc), "code": status}},
-                status_code=status,
-            )
-        raise
+        status = _client_status_from_error(str(exc)) or 502
+        request_id = getattr(exc, "request_id", "") or ""
+        message = str(exc)
+        if request_id:
+            message = f"{message} [request_id={request_id}]"
+        body = {"error": {"message": message, "code": status}}
+        headers = {}
+        if request_id:
+            body["request_id"] = request_id
+            headers["X-Request-Id"] = request_id
+        return JSONResponse(body, status_code=status, headers=headers)
 
 
 from .token_counter import count_tokens

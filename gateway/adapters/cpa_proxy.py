@@ -275,11 +275,21 @@ async def cpa_proxy(request: Request):
     """尽可能原样转发 ``/cpa/{path}`` 到 CPA 数据面。"""
     suffix = request.path_params.get("path", "")
     upstream_path = _cpa_upstream_path(suffix)
+    request_id = gen_request_id()
     if upstream_path is None:
-        return JSONResponse({"error": {"message": "CPA 管理面未通过 Codex 数据面暴露", "type": "invalid_request_error"}}, status_code=404)
+        return JSONResponse(
+            {
+                "error": {
+                    "message": f"CPA 管理面未通过 Codex 数据面暴露 [request_id={request_id}]",
+                    "type": "invalid_request_error",
+                },
+                "request_id": request_id,
+            },
+            status_code=404,
+            headers={"X-Request-Id": request_id},
+        )
 
     client = get_client(None, http2=False)
-    request_id = gen_request_id()
     started = time.monotonic()
     body = await request.body()
     body = _normalize_cpa_fast_mode(body)
@@ -299,7 +309,17 @@ async def cpa_proxy(request: Request):
         response = await client.send(upstream, stream=True)
     except (httpx.HTTPError, OSError) as exc:
         _record_request(model_name, request_id, started, None, {}, "error")
-        return JSONResponse({"error": {"message": f"CPA upstream unavailable: {exc}", "type": "upstream_error"}}, status_code=502)
+        return JSONResponse(
+            {
+                "error": {
+                    "message": f"CPA upstream unavailable: {exc} [request_id={request_id}]",
+                    "type": "upstream_error",
+                },
+                "request_id": request_id,
+            },
+            status_code=502,
+            headers={"X-Request-Id": request_id},
+        )
 
     headers = _downstream_headers(response)
     async def stream_body():
@@ -338,5 +358,6 @@ async def cpa_proxy(request: Request):
                 _record_request(model_name, request_id, started, ttft, usage,
                                 "ok" if completed else "error")
 
+    headers["X-Request-Id"] = request_id
     return StreamingResponse(stream_body(), status_code=response.status_code, headers=headers,
                              media_type=response.headers.get("content-type"))

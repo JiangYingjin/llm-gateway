@@ -3,9 +3,10 @@
 from __future__ import annotations
 import json
 import logging
+import re
 import time
-from starlette.responses import Response, StreamingResponse
-from ..chat import ChatCompletions
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from ..chat import ChatCompletions, FailoverError
 from ..logging.usage import gen_request_id
 from ..observability import RequestContext, RequestLifecycle
 from ..ir import (
@@ -122,6 +123,35 @@ def _native_stream_error(chunk: dict) -> str | None:
     return message or f"Responses SSE error event: {typ or status or 'unknown'}"
 
 
+def _status_from_error(message: str, default: int = 502) -> int:
+    """从上游错误文本中尽量提取 HTTP 状态；429 等应回传给客户端。"""
+    match = re.search(r"\((\d{3})\)", message or "") or re.search(
+        r"HTTP\s+(\d{3})", message or "", re.IGNORECASE
+    )
+    if match:
+        status = int(match.group(1))
+        if 400 <= status <= 599:
+            return status
+    return default
+
+
+def _request_id_error(request_id: str, message: str, status: int | None = None) -> JSONResponse:
+    """错误响应同时带 request_id 到 body/header；message 末尾也放一份供只读文本的客户端。"""
+    status = status or _status_from_error(message)
+    display_message = f"{message} [request_id={request_id}]"
+    return JSONResponse(
+        {
+            "error": {
+                "message": display_message,
+                "type": "upstream_error",
+            },
+            "request_id": request_id,
+        },
+        status_code=status,
+        headers={"X-Request-Id": request_id},
+    )
+
+
 def _native_stream_has_output(chunk: dict) -> bool:
     """判断 Responses SSE 是否已经向客户端暴露了不可安全重放的事件。
 
@@ -213,9 +243,7 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
                     generation_id=generation_id, lifecycle=lifecycle,
                     health_marked=False)
         if error:
-            return Response(error, status_code=502,
-                            media_type="text/plain; charset=utf-8",
-                            headers={"X-Request-Id": rid})
+            return _request_id_error(rid, error)
         return Response(json.dumps(response, ensure_ascii=False),
                         media_type="application/json; charset=utf-8",
                         headers={"X-Request-Id": rid})
@@ -238,8 +266,7 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
                     status="error", error=error, start=start, ttft=None, response={},
                     text_parts=[], reasoning_parts=[], tool_calls=[], lifecycle=lifecycle,
                     health_marked=False)
-        return Response(error, status_code=502, media_type="text/plain; charset=utf-8",
-                        headers={"X-Request-Id": rid})
+        return _request_id_error(rid, error)
 
     try:
         response = json.loads(content)
@@ -248,6 +275,11 @@ async def _native_nonstream(request, data, provider, config, provider_name, pres
     error = ""
     if status >= 400:
         error = f"Responses 上游 HTTP {status}"
+        if isinstance(response, dict):
+            response.setdefault("request_id", rid)
+            if isinstance(response.get("error"), dict):
+                response["error"].setdefault("request_id", rid)
+            content = json.dumps(response, ensure_ascii=False)
     _native_log(rid=rid, data=data, config=actual_config, provider_name=actual_provider_name,
                 preset=preset, upstream_url=upstream_url, payload=payload,
                 raw_events=[response] if response else [], status="error" if error else "ok",
@@ -344,12 +376,20 @@ async def _native_stream(request, data, provider, config, provider_name, preset,
         except UpstreamHTTPError as exc:
             state["status"] = "error"
             state["error"] = f"Responses 上游 HTTP {exc.status}: {exc.body[:500]}"
-            err = {"type": "error", "error": {"message": state["error"]}}
+            err = {
+                "type": "error",
+                "error": {"message": f"{state['error']} [request_id={rid}]"},
+                "request_id": rid,
+            }
             yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
         except Exception as exc:  # noqa: BLE001
             state["status"] = "error"
             state["error"] = f"Responses 上游流式请求失败：{exc}"
-            err = {"type": "error", "error": {"message": state["error"]}}
+            err = {
+                "type": "error",
+                "error": {"message": f"{state['error']} [request_id={rid}]"},
+                "request_id": rid,
+            }
             yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
         finally:
             active_config = executor.current_config or active_config
@@ -522,7 +562,20 @@ async def _compat_openai_responses(request, data: dict | None = None, session: s
         for diagnostic in encoded.diagnostics
         if diagnostic.severity in {"warning", "error"}
     ]
-    result = await cc.process()
+    try:
+        result = await cc.process()
+    except FailoverError as exc:
+        request_id = getattr(exc, "request_id", "") or ""
+        status = _status_from_error(str(exc))
+        message = str(exc)
+        if request_id:
+            message = f"{message} [request_id={request_id}]"
+        body = {"error": {"message": message, "code": status}}
+        headers = {}
+        if request_id:
+            body["request_id"] = request_id
+            headers["X-Request-Id"] = request_id
+        return JSONResponse(body, status_code=status, headers=headers)
     if not stream:
         return _nonstream(result, data)
     return _stream(result, model)
@@ -533,9 +586,16 @@ def _convert_input(items):
     return request_to_chat(request).body["messages"]
 
 
+def _copy_request_id(src, dst):
+    request_id = (getattr(src, "headers", {}) or {}).get("X-Request-Id")
+    if request_id:
+        dst.headers["X-Request-Id"] = request_id
+    return dst
+
+
 def _nonstream(resp, orig_data):
-    return encode_nonstream_response(resp, orig_data)
+    return _copy_request_id(resp, encode_nonstream_response(resp, orig_data))
 
 
 def _stream(resp, model: str = "unknown"):
-    return encode_stream_response(resp, model)
+    return _copy_request_id(resp, encode_stream_response(resp, model))
