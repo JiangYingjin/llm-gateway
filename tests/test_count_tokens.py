@@ -1,8 +1,18 @@
 import asyncio
 import json
 
-from gateway.token_counter import count_tokens
+import pytest
+
+from gateway.token_counter import _openai_to_anthropic, count_tokens
 from gateway.token_estimation import estimate_messages_tokens
+
+
+@pytest.fixture(autouse=True)
+def _no_upstream(monkeypatch):
+    """单测不访问 DeepSeek；需要上游行为的用例自行覆盖。"""
+    async def _none(payload):
+        return None
+    monkeypatch.setattr("gateway.token_counter.count_anthropic_tokens", _none)
 
 
 class FakeRequest:
@@ -77,3 +87,42 @@ def test_count_tokens_rejects_get():
     response = asyncio.run(count_tokens(request))
 
     assert response.status_code == 405
+
+
+def test_count_tokens_uses_deepseek_upstream(monkeypatch):
+    seen = {}
+
+    async def _upstream(payload):
+        seen.update(payload)
+        return 123
+
+    monkeypatch.setattr("gateway.token_counter.count_anthropic_tokens", _upstream)
+    request = FakeRequest(json.dumps({
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "你好"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1n"}},
+        ]}],
+    }))
+
+    payload = json.loads(asyncio.run(count_tokens(request)).body)
+
+    assert payload["total_tokens"] == 123
+    assert payload["model"] == "ds/flash"
+    assert seen["model"] == "ds/flash"
+    blocks = seen["messages"][0]["content"]
+    assert blocks[0] == {"type": "text", "text": "你好"}
+    assert blocks[1]["source"] == {
+        "type": "base64", "media_type": "image/png", "data": "aW1n"}
+
+
+def test_openai_to_anthropic_carries_model_for_family_dispatch():
+    explicit = _openai_to_anthropic({
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    default = _openai_to_anthropic({
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+
+    assert explicit["model"] == "gpt-4o"
+    assert default["model"] == "ds/flash"

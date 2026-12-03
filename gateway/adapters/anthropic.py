@@ -3,6 +3,7 @@
 import json, logging
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from ..chat import ChatCompletions
+from ..deepseek_count import count_anthropic_tokens
 from ..token_estimation import estimate_messages_tokens
 
 logger = logging.getLogger(__name__)
@@ -264,8 +265,11 @@ async def anthropic_count_tokens(request):
             {"type": "error", "error": {"message": "Invalid JSON"}}, status_code=400
         )
     try:
-        messages = _anthropic_messages_for_gemini(data)
-        total = estimate_messages_tokens(messages, data.get("model", ""))
+        # DeepSeek 族优先走官方 Anthropic count_tokens；其余模型或上游失败回退本地估算。
+        total = await count_anthropic_tokens(data)
+        if total is None:
+            messages = _anthropic_messages_for_gemini(data)
+            total = estimate_messages_tokens(messages, data.get("model", ""))
         return JSONResponse({"input_tokens": total})
     except Exception as e:
         logger.warning("anthropic count_tokens failed: %s", e, exc_info=True)

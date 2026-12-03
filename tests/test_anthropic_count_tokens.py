@@ -2,7 +2,17 @@ import asyncio
 import json
 from unittest.mock import patch
 
+import pytest
+
 from gateway.adapters.anthropic import anthropic_count_tokens
+
+
+@pytest.fixture(autouse=True)
+def _no_upstream(monkeypatch):
+    """单测不访问 DeepSeek；需要上游行为的用例自行覆盖。"""
+    async def _none(payload):
+        return None
+    monkeypatch.setattr("gateway.adapters.anthropic.count_anthropic_tokens", _none)
 
 
 class FakeRequest:
@@ -83,3 +93,17 @@ def test_anthropic_count_tokens_reports_estimator_failure():
 
     assert response.status_code == 500
     assert json.loads(response.body)["error"]["message"] == "词元计数失败"
+
+
+def test_anthropic_count_tokens_prefers_deepseek_upstream(monkeypatch):
+    async def _upstream(payload):
+        assert payload["model"] == "claude-sonnet"
+        return 42
+
+    monkeypatch.setattr(
+        "gateway.adapters.anthropic.count_anthropic_tokens", _upstream)
+    response = asyncio.run(anthropic_count_tokens(
+        FakeRequest(_body([{"role": "user", "content": "hello"}]))))
+
+    assert response.status_code == 200
+    assert json.loads(response.body)["input_tokens"] == 42
