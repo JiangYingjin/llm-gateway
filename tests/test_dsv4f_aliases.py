@@ -94,5 +94,5 @@ def test_provider_endpoint_pins_only_and_uses_endpoint_cap():
 def test_or_view_projects_dsf_openrouter_endpoints():
     """or/dsf 是 dsf 的投影：只保留 OpenRouter 端点，顺序不变。"""
     assert MODEL_CONFIGS["or/dsf"]["candidates"] == [
-        "or-ali/dsf", "or-pearl/dsf", "or-di/dsf",
+        "or-ali/dsf", "or-di/dsf", "or-pareto/dsf",
     ]

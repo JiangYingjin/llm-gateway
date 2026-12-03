@@ -54,7 +54,7 @@ for _acct in ("codex-current", "codex-jyjcx", "codex-zdevin"):
     ENDPOINTS[f"{_acct}/terra"] = dict(_TERRA, channel=_acct)
     ENDPOINTS[f"{_acct}/terra-fast"] = dict(_TERRA_FAST, channel=_acct)
 
-# DeepSeek V4.1 Flash：dsf 主路由的五个 OR 叶子。OpenRouter 的五家 provider 是内部端点。
+# DeepSeek V4.1 Flash：dsf 主路由的五个 OR 叶子。OpenRouter 的各家 provider 是内部端点。
 _DSF = dict(
     model_name="deepseek/deepseek-v4.1-flash-1017",
     protocol="openai-chat-completions", _responses_protocol="openai-chat-completions",
@@ -62,10 +62,14 @@ _DSF = dict(
     input_modalities=TEXT_IMAGE, pricing=_pricing_dsv4f,
     family="dsf", variants=True, internal=True,
 )
-ENDPOINTS["or-ant/dsf"] = dict(_DSF, provider_order=["antdigital/fp8"], max_tokens=393216)
-ENDPOINTS["or-pearl/dsf"] = dict(_DSF, provider_order=["pearl-research/fp8"], max_tokens=943718)
+# Pearl：fp8 档已从 OpenRouter 下线（2026-12-03 实测 404），仅存 fp4，故改钉 fp4；
+# 不占路由位，保留端点供按名调用。
+ENDPOINTS["or-pearl/dsf"] = dict(_DSF, provider_order=["pearl-research/fp4"], max_tokens=943718)
 ENDPOINTS["or-di/dsf"] = dict(_DSF, provider_order=["deepinfra/fp8"], max_tokens=393216)
 ENDPOINTS["or-pi/dsf"] = dict(_DSF, provider="primeintellect", max_tokens=131072)
+# Pareto Inference：与 Pearl/DI 同构，钉 fp8 量化档。上游实测 $0.075/$0.3 每 M token，
+# 约为 Prime Intellect 的 1/4；max_completion_tokens 与 PI 同为 131072。
+ENDPOINTS["or-pareto/dsf"] = dict(_DSF, provider_order=["pareto-inference/fp8"], max_tokens=131072)
 ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
 ENDPOINTS["ds/flash"] = dict(
     model_name="deepseek-flash", protocol="openai-responses", channel="deepseek",
@@ -189,9 +193,12 @@ ROUTES: dict[str, dict] = {
         # 端点下线（路由到它直接 "No endpoints found"），PI 二次涨价至 ¥8.59/亿。
         # 用户选择全天 Ali（速度优先：实测整轮 3.36s，次优 Pearl 5.19s / DI 5.38s）；
         # Pearl、DI 作兜底，去掉死端点 or-ant 与最贵档 or-pi。
+        # 2026-12-03：Pearl 的 fp8 档已下线（404），antdigital 上游整体移除（or-ant 端点删除）。
+        # 新兜底链为 DI → Pareto；实测代码任务三轮均值 Ali 2.4s / DI 2.6s / Pareto 4.0s，
+        # 三家输出等价。Pareto 价格 $0.075/$0.3 per M，与 DI 持平、约为 Ali 的 40%。
         "schedule": {
-            "_default":    ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf", "ds/flash"],
-            "22:00-08:00": ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf", "ds/flash"],
+            "_default":    ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"],
+            "22:00-08:00": ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"],
         },
         "variants": True,
     },

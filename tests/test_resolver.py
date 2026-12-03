@@ -23,8 +23,8 @@ def _at(hhmm: str) -> float:
 def test_dsf_order_follows_time_window():
     day = resolver.resolve("dsf", now=_at("12:00"))
     night = resolver.resolve("dsf", now=_at("23:00"))
-    # 2026-11-27：用户选择全天 Ali（速度优先）；antdigital 下线、PI 最贵，均已移出顺序。
-    expected = ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf", "ds/flash"]
+    # 2026-12-03：全天 Ali 主力；Pearl fp8 下线、antdigital 移除，兜底改为 DI → Pareto。
+    expected = ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"]
     assert [c["_leaf_model"] for c in day] == expected
     assert [c["_leaf_model"] for c in night] == expected
 
@@ -32,7 +32,7 @@ def test_dsf_order_follows_time_window():
 def test_or_view_is_projection_of_dsf():
     day = resolver.resolve("or/dsf", now=_at("12:00"))
     night = resolver.resolve("or/dsf", now=_at("23:00"))
-    expected = ["or-ali/dsf", "or-pearl/dsf", "or-di/dsf"]
+    expected = ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf"]
     assert [c["_leaf_model"] for c in day] == expected
     assert [c["_leaf_model"] for c in night] == expected
 
@@ -57,11 +57,11 @@ def test_provider_endpoint_pins_only():
 def test_health_skips_only_the_cooling_endpoint(monkeypatch):
     monkeypatch.setattr(
         uh, "is_endpoint_healthy",
-        lambda ep, *a, **k: ep != "or-pearl/dsf",
+        lambda ep, *a, **k: ep != "or-di/dsf",
     )
     plan = resolver.resolve("dsf", now=_at("12:00"))
     assert [c["_leaf_model"] for c in plan] == [
-        "or-ali/dsf", "or-di/dsf", "ds/flash",
+        "or-ali/dsf", "or-pareto/dsf", "ds/flash",
     ]
 
 
