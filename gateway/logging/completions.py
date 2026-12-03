@@ -1,5 +1,5 @@
 """Write chat completion logs to MongoDB."""
-import json, logging, threading, time
+import copy, json, logging, threading, time
 from ..db import mongo_db
 from ..settings import CHAT_COMPLETIONS_LOG_MONGO
 
@@ -136,7 +136,8 @@ def _write(request_id, model, request_body, response_content, response_reasoning
            response_tool_calls, response_images, elapsed, ttft, status,
            provider, preset, user_id, error_message, generation_id, leaf_model="",
            requested_protocol="", leaf_protocol="", conversion_mode="native",
-           conversion_loss=None, upstream_provider="", route_reason=""):
+           conversion_loss=None, upstream_provider="", route_reason="", attempts=None,
+           failover_count=0, termination="", transport="", client_surface=""):
     if not CHAT_COMPLETIONS_LOG_MONGO:
         return
     try:
@@ -165,8 +166,19 @@ def _write(request_id, model, request_body, response_content, response_reasoning
             "leaf_protocol": leaf_protocol or provider or None,
             "conversion_mode": conversion_mode or "native",
             "conversion_loss": list(conversion_loss or []),
+            "attempts_recorded": attempts is not None,
+            "failover_count": int(failover_count or 0),
             "created_at": time.time(),
         }
+        if attempts and (len(attempts) > 1 or failover_count):
+            # 仅多 attempt 时存完整链路；单次请求由查询端合成一条摘要，控制日常文档体积。
+            doc["attempts"] = attempts
+        if termination:
+            doc["termination"] = termination
+        if transport:
+            doc["transport"] = transport
+        if client_surface:
+            doc["client_surface"] = client_surface
         if error_message:
             doc["error_message"] = error_message
         col.insert_one(doc)
@@ -179,11 +191,15 @@ def write_async(request_id="", model="", request_body=None, response_content="",
                 elapsed=0.0, ttft=None, status="ok", provider="", preset="",
                 user_id=None, error_message=None, generation_id=None, leaf_model="",
                 requested_protocol="", leaf_protocol="", conversion_mode="native",
-                conversion_loss=None, upstream_provider="", route_reason=""):
+                conversion_loss=None, upstream_provider="", route_reason="", attempts=None,
+                failover_count=0, termination="", transport="", client_surface=""):
+    # 先拷贝：日志在后台线程写，调用方的生命周期对象随后可能被复用或释放。
+    attempts_snapshot = copy.deepcopy(attempts) if attempts is not None else None
     threading.Thread(target=_write, args=(request_id, model, request_body, response_content,
                                            response_reasoning, response_usage, response_tool_calls,
                                            response_images, elapsed, ttft, status,
                                            provider, preset, user_id, error_message, generation_id, leaf_model,
                                            requested_protocol, leaf_protocol, conversion_mode, conversion_loss,
-                                           upstream_provider, route_reason),
+                                           upstream_provider, route_reason, attempts_snapshot,
+                                           failover_count, termination, transport, client_surface),
                      daemon=True).start()

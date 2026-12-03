@@ -192,6 +192,11 @@ def record_native_response(
         leaf_protocol=lifecycle.ctx.leaf_protocol,
         conversion_mode=lifecycle.ctx.conversion_mode,
         conversion_loss=lifecycle.ctx.conversion_loss,
+        attempts=lifecycle.snapshot_attempts(),
+        failover_count=lifecycle.ctx.failover_count,
+        termination=lifecycle.ctx.termination,
+        transport=lifecycle.ctx.transport,
+        client_surface=lifecycle.ctx.client_surface,
     )
     stream_log(
         "openai-responses-native",

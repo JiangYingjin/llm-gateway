@@ -42,6 +42,85 @@ def test_request_lifecycle_records_explicit_conversion_metadata():
     assert ctx.attempt_history[0]["conversion_loss"] == ["reasoning_downgrade"]
 
 
+def test_request_lifecycle_snapshot_is_independent():
+    lifecycle = RequestLifecycle(RequestContext(request_id="req-snap"))
+    lifecycle.begin_attempt({"_leaf_model": "first", "channel": "a"})
+    lifecycle.failover("retryable: HTTP 500", {"_leaf_model": "second", "channel": "b"})
+    lifecycle.finish(status="ok")
+
+    snapshot = lifecycle.snapshot_attempts()
+    snapshot[0]["status"] = "mutated"
+
+    assert lifecycle.ctx.attempt_history[0]["status"] == "failover"
+    assert snapshot is not lifecycle.ctx.attempt_history
+
+
+def test_chat_log_persists_attempt_metadata(monkeypatch):
+    from gateway.logging import completions
+
+    inserted = []
+
+    class _Collection:
+        def insert_one(self, doc):
+            inserted.append(doc)
+
+    class _DB(dict):
+        def __getitem__(self, key):
+            return _Collection()
+
+    monkeypatch.setattr(completions, "CHAT_COMPLETIONS_LOG_MONGO", True)
+    monkeypatch.setattr(completions, "mongo_db", lambda _name: _DB())
+
+    attempts = [
+        {"attempt": 1, "leaf_model": "first", "status": "failover", "error": "HTTP 500"},
+        {"attempt": 2, "leaf_model": "second", "status": "ok", "error": ""},
+    ]
+    completions._write(
+        "rid-attempts", "demo", {"messages": [{"role": "user", "content": "hi"}]},
+        "ok", "", {"prompt_tokens": 1, "completion_tokens": 1}, None, None,
+        1.0, 0.1, "ok", "openai-chat-completions", "", None, None, None, "",
+        attempts=attempts, failover_count=1, termination="completed",
+        transport="sse", client_surface="chat",
+    )
+
+    doc = inserted[0]
+    assert doc["attempts_recorded"] is True
+    assert doc["failover_count"] == 1
+    assert [item["leaf_model"] for item in doc["attempts"]] == ["first", "second"]
+    assert doc["termination"] == "completed"
+    assert doc["transport"] == "sse"
+    assert doc["client_surface"] == "chat"
+
+
+def test_chat_log_omits_single_attempt_array(monkeypatch):
+    from gateway.logging import completions
+
+    inserted = []
+
+    class _Collection:
+        def insert_one(self, doc):
+            inserted.append(doc)
+
+    class _DB(dict):
+        def __getitem__(self, key):
+            return _Collection()
+
+    monkeypatch.setattr(completions, "CHAT_COMPLETIONS_LOG_MONGO", True)
+    monkeypatch.setattr(completions, "mongo_db", lambda _name: _DB())
+
+    completions._write(
+        "rid-single", "demo", {"messages": []}, "", "", None, None, None,
+        1.0, None, "ok", "openai-chat-completions", "", None, None, None, "",
+        attempts=[{"attempt": 1, "leaf_model": "only", "status": "ok"}],
+        failover_count=0,
+    )
+
+    doc = inserted[0]
+    assert doc["attempts_recorded"] is True
+    assert doc["failover_count"] == 0
+    assert "attempts" not in doc
+
+
 def test_request_lifecycle_observes_events_and_finish_is_idempotent():
     lifecycle = RequestLifecycle(RequestContext(request_id="req-2"))
     lifecycle.begin_attempt({"_leaf_model": "demo", "channel": "a"}, protocol="chat")

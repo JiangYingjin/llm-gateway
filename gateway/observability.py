@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -191,6 +192,10 @@ class RequestLifecycle:
         self._current_attempt["status"] = status
         self._current_attempt["error"] = error
         self._current_attempt["ended_at"] = time.time()
+
+    def snapshot_attempts(self) -> list[dict]:
+        """返回 attempt 历史的独立副本，供异步日志线程安全持有。"""
+        return copy.deepcopy(self.ctx.attempt_history)
 
 
 def record_metric(ctx: RequestContext) -> None:
