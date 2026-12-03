@@ -124,6 +124,18 @@ def _pricing_haiku(in_toks, out_toks, cr=0, cache_write_tokens=0):
             "cache_read_usd": cache_read_usd, "cache_write_usd": write_rate * 1e-6 * cw}
 
 
+def _pricing_claude_sonnet(in_toks, out_toks, cr=0):
+    """Claude Sonnet 5.5 官方价：$2/M 输入、$10/M 输出、$0.10/M 缓存读。"""
+    cr = min(max(int(cr or 0), 0), max(int(in_toks or 0), 0))
+    uncached = max(int(in_toks or 0) - cr, 0)
+    input_usd = 2e-6 * uncached
+    cache_read_usd = 0.10e-6 * cr
+    completion_usd = 10e-6 * max(int(out_toks or 0), 0)
+    return {"total_usd": input_usd + cache_read_usd + completion_usd,
+            "input_usd": input_usd, "completion_usd": completion_usd,
+            "cache_read_usd": cache_read_usd}
+
+
 def _pricing_lite_preview(in_toks, out_toks, cr=0):
     i = in_toks - cr
     return {"total_usd": 0.3e-6 * i + 2.5e-6 * out_toks + 0.03e-6 * cr,
