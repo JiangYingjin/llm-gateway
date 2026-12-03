@@ -9,7 +9,7 @@ from ..settings import (OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_REFE
 from ..messages import build_openai_compatible_messages, strip_openai_tools_for_gemini_compat, filter_openai_compatible_tools
 from .openai_chat_stream import usage_from_chunk, parse_delta_chunks, emit_done_tool_calls
 from ..events import Event, EventKind, chunk_to_event
-from .base import stream_log
+from .base import stream_log, StreamInterrupted
 from .transport import SSETransport, TransportRequest, UpstreamHTTPError
 from .channel import resolve_channel
 
@@ -117,6 +117,7 @@ class OpenAIChatProtocol:
             stream_log(_label(config), config, model_name, upstream_url, payload,
                        status_code=status_code, raw_events=raw_events, error_message=err_msg)
 
+        emitted = False
         try:
             async for chunk in transport.stream(
                 request, on_raw_chunk=lambda c: raw_events.append(c),
@@ -131,6 +132,7 @@ class OpenAIChatProtocol:
                     parse_delta_chunks(choices[0].get("delta") or {}, tool_calls_accumulator, usage,
                                        lambda v, t, u: collected.append((v, t, u)))
                     for v, t, u in collected:
+                        emitted = True
                         yield chunk_to_event(v, t, u)
         except UpstreamHTTPError as e:
             # HTTP 非 200（before_emit）→ UPSTREAM_ERROR，由消费端 failover
@@ -143,6 +145,18 @@ class OpenAIChatProtocol:
                        error_message=err_msg)
             yield Event(EventKind.UPSTREAM_ERROR, err_msg, None, {"phase": "before_emit"})
             return
+        except StreamInterrupted as e:
+            # 流中读失败（上游/代理中途断开）：base.aiter_sse_json 已包装为非 httpx 异常，
+            # 必须在 httpx 元组之前单独捕获，否则会漏到兜底分支被吞成 200 文本提示
+            # （2026-12-04 前 reqlog 全记 ok，监控看不到中断）。
+            # 未输出 → 直接冒出，executor 自动 failover 到下一候选端点；
+            # 已输出 → 保留原有「请重试」提示，再冒出由 executor 记 error。
+            logger.warning("%s 流式响应异常: %s", _label(config), e)
+            _write_log(str(e))
+            if emitted:
+                usage = usage_from_chunk(last_chunk, config)
+                yield Event(EventKind.TEXT_DELTA, "流式响应被远程中断，请重试。", usage)
+            raise
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
                 httpx.RemoteProtocolError):
             # 建连失败（SSETransport 重试耗尽）→ 保持原行为冒出（gen 记录 error）
