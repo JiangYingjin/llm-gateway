@@ -33,8 +33,9 @@ def check(name, cond, detail=""):
 provider, cfg, pn, preset, _ = route("luna")
 check("luna 候选叶子", cfg.get("candidates") == ["codex-jyjcx/luna", "or/luna"],
       f"candidates={cfg.get('candidates')}")
-check("luna 默认叶子配置", cfg.get("_leaf_model") in MODEL_CONFIGS["luna"]["candidates"],
-      f"preset={preset} leaf={cfg.get('_leaf_model')}")
+check("luna 默认叶子配置为 max", cfg.get("_leaf_model") in MODEL_CONFIGS["luna"]["candidates"]
+      and cfg.get("reasoning", {}).get("effort") == "max",
+      f"preset={preset} leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')}")
 
 provider, cfg, pn, preset, _ = route("luna:minimal")
 check("GPT-6 Luna legacy minimal 映射为 low",
@@ -104,19 +105,25 @@ check("codex-cpa/luna 使用通用 CPA 通道",
       f"leaf={cfg.get('_leaf_model')} channel={cfg.get('channel')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna")
-check("codex/luna → 普通 Luna 叶子",
-      cfg.get("_leaf_model") == "codex-current/luna" and "service_tier" not in cfg,
-      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+check("codex/luna → 普通 Luna max 叶子",
+      cfg.get("_leaf_model") == "codex-current/luna"
+      and cfg.get("reasoning", {}).get("effort") == "max"
+      and "service_tier" not in cfg,
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("codex/luna-fast")
-check("codex/luna-fast → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-current/luna-fast" and cfg.get("service_tier") == "priority",
-      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+check("codex/luna-fast → Fast max 叶子",
+      cfg.get("_leaf_model") == "codex-current/luna-fast"
+      and cfg.get("service_tier") == "priority"
+      and cfg.get("reasoning", {}).get("effort") == "max",
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("luna-fast")
-check("luna-fast 别名 → Fast 叶子",
-      cfg.get("_leaf_model") == "codex-current/luna-fast" and cfg.get("service_tier") == "priority",
-      f"leaf={cfg.get('_leaf_model')} service_tier={cfg.get('service_tier')}")
+check("luna-fast 别名 → Fast max 叶子",
+      cfg.get("_leaf_model") == "codex-current/luna-fast"
+      and cfg.get("service_tier") == "priority"
+      and cfg.get("reasoning", {}).get("effort") == "max",
+      f"leaf={cfg.get('_leaf_model')} reasoning={cfg.get('reasoning')} service_tier={cfg.get('service_tier')}")
 
 provider, cfg, pn, preset, _ = route("luna-fast:high")
 check("luna-fast:high → Fast 高推理叶子",
