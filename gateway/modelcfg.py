@@ -70,6 +70,10 @@ ENDPOINTS["or-pi/dsf"] = dict(_DSF, provider="primeintellect", max_tokens=131072
 # Pareto Inference：与 Pearl/DI 同构，钉 fp8 量化档。上游实测 $0.075/$0.3 每 M token，
 # 约为 Prime Intellect 的 1/4；max_completion_tokens 与 PI 同为 131072。
 ENDPOINTS["or-pareto/dsf"] = dict(_DSF, provider_order=["pareto-inference/fp8"], max_tokens=131072)
+# Particle AI（2026-12-04）：OpenRouter tag `particle-ai/us`，标准档（非 flex/priority），
+# $0.05/$0.9 每 M token、cache read $0.003/M，上下文 1M、max_completion 943718。
+# 仅注册端点、不进 dsf 主链，供按名调用与后续实测。
+ENDPOINTS["or-particle/dsf"] = dict(_DSF, provider_order=["particle-ai/us"], max_tokens=943718)
 ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
 ENDPOINTS["ds/flash"] = dict(
     model_name="deepseek-flash", protocol="openai-responses", channel="deepseek",
