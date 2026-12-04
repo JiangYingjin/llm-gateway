@@ -78,6 +78,10 @@ ENDPOINTS["or-particle/dsf"] = dict(_DSF, provider_order=["particle-ai/us"], max
 # 平台分位综合分第一（TTFT p90 0.92s / TPS p90 95，¥4.96/亿重放），但尚无生产样本；
 # 仅注册端点供按名调用与后续灰度，暂不进主链。
 ENDPOINTS["or-dw/dsf"] = dict(_DSF, provider_order=["doubleword/fp8"], max_tokens=393216)
+# Cohere（2026-12-05）：OR tag `cohere/fp8`，$0.045/$0.27、cache read $0.0025/M，
+# 1M ctx、max_completion 384k；280k 探针 3.27s/223、缓存 2/3。先作为 bg 后台链首位，
+# 按 500 条生产样本验收缓存与稳定性后再决定是否升入交互链。
+ENDPOINTS["or-cohere/dsf"] = dict(_DSF, provider_order=["cohere/fp8"], max_tokens=384000)
 ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
 ENDPOINTS["ds/flash"] = dict(
     model_name="deepseek-flash", protocol="openai-responses", channel="deepseek",
@@ -217,6 +221,16 @@ ROUTES: dict[str, dict] = {
     },
     # or/dsf 是投影：取 dsf 当前槽位的 OpenRouter 端点，保持原顺序。
     "or/dsf": {"derived_from": "dsf", "where": {"channel": "openrouter"}},
+    # bg（2026-12-05）：后台长任务专用入口，与前台 main/dsf 分离。
+    # 目标是最低成本而非首字延迟：Cohere 打头（¥2.73/亿），DI 与 Ali 逐级兜底。
+    # 不按时段切：长任务常跨时段，固定 provider 才能保住前缀缓存。
+    # 阶段 2：Cohere 通过 500 条生产样本验收（成功率 ≥99%、缓存 ≥95%）后再决定是否调整。
+    "bg": {
+        "schedule": {
+            "_default": ["or-cohere/dsf", "or-di/dsf", "or-ali/dsf", "ds/flash"],
+        },
+        "variants": True,
+    },
     "luna": {"schedule": {"_default": ["codex-jyjcx/luna", "or/luna"]}, "variants": True},
     "codex/luna": {"schedule": {"_default": ["codex-current/luna"]}, "variants": True},
     "codex/luna-fast": {"schedule": {"_default": ["codex-current/luna-fast"]}, "variants": True},
@@ -296,7 +310,7 @@ ALIASES: dict[str, str] = {
 
 # Codex 面可切换模型白名单（`/codex/models`）。变体名由 resolver 解析，不需要单独建节点。
 CODEX_MODEL_SLUGS = [
-    "main", "dsv4f", "dsv4f:none", "dsv4f:max",
+    "main", "bg", "dsv4f", "dsv4f:none", "dsv4f:max",
     "glm53f", "qwen38f", "ling", "spark", "flash", "gemini-flash",
     "luna:none", "luna:low", "luna:medium", "luna:high", "luna:xhigh", "luna:max",
     "luna-fast:none", "luna-fast:low", "luna-fast:medium", "luna-fast:high",
