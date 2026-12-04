@@ -74,6 +74,10 @@ ENDPOINTS["or-pareto/dsf"] = dict(_DSF, provider_order=["pareto-inference/fp8"],
 # $0.05/$0.9 每 M token、cache read $0.003/M，上下文 1M、max_completion 943718。
 # 仅注册端点、不进 dsf 主链，供按名调用与后续实测。
 ENDPOINTS["or-particle/dsf"] = dict(_DSF, provider_order=["particle-ai/us"], max_tokens=943718)
+# DoubleWord（2026-12-05）：OpenRouter tag `doubleword/fp8`，$0.15/$0.6、cache read $0.003/M，
+# 平台分位综合分第一（TTFT p90 0.92s / TPS p90 95，¥4.96/亿重放），但尚无生产样本；
+# 仅注册端点供按名调用与后续灰度，暂不进主链。
+ENDPOINTS["or-dw/dsf"] = dict(_DSF, provider_order=["doubleword/fp8"], max_tokens=393216)
 ENDPOINTS["or-ali/dsf"] = dict(_DSF, provider="alibaba", max_tokens=393216)
 ENDPOINTS["ds/flash"] = dict(
     model_name="deepseek-flash", protocol="openai-responses", channel="deepseek",
@@ -200,9 +204,14 @@ ROUTES: dict[str, dict] = {
         # 2026-12-03：Pearl 的 fp8 档已下线（404），antdigital 上游整体移除（or-ant 端点删除）。
         # 新兜底链为 DI → Pareto；实测代码任务三轮均值 Ali 2.4s / DI 2.6s / Pareto 4.0s，
         # 三家输出等价。Pareto 价格 $0.075/$0.3 per M，与 DI 持平、约为 Ali 的 40%。
+        # 2026-12-05：按 Ali 峰谷与自有流量分布（峰 56%/谷 44%）分时段：
+        #   白天 08:00–22:00（Ali 峰价 ≈¥6.0/亿）→ Particle 标准档打头（≈¥4.5/亿、TPS 559），
+        #     Ali 第 2 兜底（已积累 2.4 万条）；夜间 22:00–08:00（Ali 谷价 ≈¥3.0/亿）→ Ali 打头，
+        #     Particle 第 2（仅快 0.35s/请求但贵 51%）；DI 保留第 3 位低价兜底。
+        # 依据：docs/llm/upstream-selection/2026-12-05-percentile-ranking-and-dual-win-upstreams.md
         "schedule": {
-            "_default":    ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"],
-            "22:00-08:00": ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"],
+            "_default":    ["or-particle/dsf", "or-ali/dsf", "or-di/dsf", "ds/flash"],
+            "22:00-08:00": ["or-ali/dsf", "or-particle/dsf", "or-di/dsf", "ds/flash"],
         },
         "variants": True,
     },
