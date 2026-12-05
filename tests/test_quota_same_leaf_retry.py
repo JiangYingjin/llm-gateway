@@ -10,6 +10,7 @@
 import asyncio
 import sys
 
+import pytest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,17 +18,23 @@ import gateway.request_executor as re_mod
 from gateway.request_executor import RequestExecutor, SAME_LEAF_QUOTA_RETRIES
 from gateway.events import Event, EventKind
 
-# 避免副作用：不写上游健康状态；不真等退避
-re_mod.up_mark_failure = lambda *a, **k: None
-re_mod.up_mark_success = lambda *a, **k: None
 _real_sleep = asyncio.sleep
 
 
-async def _fast_sleep(_delay):
-    await _real_sleep(0)
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch):
+    """避免副作用：不写上游健康状态；不真等退避。
 
+    必须用 fixture + monkeypatch 作用域内替换：直接改 asyncio.sleep 会污染
+    同进程内后续测试（曾导致 transport first-event 计时用例在全量运行时失败）。
+    """
+    monkeypatch.setattr(re_mod, "up_mark_failure", lambda *a, **k: None)
+    monkeypatch.setattr(re_mod, "up_mark_success", lambda *a, **k: None)
 
-re_mod.asyncio.sleep = _fast_sleep
+    async def _fast_sleep(_delay):
+        await _real_sleep(0)
+
+    monkeypatch.setattr(re_mod.asyncio, "sleep", _fast_sleep)
 
 ERR_429 = 'openai-responses API error (429): {"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED"}}'
 ERR_500 = "openai-chat-completions API error (500): upstream exploded"

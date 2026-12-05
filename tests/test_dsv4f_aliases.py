@@ -51,7 +51,7 @@ def test_namespaced_alias_routes_to_the_same_leaf(alias, channel):
     _, config, _, _, _ = route(alias)
 
     assert config["_leaf_model"] in (
-        "or-ali/dsf", "or-pearl/dsf", "or-di/dsf",
+        "or-particle/dsf", "or-ali/dsf", "or-di/dsf",
     )
     assert config["channel"] == channel
     assert config["pricing"] is MODEL_CONFIGS[config["_leaf_model"]]["pricing"]
@@ -94,5 +94,5 @@ def test_provider_endpoint_pins_only_and_uses_endpoint_cap():
 def test_or_view_projects_dsf_openrouter_endpoints():
     """or/dsf 是 dsf 的投影：只保留 OpenRouter 端点，顺序不变。"""
     assert MODEL_CONFIGS["or/dsf"]["candidates"] == [
-        "or-ali/dsf", "or-di/dsf", "or-pareto/dsf",
+        "or-particle/dsf", "or-ali/dsf", "or-di/dsf",
     ]

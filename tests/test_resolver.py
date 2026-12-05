@@ -23,18 +23,20 @@ def _at(hhmm: str) -> float:
 def test_dsf_order_follows_time_window():
     day = resolver.resolve("dsf", now=_at("12:00"))
     night = resolver.resolve("dsf", now=_at("23:00"))
-    # 2026-12-03：全天 Ali 主力；Pearl fp8 下线、antdigital 移除，兜底改为 DI → Pareto。
-    expected = ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf", "ds/flash"]
-    assert [c["_leaf_model"] for c in day] == expected
-    assert [c["_leaf_model"] for c in night] == expected
+    # 2026-12-05：分时段；白天 Particle 打头，夜间 Ali 打头，DI 兜底，Pareto 下线。
+    day_expected = ["or-particle/dsf", "or-ali/dsf", "or-di/dsf", "ds/flash"]
+    night_expected = ["or-ali/dsf", "or-particle/dsf", "or-di/dsf", "ds/flash"]
+    assert [c["_leaf_model"] for c in day] == day_expected
+    assert [c["_leaf_model"] for c in night] == night_expected
 
 
 def test_or_view_is_projection_of_dsf():
     day = resolver.resolve("or/dsf", now=_at("12:00"))
     night = resolver.resolve("or/dsf", now=_at("23:00"))
-    expected = ["or-ali/dsf", "or-di/dsf", "or-pareto/dsf"]
-    assert [c["_leaf_model"] for c in day] == expected
-    assert [c["_leaf_model"] for c in night] == expected
+    day_expected = ["or-particle/dsf", "or-ali/dsf", "or-di/dsf"]
+    night_expected = ["or-ali/dsf", "or-particle/dsf", "or-di/dsf"]
+    assert [c["_leaf_model"] for c in day] == day_expected
+    assert [c["_leaf_model"] for c in night] == night_expected
 
 
 def test_variant_is_overlay_not_a_node():
@@ -61,7 +63,7 @@ def test_health_skips_only_the_cooling_endpoint(monkeypatch):
     )
     plan = resolver.resolve("dsf", now=_at("12:00"))
     assert [c["_leaf_model"] for c in plan] == [
-        "or-ali/dsf", "or-pareto/dsf", "ds/flash",
+        "or-particle/dsf", "or-ali/dsf", "ds/flash",
     ]
 
 

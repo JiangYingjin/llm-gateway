@@ -24,11 +24,11 @@ class _FakeSSETransport(SSETransport):
 
 def test_first_event_timeout_retry_stays_inside_transport():
     async def run():
-        transport = _FakeSSETransport([0.02, 0.02, 0])
+        transport = _FakeSSETransport([0.2, 0.2, 0])
         chunks = [
             chunk async for chunk in transport.stream_with_first_event_retry(
                 "https://example.test", {}, {},
-                first_event_timeout=0.001,
+                first_event_timeout=0.05,
                 first_event_retries=2,
             )
         ]
@@ -40,11 +40,11 @@ def test_first_event_timeout_retry_stays_inside_transport():
 
 def test_first_event_timeout_exhaustion_has_transport_error():
     async def run():
-        transport = _FakeSSETransport([0.02, 0.02])
+        transport = _FakeSSETransport([0.2, 0.2])
         with pytest.raises(FirstEventTimeoutError):
             async for _ in transport.stream_with_first_event_retry(
                 "https://example.test", {}, {},
-                first_event_timeout=0.001,
+                first_event_timeout=0.05,
                 first_event_retries=1,
             ):
                 pass
@@ -56,12 +56,12 @@ def test_first_event_timeout_exhaustion_has_transport_error():
 def test_generic_first_event_timeout_preserves_post_first_events():
     async def source():
         yield "first"
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)
         yield "second"
 
     async def run():
         items = [
-            item async for item in aiter_first_event_timeout(source(), 0.001)
+            item async for item in aiter_first_event_timeout(source(), 0.05)
         ]
         assert items == ["first", "second"]
 
@@ -74,14 +74,14 @@ def test_generic_first_event_timeout_closes_slow_source():
     async def source():
         nonlocal closed
         try:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
             yield "never"
         finally:
             closed = True
 
     async def run():
         with pytest.raises(FirstEventTimeoutError):
-            async for _ in aiter_first_event_timeout(source(), 0.001):
+            async for _ in aiter_first_event_timeout(source(), 0.05):
                 pass
         assert closed is True
 
