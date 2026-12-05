@@ -86,7 +86,7 @@ def _read_hash_key(key: str, legacy_key: str | None = None) -> dict:
 
 def _read_hash(uid: str) -> dict:
     """读健康哈希：优先新 key，回退旧 key（迁移兼容）。"""
-    return _read_hash_key(_key(uid), _legacy_key(uid))
+    return _read_hash_key(_key(uid), _ep_legacy_key(uid))
 
 
 def is_healthy(uid: str, now: float | None = None) -> bool:
@@ -234,7 +234,7 @@ def _mark_failure_key(key: str, uid: str, reason: str = "",
 def _clean_legacy(uid: str) -> None:
     """迁移期：写入新 key 后清除旧 up:<uid> key，避免残留误导。"""
     try:
-        rd.delete(_legacy_key(uid))
+        rd.delete(_ep_legacy_key(uid))
     except Exception:
         pass
 
