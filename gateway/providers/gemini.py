@@ -50,13 +50,20 @@ _UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=10.0, pool=10.
 DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com"
 INTERNAL_STREAM_PATH = "/v1internal:streamGenerateContent?alt=sse"
 ANTIGRAVITY_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
-ANTIGRAVITY_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-ANTIGRAVITY_CLIENT_SECRET = "***REMOVED***"
+# 第三方 CLI 的 OAuth 客户端标识：client_id 非机密；client_secret 必须由环境变量提供，
+# 仓库不保存任何版本（公开副本用 ANTIGRAVITY_CLIENT_SECRET 注入）。
+ANTIGRAVITY_CLIENT_ID = os.environ.get(
+    "ANTIGRAVITY_CLIENT_ID",
+    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
+)
+ANTIGRAVITY_CLIENT_SECRET = os.environ.get("ANTIGRAVITY_CLIENT_SECRET", "").strip()
 ANTIGRAVITY_DEFAULT_USER_AGENT = (
     "antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; "
     "cl=1030252320; auth_method=consumer)"
 )
-ANTIGRAVITY_AUTH_DIR = "~/.cli-proxy-api/auths"
+ANTIGRAVITY_AUTH_DIR = os.environ.get(
+    "ANTIGRAVITY_AUTH_DIR", os.path.expanduser("~/.cli-proxy-api/auths")
+)
 ANTIGRAVITY_GZIP_MIN_BYTES = 1024
 _ANTIGRAVITY_TOKEN_SKEW = 120
 _antigravity_token_cache: dict = {}
@@ -91,6 +98,9 @@ def _antigravity_auth_file() -> Optional[str]:
 async def _refresh_antigravity_token(auth: dict, proxy: Optional[str]):
     refresh_token = str(auth.get("refresh_token") or "").strip()
     if not refresh_token:
+        return None
+    if not ANTIGRAVITY_CLIENT_SECRET:
+        logger.warning("antigravity: ANTIGRAVITY_CLIENT_SECRET 未配置，跳过 token 刷新")
         return None
     try:
         resp = await get_client(proxy).post(

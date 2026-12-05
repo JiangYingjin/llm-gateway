@@ -4,8 +4,9 @@ import urllib3
 from .secrets import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY  # noqa: E501
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
-os.environ["HTTPS_PROXY"] = CLASH_PROXY_URL
+if CLASH_PROXY_URL and CLASH_PROXY_URL not in ("direct", "none"):
+    os.environ["HTTP_PROXY"] = CLASH_PROXY_URL
+    os.environ["HTTPS_PROXY"] = CLASH_PROXY_URL
 os.environ["PYTHONHTTPSVERIFY"] = "0"
 
 DEBUG = False
