@@ -12,6 +12,21 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TZ: Asia/Shanghai
+      CLASH_PROXY_URL: direct
+      GATEWAY_USERNAME: jiangyj
+      GATEWAY_API_KEY: test-gateway-key
     steps:
       - uses: actions/checkout@v4
 
