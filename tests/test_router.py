@@ -8,7 +8,8 @@ simple gemini_fallback、未知前缀兜底。
 """
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.router import ModelRouter
 from gateway.settings import LUNA_MODEL_NAME, MODEL_CONFIGS

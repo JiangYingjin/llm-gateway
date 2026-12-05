@@ -1,7 +1,10 @@
 import os
 import time
 import urllib3
-from .secrets import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY, DEEPSEEK_API_KEY  # noqa: E501
+from .secrets import (  # noqa: E501
+    OPENROUTER_API_KEY, OPENROUTER_BASE_URL, CLASH_PROXY_URL, GEMINI_API_KEY,
+    DEEPSEEK_API_KEY, _secret,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 if CLASH_PROXY_URL and CLASH_PROXY_URL not in ("direct", "none"):
@@ -47,9 +50,13 @@ def model_proxy(model_name: str, default=CLASH_PROXY_URL):
 # OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
 # 2026-11-19：kimi 通道全量停用，URL 常量一并注释；恢复时同步恢复 channel/路由/别名/叶子。
 # KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1"
-OPENROUTER_REFERER = "https://jyj.cx"
-OPENROUTER_TITLE = "JYJ.cx"
-VERTEXAI_CONFIG = {"vertexai": True, "project": "default-6871f", "location": "global"}
+OPENROUTER_REFERER = _secret("OPENROUTER_REFERER", "", "https://example.com")
+OPENROUTER_TITLE = _secret("OPENROUTER_TITLE", "", "LLM Gateway")
+VERTEXAI_CONFIG = {
+    "vertexai": True,
+    "project": os.environ.get("VERTEX_PROJECT", ""),
+    "location": os.environ.get("VERTEX_LOCATION", "global"),
+}
 
 # 模型图的事实源在 modelcfg.py（ENDPOINTS / ROUTES / VARIANTS / ALIASES）；
 # 本文件只保留定价、通道/URL 常量，以及供元信息/测试使用的 MODEL_CONFIGS 兼容视图。

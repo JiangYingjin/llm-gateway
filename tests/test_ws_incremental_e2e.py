@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """mock WS 上游 + 网关协议层：验证三轮增量续聊真实生效（第2/3轮带 previous_response_id + 仅增量 input）。"""
 import asyncio, json, sys, uuid
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import websockets, sys
 import logging

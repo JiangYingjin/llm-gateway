@@ -9,7 +9,8 @@ max_output_tokens 截断；推理模型预算被 reasoning 吃光时尤其常见
 """
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.providers.openai_responses import _sse_error_message, _incomplete_reason
 

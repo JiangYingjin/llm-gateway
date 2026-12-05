@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -105,7 +106,7 @@ CHANNELS: dict[str, Channel] = {
         proxy=CLASH_PROXY_URL, transport="auto",
         ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
-        credential_path="~/.codex/auth.json",
+        credential_path=os.path.expanduser("~/.codex/auth.json"),
     ),
     "codex-jyjcx": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
@@ -113,7 +114,7 @@ CHANNELS: dict[str, Channel] = {
         proxy=CLASH_PROXY_URL, transport="auto",
         ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
-        credential_path="~/.codex/accounts/i.jyj.cx.json",
+        credential_path=os.path.expanduser("~/.codex/accounts/i.jyj.cx.json"),
     ),
     "codex-zdevin": Channel(
         base_url="https://chatgpt.com/backend-api", api_key="",
@@ -121,7 +122,7 @@ CHANNELS: dict[str, Channel] = {
         proxy=CLASH_PROXY_URL, transport="auto",
         ttft_timeout=20.0, images_timeout=300.0, images_path="/codex/images",
         path="/codex/responses", oauth_provider="openai-codex", use_zstd=True,
-        credential_path="~/.codex/accounts/i.zdev.in.json",
+        credential_path=os.path.expanduser("~/.codex/accounts/i.zdev.in.json"),
     ),
     # 本地 CLIProxyAPI（CPA）数据面：让 /v1 直接消费 CPA 提供的各类订阅模型，
     # 包括 Codex、Antigravity 等（与内建 codex channel 的官方 OAuth 直连并列）。

@@ -7,7 +7,8 @@
 """
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.providers.openai_responses import (
     _build_cached_body, _get_input_delta, _output_to_input_items,

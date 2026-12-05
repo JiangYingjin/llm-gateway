@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec python3 /opt/agents/scripts/bluegreen/bluegreen.py rollback \
-  --profile /opt/llm-gateway/deploy/bluegreen.json "$@"
+GATEWAY_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec "${BLUEGREEN_BIN:-bluegreen.py}" rollback \
+  --profile "$GATEWAY_ROOT/deploy/bluegreen.json" "$@"

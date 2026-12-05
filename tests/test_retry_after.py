@@ -1,7 +1,8 @@
 """Retry-After 透传：传输层解析响应头 → 协议层附进错误文本 → 健康状态按它冷却。"""
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.providers.transport import UpstreamHTTPError, parse_retry_after
 

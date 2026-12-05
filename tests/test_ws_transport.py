@@ -8,7 +8,8 @@ import inspect
 import json
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import websockets
 

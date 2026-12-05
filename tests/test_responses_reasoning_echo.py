@@ -9,7 +9,8 @@ chat / 兼容层由 build_responses_input / build_openai_compatible_messages 负
 
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.messages import reasoning_echo_gaps, responses_reasoning_echo  # noqa: E402
 

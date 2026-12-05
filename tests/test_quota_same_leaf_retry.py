@@ -10,7 +10,8 @@
 import asyncio
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import gateway.request_executor as re_mod
 from gateway.request_executor import RequestExecutor, SAME_LEAF_QUOTA_RETRIES

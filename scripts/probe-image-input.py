@@ -15,13 +15,16 @@
 import base64
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
 SOCK = os.environ.get("GATEWAY_SOCK", "/run/llm-gateway.sock")
-LOG = os.environ.get("GATEWAY_LOG", "/opt/llm-gateway/llm-gateway.log")
-AUTH = os.environ.get("GATEWAY_AUTH", "Bearer sk-jiangyj")
+LOG = os.environ.get("GATEWAY_LOG", str(Path(__file__).resolve().parents[1] / "llm-gateway.log"))
+AUTH = os.environ.get("GATEWAY_AUTH", "").strip()
+if not AUTH:
+    raise SystemExit("GATEWAY_AUTH 未设置（形如 Bearer sk-...）")
 MODEL_URL = "http://localhost/v1/chat/completions"
 
 DEFAULT_TARGETS = [

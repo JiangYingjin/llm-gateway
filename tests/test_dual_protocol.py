@@ -6,7 +6,8 @@
 
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.router import _select_protocol  # noqa: E402
 from gateway.providers.channel import Channel, _chan_to_cfg  # noqa: E402

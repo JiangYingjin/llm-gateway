@@ -3,7 +3,8 @@
 
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.adapters.cpa_proxy import _cpa_upstream_path, _cpa_ws_url, _iter_sse_events, _normalize_cpa_fast_mode, _ws_observe
 

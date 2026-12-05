@@ -3,7 +3,8 @@ import sys
 import time
 import unittest
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway import upstream_health as uh
 from gateway.redis import rd

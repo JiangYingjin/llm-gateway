@@ -11,7 +11,8 @@ DeepSeek thinking 模式下，带 tool_calls 的 assistant 历史必须携带 `r
 
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.messages import build_openai_compatible_messages  # noqa: E402
 

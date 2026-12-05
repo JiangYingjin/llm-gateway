@@ -9,7 +9,8 @@ import gzip
 import json
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.messages import store_thought_sig_for_gemini  # noqa: E402
 from gateway.providers.context import ProtocolContext  # noqa: E402

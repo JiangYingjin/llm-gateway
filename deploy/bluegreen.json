@@ -1,6 +1,6 @@
 {
   "service": "llm-gateway",
-  "root": "/opt/llm-gateway",
+  "root": ".",
   "pm2_dir": "pm2",
   "socket_prefix": "/run/llm-gateway",
   "openresty_conf": "/etc/openresty/conf/stream.d/llm.conf",

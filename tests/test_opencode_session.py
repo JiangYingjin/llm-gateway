@@ -11,7 +11,8 @@ import pytest
 
 pytest.skip("2026-11-19 oc 通道全量停用，x-opencode-session 逻辑已移除", allow_module_level=True)
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import gateway.providers.openai_chat as oc_mod
 from gateway.providers.openai_chat import OpenAIChatProtocol

@@ -9,7 +9,8 @@ import asyncio
 import math
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.providers.openai_responses import _build_payload, _extract_instructions, _pi_user_agent
 from gateway.settings import LUNA_MODEL_NAME, _pricing_luna, _pricing_luna_fast

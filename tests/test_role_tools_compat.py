@@ -8,7 +8,8 @@
 
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.messages import build_openai_compatible_messages, filter_openai_compatible_tools
 from gateway.providers.openai_responses import _tools_to_responses

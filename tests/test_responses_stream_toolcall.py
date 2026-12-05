@@ -15,7 +15,8 @@ import asyncio
 import json
 import sys
 
-sys.path.insert(0, "/opt/llm-gateway")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.adapters.responses import _nonstream, _stream  # noqa: E402
 
